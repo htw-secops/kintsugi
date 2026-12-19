@@ -663,6 +663,14 @@ impl Agent {
     /// service handles the queue continuously in its own loop rather than once per check-in. Run on
     /// the hour by `run_loop`, once by `--check-in`, and on demand by a `RequestKind::CheckIn`.
     pub fn check_in(&mut self, trigger: CheckInTrigger) -> Result<()> {
+        self.check_in_with_history(trigger, None)
+    }
+
+    fn check_in_with_history(
+        &mut self,
+        trigger: CheckInTrigger,
+        scheduled: Option<(&mut update_history::HourlyHistory, &AtomicBool)>,
+    ) -> Result<()> {
         self.inventory_recovery = InventoryRecovery::default();
         self.ensure_identity();
 
@@ -685,7 +693,8 @@ impl Agent {
         self.no_restart_updates = os_update_status.as_ref().map(|status| status.no_restart.clone());
         self.os_update_waiting = os_update_status.as_ref().map(|status| status.available);
         self.offered_upgrades = os_update_status.as_ref().map(|status| status.upgrades.clone()).unwrap_or_default();
-        let windows_update = crate::update_diagnostics::read(os_update_status.as_ref().and_then(|status| status.scan));
+        let scan = os_update_status.as_ref().and_then(|status| status.scan);
+        let windows_update = crate::update_diagnostics::read(scan);
 
         // Best-effort and read-only, like the update check above.
         let target_release = cached_target_release();
@@ -777,6 +786,15 @@ impl Agent {
             return Ok(());
         }
 
+        // Pair history with this registration before inventory or maintenance
+        // can consume the five-minute evidence window. Never run on removal.
+        if let Some((history, shutdown)) = scheduled {
+            if !shutdown.load(Ordering::SeqCst) && !config::self_update_restart_marker_path().exists() {
+                history.registered(scan, host_request.operating_system_update_available, host_request.restart_required, || {
+                    self.report_update_history()
+                });
+            }
+        }
         self.inventory_recovery = InventoryRecovery::registered(now_epoch(), host_request.operating_system_version_id.clone());
         self.report_inventory()?;
 
@@ -1882,7 +1900,8 @@ pub fn run_loop(shutdown: Arc<AtomicBool>) {
         }
 
         if now_epoch() >= next_check_in_at {
-            match agent.check_in(CheckInTrigger::Timer) {
+            let mut history = update_history::HourlyHistory::default();
+            match agent.check_in_with_history(CheckInTrigger::Timer, Some((&mut history, &shutdown))) {
                 Ok(()) => failures = 0,
                 Err(err) => {
                     failures += 1;
@@ -1906,7 +1925,7 @@ pub fn run_loop(shutdown: Arc<AtomicBool>) {
                     agent.tick_repair_install();
                     agent.tick_feature_update();
                     agent.predownload_windows_updates();
-                    agent.report_update_history();
+                    history.send_once(|| agent.report_update_history());
                 }
                 agent.report_security_agents();
                 if !shutdown.load(Ordering::SeqCst) {

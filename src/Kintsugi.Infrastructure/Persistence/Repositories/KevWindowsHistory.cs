@@ -31,7 +31,8 @@ internal static partial class KevWindowsHistory
         if (latest is not { Operation: UpdateHistoryOperation.Install, Result: UpdateHistoryResult.Succeeded,
                 InstalledOnBuild: { } observed, UpdatedAtUtc: null, ErrorCode: null } ||
             observed != host.OsVersion || !Guid.TryParseExact(latest.UpdateId, "D", out var update) || update == Guid.Empty ||
-            latest.OccurredUtc >= boot || latest.CreatedAtUtc < received || latest.CreatedAtUtc > now ||
+            latest.OccurredUtc >= boot || latest.OccurredUtc <= host.LastFrameworkOfferUtc ||
+            latest.CreatedAtUtc < received || latest.CreatedAtUtc > now ||
             latest.CreatedAtUtc - received > ReportWindow || latest.Title.Length < 7 ||
             string.CompareOrdinal(latest.Title[..7], latest.OccurredUtc.UtcDateTime.ToString(
                 "yyyy-MM", System.Globalization.CultureInfo.InvariantCulture)) > 0) return null;

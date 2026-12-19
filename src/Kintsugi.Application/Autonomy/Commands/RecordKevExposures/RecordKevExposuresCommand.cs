@@ -88,6 +88,14 @@ public sealed class RecordKevExposuresCommandHandler(
         foreach (var row in held.Values)
         {
             if (inventory.CanClose(row.HostId, row.Cve)) exposures.Remove(row);
+            else if (inventory.FrameworkConfirmations?.Contains((row.HostId, row.Cve)) == true &&
+                inventory.VerifiedClosures?.Contains((row.HostId, row.Cve)) == true)
+            {
+                // The host can supply evidence for this generation only. It cannot
+                // erase the original observation or the device's detection clock.
+                row.ConfirmFrameworkForReading(now);
+                hasSignedUserCopies |= row.HasSignedUserCopy();
+            }
             else
             {
                 // Leave LastSeenUtc on its original generation. This keeps the clock without

@@ -1,7 +1,7 @@
 //! Windows' own update history, sent to the server so the host page's Update history tab can show it.
 //!
-//! Read-only: `IUpdateSearcher.QueryHistory` through PowerShell, the newest [`MAX_ENTRIES`] entries, once an hour after
-//! the check-in. The whole list is sent every time and the server replaces what it had, so it needs no state here. A
+//! Read-only: `IUpdateSearcher.QueryHistory` through PowerShell, the newest [`MAX_ENTRIES`] entries, once per hourly
+//! check-in. The whole list is sent every time and the server replaces what it had, so it needs no persistent state. A
 //! failed install in it is what the server files, explains and retries (`UpdateHistoryFailureSync`, see "Windows' own
 //! update history" in src/CLAUDE.md), and the report is also what raises that retry, so an hourly send is needed even
 //! when nothing changed. Errors are logged and swallowed: nothing here may stop a check-in.
@@ -14,6 +14,30 @@ use serde::Serialize;
 use crate::config::Config;
 use crate::logging;
 use crate::os_update::{is_update_id, run_powershell_within, truncate_to_char_boundary, UTF8_OUTPUT};
+use crate::update_diagnostics::Scan;
+
+/// Scoped to a single scheduled pass. A clean scan can support a Framework
+/// confirmation only if history arrives within five minutes of registration.
+/// Keep the usual later send for other scans and failed registrations.
+#[derive(Default)]
+pub struct HourlyHistory {
+    attempted: bool,
+}
+
+impl HourlyHistory {
+    pub fn registered(&mut self, scan: Option<Scan>, available: Option<bool>, restart: Option<bool>, report: impl FnOnce()) {
+        if matches!(scan, Some(Scan { result_code: 2, updates_found: 0 })) && available == Some(false) && restart == Some(false) {
+            self.send_once(report);
+        }
+    }
+
+    pub fn send_once(&mut self, report: impl FnOnce()) {
+        if !self.attempted {
+            self.attempted = true;
+            report();
+        }
+    }
+}
 
 /// The server accepts 200; the newest 100 cover weeks of Windows Update.
 const MAX_ENTRIES: usize = 100;
@@ -216,6 +240,41 @@ mod tests {
 
     const ID: &str = "0b7a5f26-3a5c-4c1a-9a47-6c1d8a8d9a11";
     const FRAMEWORK: &str = "2026-12 .NET Framework Security Update (KB5137282)";
+
+    #[test]
+    fn clean_registration_sends_once_before_slow_work_and_never_replaces_that_history_later() {
+        let mut history = HourlyHistory::default();
+        let mut events = vec!["registered"];
+        let scan = Scan { result_code: 2, updates_found: 0 };
+        history.registered(Some(scan), Some(false), Some(false), || events.push("history"));
+        events.extend(["inventory", "maintenance", "download"]);
+        history.send_once(|| events.push("duplicate"));
+        assert_eq!(events, ["registered", "history", "inventory", "maintenance", "download"]);
+    }
+
+    #[test]
+    fn ordinary_history_keeps_its_fallback_on_failed_registration_or_ineligible_scan() {
+        let clean = Scan { result_code: 2, updates_found: 0 };
+        for (scan, available, restart) in [
+            (None, Some(false), Some(false)),
+            (Some(Scan { result_code: 3, ..clean }), Some(false), Some(false)),
+            (Some(Scan { updates_found: 1, ..clean }), Some(false), Some(false)),
+            (Some(clean), Some(true), Some(false)),
+            (Some(clean), None, Some(false)),
+            (Some(clean), Some(false), Some(true)),
+            (Some(clean), Some(false), None),
+        ] {
+            let mut history = HourlyHistory::default();
+            history.registered(scan, available, restart, || panic!("unexpected early report"));
+            let mut sent = 0;
+            history.send_once(|| sent += 1);
+            assert_eq!(sent, 1);
+        }
+        let mut failed_registration = HourlyHistory::default();
+        let mut sent = 0;
+        failed_registration.send_once(|| sent += 1);
+        assert_eq!(sent, 1);
+    }
 
     #[test]
     fn a_short_history_or_a_skipped_line_disables_confirmation_without_losing_the_history() {

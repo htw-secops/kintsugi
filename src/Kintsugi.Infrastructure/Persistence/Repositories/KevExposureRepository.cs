@@ -63,13 +63,13 @@ public sealed class KevExposureRepository(
             .SingleOrDefaultAsync(cancellationToken);
         if (stamp == null) return null;
 
-        // Pin the marker and held count in one statement. A complete zero requires an
-        // empty table. A partial generation can disclose its gap without reviving held rows.
+        // Only a confirmation committed with this marker can suppress an older
+        // Framework observation. Pin the marker and held count in one statement.
         if (stamp.Findings == 0)
         {
             var held = stamp.Coverage?.HeldFindings ?? 0;
             return await db.KevExposureRefreshes.AnyAsync(r => r.SyncedAtUtc == stamp.SyncedAtUtc &&
-                db.HostKevExposures.Count() == held &&
+                db.HostKevExposures.Count(e => e.FrameworkConfirmedUtc != r.SyncedAtUtc) == held &&
                 !db.HostKevExposures.Any(e => e.LastSeenUtc == r.SyncedAtUtc), cancellationToken) ? new KevReading(stamp, []) : null;
         }
 
@@ -122,7 +122,8 @@ public sealed class KevExposureRepository(
             select new KevHost(host.Id, host.SerialNumber, host.OperatingSystem, host.OperatingSystemId,
                 host.OperatingSystemVersionId, receipt, host.DiskEncryptionReadUtc, host.LastBootUtc,
                 host.WuScanResultCode == 2 && host.WuScanUpdatesFound == 0 && host.OperatingSystemUpdateAvailable == false &&
-                    host.RestartRequiredSinceUtc == null ? host.WuScanAtUtc : null)).ToListAsync(cancellationToken);
+                    host.RestartRequiredSinceUtc == null ? host.WuScanAtUtc : null,
+                host.LastFrameworkOfferUtc)).ToListAsync(cancellationToken);
         if (hosts.Count == 0) return null;
         var byId = hosts.ToDictionary(h => h.Id);
         var previous = await db.HostKevExposures.AsNoTracking()

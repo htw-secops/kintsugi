@@ -20,6 +20,7 @@ internal sealed partial class KevInventoryBuilder
     private readonly Dictionary<Guid, Review> _gaps = [];
     private readonly HashSet<(Guid HostId, string Name, string Version)> _liveUserCopies = [];
     private readonly HashSet<(Guid HostId, string Cve)> _missingOffers = [];
+    private readonly HashSet<(Guid HostId, string Cve)> _frameworkConfirmations = [];
 
     private void StoredCandidate(Guid id, string name, string version, string cve)
     {
@@ -140,6 +141,7 @@ internal sealed partial class KevInventoryBuilder
                 (p.Evidence.FrameworkOffer is { } offer && (offer.SubjectKey != os.SubjectKey ||
                     offer.UpdateId != Guid.Parse(installed.UpdateId!) || installed.OccurredUtc <= offer.ReportedUtc)))) continue;
             _verified.UnionWith(prior);
+            if (prior.Length > 0) _frameworkConfirmations.Add((host.Id, fix.Cve));
             _missingOffers.Remove((host.Id, fix.Cve));
             Limit(host.NoUpdatesScanUtc!.Value + InventoryMaxAge);
             _assessed.Add(host.Id);

@@ -11,10 +11,12 @@ public sealed record KevInventory(DateTimeOffset CatalogueUtc, IReadOnlyList<Kev
     IReadOnlyDictionary<Guid, string>? DeviceKeys = null, IReadOnlySet<string>? Catalogue = null,
     IReadOnlySet<(Guid HostId, string Cve)>? VerifiedClosures = null, DateTimeOffset? EvidenceExpiresUtc = null,
     ILookup<(Guid HostId, string Cve), KevProductEvidence>? HeldProducts = null,
-    IReadOnlyList<KevCoverageGap>? Gaps = null)
+    IReadOnlyList<KevCoverageGap>? Gaps = null,
+    IReadOnlySet<(Guid HostId, string Cve)>? FrameworkConfirmations = null)
 {
     public bool CanClose(Guid hostId, string cve) => Catalogue?.Contains(cve) == false ||
-        PendingHosts?.Contains(hostId) != true || VerifiedClosures?.Contains((hostId, cve)) == true;
+        (FrameworkConfirmations?.Contains((hostId, cve)) != true &&
+            (PendingHosts?.Contains(hostId) != true || VerifiedClosures?.Contains((hostId, cve)) == true));
 }
 public sealed record KevDetection(Guid HostId, string? Serial, string Hostname, DateTimeOffset? LastSeenUtc,
     string Cve, DateTimeOffset FoundAt, string? Product, string? Version, DateOnly? CatalogueDueDate = null,

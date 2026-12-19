@@ -1,4 +1,5 @@
-﻿using Microsoft.EntityFrameworkCore.Migrations;
+﻿using System;
+using Microsoft.EntityFrameworkCore.Migrations;
 
 #nullable disable
 
@@ -10,6 +11,20 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
         /// <inheritdoc />
         protected override void Up(MigrationBuilder migrationBuilder)
         {
+            migrationBuilder.AddColumn<DateTimeOffset>(
+                name: "LastFrameworkOfferUtc",
+                schema: "patching",
+                table: "hosts",
+                type: "timestamp with time zone",
+                nullable: true);
+
+            migrationBuilder.AddColumn<DateTimeOffset>(
+                name: "FrameworkConfirmedUtc",
+                schema: "patching",
+                table: "host_kev_exposures",
+                type: "timestamp with time zone",
+                nullable: true);
+
             migrationBuilder.AddColumn<string>(
                 name: "InstalledOnBuild",
                 schema: "patching",
@@ -22,6 +37,16 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
         /// <inheritdoc />
         protected override void Down(MigrationBuilder migrationBuilder)
         {
+            migrationBuilder.DropColumn(
+                name: "LastFrameworkOfferUtc",
+                schema: "patching",
+                table: "hosts");
+
+            migrationBuilder.DropColumn(
+                name: "FrameworkConfirmedUtc",
+                schema: "patching",
+                table: "host_kev_exposures");
+
             migrationBuilder.DropColumn(
                 name: "InstalledOnBuild",
                 schema: "patching",

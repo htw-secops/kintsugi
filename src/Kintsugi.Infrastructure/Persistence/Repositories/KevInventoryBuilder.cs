@@ -15,7 +15,8 @@ internal sealed record KevAssessment(Guid MappingId, string Version, DateTimeOff
     DateTimeOffset? Checked, bool Failed);
 internal sealed record KevProof(Guid MappingId, string Version, string Cve, DateTimeOffset? ProvenAt);
 internal sealed record KevHost(Guid Id, string Serial, string? Os, string? OsId, string? OsVersion, SoftwareInventoryReceipt? Receipt,
-    DateTimeOffset? RegistrationUtc = null, DateTimeOffset? BootUtc = null, DateTimeOffset? NoUpdatesScanUtc = null)
+    DateTimeOffset? RegistrationUtc = null, DateTimeOffset? BootUtc = null, DateTimeOffset? NoUpdatesScanUtc = null,
+    DateTimeOffset? LastFrameworkOfferUtc = null)
 {
     public string? Archive => OsvEcosystem.UbuntuArchiveFor(OsId, OsVersion);
     public string? Ecosystem => OsvEcosystem.ForPackage(OsId, OsVersion, Archive);
@@ -733,8 +734,11 @@ internal sealed partial class KevInventoryBuilder
         var verified = previous.Where(g => !_uncertain.Contains(g.Key) && g.All(_verified.Contains))
             .Select(g => g.Key).ToHashSet();
         var current = _matches.ToLookup(m => (m.HostId, m.Cve));
-        var held = previous.Where(g => blocked.Contains(g.Key.HostId) && current.Contains(g.Key))
-            .SelectMany(g => g.Where(p => p.Evidence != null && (!_verified.Contains(p) || _uncertain.Contains(g.Key)) &&
+        // A different installation can keep the pair active on a fully assessed
+        // host. Never discard another Framework offer or its reversible evidence.
+        var held = previous.Where(g => current.Contains(g.Key))
+            .SelectMany(g => g.Where(p => p.Evidence != null && (p.Source == "msrc-framework" ||
+                (blocked.Contains(g.Key.HostId) && (!_verified.Contains(p) || _uncertain.Contains(g.Key)))) &&
                 !current[g.Key].Any(m => SameInstallation(p.Evidence, m))))
             .ToLookup(p => (p.HostId, p.Cve), p => p.Evidence! with { Held = true });
         var coverage = new KevCoverage
@@ -757,6 +761,7 @@ internal sealed partial class KevInventoryBuilder
             SuggestedTitles = _suggested.Count, ExcludedInstallations = _excluded,
             UncertainFindings = _uncertain.Count, UnresolvedAdvisories = _unresolved.Count
         };
-        return new(_catalogueUtc, _matches, blocked, coverage, _devices, _catalogue, verified, _expires, held, BuildGaps());
+        return new(_catalogueUtc, _matches, blocked, coverage, _devices, _catalogue, verified, _expires, held, BuildGaps(),
+            _frameworkConfirmations);
     }
 }

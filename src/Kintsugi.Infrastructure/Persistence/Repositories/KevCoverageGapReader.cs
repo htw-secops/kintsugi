@@ -23,6 +23,7 @@ public sealed class KevCoverageGapReader(ApplicationDbContext db) : IKevCoverage
             .Select(h => new CoverageHost(h.Id, h.SerialNumber, h.Hostname, h.OperatingSystem, h.OperatingSystemId,
                 h.LastSeenUtc, h.AgentVersion)).ToListAsync(cancellationToken);
         var exposures = review == null ? [] : await db.HostKevExposures.AsNoTracking()
+            .Where(e => e.FrameworkConfirmedUtc != review.SyncedAtUtc)
             .Select(e => new CoverageExposure(e.HostId, e.Cve, e.LastSeenUtc)).ToListAsync(cancellationToken);
         var register = await db.AssetRegisterSettings.AsNoTracking()
             .Where(r => r.Enabled && r.LastPullStatus == AssetRegisterSettings.StatusOk)

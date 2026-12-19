@@ -1592,6 +1592,12 @@ only the inventory report and never repeats the installation or policy passes.
 
 ## Read-only confirmation of installed Framework updates
 
+On a scheduled pass with a successful empty update search and no restart pending,
+send history immediately after registration and the removal check. Inventory,
+maintenance and downloads could otherwise consume the five-minute window. The
+ordinary history send still runs after downloads for other scans and failed
+registrations. Attempt it only once per pass. Manual check-ins skip it.
+
 After reading Windows Update history, `update_history.rs` can corroborate a successful
 .NET Framework security installation using a separate offline Windows Update search.
 The update ID, title and KB must agree. The machine must have booted since installation

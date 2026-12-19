@@ -28,6 +28,12 @@ public class HostKevExposure : BaseEntity
     public DateTimeOffset FirstSeenUtc { get; private set; }
     public DateTimeOffset LastSeenUtc { get; private set; }
 
+    // Agent evidence can resolve a Framework offer for one reading. Retain the
+    // original server observation and clock if proof expires or is contradicted.
+    public DateTimeOffset? FrameworkConfirmedUtc { get; private set; }
+
+    public void ConfirmFrameworkForReading(DateTimeOffset generation) => FrameworkConfirmedUtc = generation;
+
     public string? Product { get; private set; }
     public string? InstalledVersion { get; private set; }
     public string? EvidenceSource { get; private set; }
@@ -52,6 +58,7 @@ public class HostKevExposure : BaseEntity
     {
         if (firstSeen is { } first && first < FirstSeenUtc) FirstSeenUtc = first;
         LastSeenUtc = now;
+        FrameworkConfirmedUtc = null;
         EvidenceSource = evidenceSource;
         FixedVersion = fixedVersion;
         Kb = kb;

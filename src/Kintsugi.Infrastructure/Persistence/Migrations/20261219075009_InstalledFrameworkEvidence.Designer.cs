@@ -1525,6 +1525,9 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.Property<DateTimeOffset?>("LastBootUtc")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<DateTimeOffset?>("LastFrameworkOfferUtc")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("LastLoggedInUser")
                         .HasMaxLength(255)
                         .HasColumnType("character varying(255)");
@@ -1940,6 +1943,9 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
 
                     b.Property<string>("FixedVersion")
                         .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("FrameworkConfirmedUtc")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<Guid>("HostId")
                         .HasColumnType("uuid");

@@ -46,6 +46,22 @@ public class ReportUpdateDownloadsCommandHandlerTests
     private static UpdateDownloadInput Ready(string id) => new(id, "2026-11 Security Update (KB5132061)", "READY", null);
 
     [Fact]
+    public async Task AFrameworkOfferPersistsItsServerTimeAcrossReplacementWithoutRenewingIt()
+    {
+        await Report(Ready(A));
+        Assert.Null(_host.LastFrameworkOfferUtc);
+        const string title = "2026-12 .NET Framework Security Update (KB5137282)";
+        await Report(new UpdateDownloadInput(B, title, "READY", null));
+        var at = _added.Single(d => d.UpdateId == B).LastReportedUtc;
+        Assert.Equal(at, _host.LastFrameworkOfferUtc);
+        _stored.Add(HostUpdateDownload.Create(_host.Id, B, title, UpdateDownloadState.Ready, null, at.AddHours(-1)));
+        await Report(Ready(B));
+        await Report();
+        Assert.Equal(at, _host.LastFrameworkOfferUtc);
+        Assert.Empty(_raised);
+    }
+
+    [Fact]
     public async Task ARepeatedReport_UpdatesTheRowInPlaceAndMovesChangedUtcOnlyWhenTheStateMoved()
     {
         var earlier = DateTimeOffset.UtcNow.AddHours(-2);
