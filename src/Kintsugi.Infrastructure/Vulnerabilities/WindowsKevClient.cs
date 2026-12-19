@@ -49,6 +49,42 @@ public sealed class WindowsKevClient(
         + @"Common Log File System(?: Driver)?|NTFS|Desktop Window Manager(?: Core Library)?|Shell|HTTP\.sys|"
         + @"Ancillary Function Driver for WinSock|Update Stack|Base Driver|Graphics Component))?"
         + VulnerabilitySuffix, IgnoreCase);
+    // MSRC's component tag (CVRF note type 7) names the component; the title is prose and often
+    // names a binary instead ("Win32k" under "Windows Kernel", "NTLM Hash Disclosure" under
+    // "Windows NTLM"). These tags name code that ships in every Windows installation Microsoft
+    // lists as affected. A service that is present but stopped (Remote Desktop, RasMan, IKEEXT)
+    // is still the code the cumulative update replaces. Optional roles and features (IIS,
+    // Hyper-V, Active Directory, WSUS, SMBv1 server) are absent until installed, so they stay
+    // off this list and keep requiring component evidence. The generic "Microsoft Windows" tag
+    // also covers roles such as DNS Server, so it is not enough on its own.
+    private static readonly FrozenSet<string> InboxComponentTags = new[]
+    {
+        "Windows Kernel", "Windows NT OS Kernel", "Windows Kernel-Mode Drivers", "Windows Win32K",
+        "Windows Win32K - GRFX", "Windows Win32K - ICOMP", "Microsoft Graphics Component",
+        "Windows Common Log File System Driver", "Windows Ancillary Function Driver for WinSock",
+        "Windows Cloud Files Mini Filter Driver", "Windows Fast FAT Driver", "Windows NTFS", "Windows Storage",
+        "Microsoft Streaming Service", "Desktop Window Manager", "Windows DWM", "Windows DWM Core Library",
+        "Windows Shell", "Windows SmartScreen", "Windows Mark of the Web (MOTW)", "Internet Shortcut Files",
+        "Windows MSHTML Platform", "MSHTML Framework", "Microsoft Scripting Engine", "Windows Scripting",
+        "Microsoft Management Console", "Host Process for Windows Tasks", "Windows Task Scheduler",
+        "Windows Error Reporting", "Windows Installer", "Windows User Profile Service",
+        "Windows Power Dependency Coordinator", "Windows Event Tracing", "Windows Update Stack",
+        "Windows Update", "Microsoft Windows Search Component", "Windows NTLM", "Windows ALPC", "Windows COM",
+        "Windows COM+ Event System Service", "Windows Client/Server Runtime Subsystem",
+        "Windows Cryptographic Services", "Windows CNG Key Isolation Service",
+        "Windows Remote Procedure Call Runtime", "Microsoft Local Security Authority Server (lsasrv)",
+        "WinVerifyTrust Signature Verification", "Windows HTTP.sys", "Windows SMB", "Windows SMB Client",
+        "Windows Remote Access Connection Manager", "Windows IKE Extension", "Windows Remote Desktop",
+        "Windows RDP", "Windows Print Spooler Components"
+    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
+    // A tag can be broader than the advisory. A title naming an optional role vetoes the tag.
+    private static readonly Regex OptionalComponentTitle = new(
+        @"Internet Information Services|\bIIS\b|Hyper-V|Active Directory|\bDNS Server\b|\bDHCP Server\b|"
+        + @"Server Update Service|\bWSUS\b|Routing and Remote Access|\bRRAS\b|Message Queuing|\bMSMQ\b|"
+        + @"Remote Desktop (?:Gateway|Licensing|Connection Broker|Web Access)|\bRD Gateway\b|Failover Cluster|"
+        + @"Network File System|\bNFS\b|Telnet|Certificate Services|Federation Services|Network Policy Server|"
+        + @"Deployment Services|Admin Center|Subsystem for Linux|Windows Sandbox|Application Guard|Office|WordPad|"
+        + @"SharePoint|Exchange Server|SQL Server|\.NET", IgnoreCase);
     private static readonly Regex IisComponent = new(
         @"\A(?:(?:Microsoft|Windows) )?(?:Internet Information Services(?: \(IIS\))?|IIS)" + VulnerabilitySuffix, IgnoreCase);
     private static readonly Regex FrameworkComponent = new(
@@ -333,6 +369,13 @@ public sealed class WindowsKevClient(
                 && (n.Title == null || component.IsMatch(n.Title.Trim()))
                 && (n.Value == null || component.IsMatch(n.Value.Trim())));
 
+        // Every tag must name an inbox component. A missing tag falls back to the title alone.
+        bool InboxTags() =>
+            row.Title?.Value is { } title && !OptionalComponentTitle.IsMatch(title) && components.Any()
+            && components.All(n => (n.Title != null || n.Value != null)
+                && (n.Title == null || InboxComponentTags.Contains(n.Title.Trim()))
+                && (n.Value == null || InboxComponentTags.Contains(n.Value.Trim())));
+
         if (MatchesComponent(FrameworkComponent))
             return ParseFramework(cve, month, statuses, names, fixes);
 
@@ -359,7 +402,7 @@ public sealed class WindowsKevClient(
         }
 
         if (products.Count == 0 && statuses.Values.All(excluded => excluded)) return null;
-        return new(cve, products.ToImmutable(), !MatchesComponent(OperatingSystemComponent))
+        return new(cve, products.ToImmutable(), !MatchesComponent(OperatingSystemComponent) && !InboxTags())
         {
             IisOnly = MatchesComponent(IisComponent) && fixes.Values.All(scoped => scoped.All(f =>
                 IsSecurityUpdate(f) || string.Equals(f.SubType?.Trim(), "Security Hotpatch Update", StringComparison.OrdinalIgnoreCase)))

@@ -1000,7 +1000,13 @@ without an installation cannot establish the verdict. Insufficient evidence stay
 revision. A system or release change invalidates previous software receipts until the new
 inventory arrives. Native Windows reporting checks the
 affected Microsoft product and fixed build, retaining the KB when available. Ambiguous product
-editions, optional components and release channels stay unknown. Linux distributions use the
+editions, optional components and release channels stay unknown. The build alone decides an
+advisory whose title or MSRC component tag names inbox Windows code, e.g. "Windows Remote
+Desktop", "MSHTML Framework" or "Desktop Window Manager" (`InboxComponentTags` in
+`WindowsKevClient`). Every tag must be on that list and the title must not name an optional role
+(IIS, Hyper-V, Active Directory, WSUS, DNS Server), so "Microsoft Windows" alone is not enough. IIS
+advisories need the agent's `IIS-WebServer` reading, so a scanner that reads only the build can list
+an IIS CVE that stays a component gap here. Linux distributions use the
 os-release ID and version. A package finding still requires the exact distribution, source
 package and installed version.
 
