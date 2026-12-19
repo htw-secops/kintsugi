@@ -770,8 +770,21 @@ Never renew the prior generation's deadline during startup.
 `OfficeKevClient` reads the production channel list and security release notes on a
 separate hourly refresh. Both documents are bounded to 1 MiB each with a combined
 20-second timeout. The result can corroborate an included fix for an exact Windows
-Microsoft 365 Apps release. It cannot infer installation of an optional component,
-create a finding, or authorise an update. A conflicting positive needs review.
+Microsoft 365 Apps release. When a maintenance build stops being the latest, it can
+still inherit fixes through an earlier security revision of the same release and
+build branch. Both documents must agree on that revision, release label and date
+in every possible production channel. Recompute from the current documents each
+time. A correction or withdrawal must remove support for the affected fix.
+This evidence cannot infer installation of an optional component, create a
+finding or authorise an update. A conflicting positive needs review.
+
+For a new subscription title without a mapping, require a current Windows
+machine report, Microsoft Corporation as publisher, the matching Click-to-Run
+product ID and locale, and an exact build with verified release evidence.
+Keep earlier findings held. For pre-receipt observations, require an existing
+assessable identity, matching installer and a same-boot Windows history check.
+Keep the original observation deadline. Neither route can supply a patch ID
+or clear a previous finding.
 
 **Admin coverage review.** The ledger stores the reason codes, candidate CVEs and bounded
 product examples alongside each generation in the same transaction. Host identities
