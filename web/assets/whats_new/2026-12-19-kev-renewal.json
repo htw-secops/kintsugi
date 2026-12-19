@@ -1,0 +1,12 @@
+{
+  "changes": [
+    {
+      "kind": "fixed",
+      "text": "CVE Reporting now refreshes older Microsoft advisories in batches before they expire. This prevents a temporary drop in Windows findings during the daily refresh."
+    },
+    {
+      "kind": "fixed",
+      "text": "When a KEV reading is close to expiring, Kintsugi starts its next check up to 30 seconds early to keep the live report available."
+    }
+  ]
+}

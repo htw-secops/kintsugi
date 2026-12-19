@@ -1,3 +1,5 @@
+using System.Threading.Channels;
+using Kintsugi.Application.Autonomy.Commands.RecordKevBacklogSnapshot;
 using Kintsugi.Application.Autonomy.Commands.RecordKevExposures;
 using Kintsugi.Application.Common.Interfaces;
 using Kintsugi.Application.Vulnerabilities;
@@ -19,13 +21,14 @@ public class KevStartupTests
 
     private sealed class StartupClock : TimeProvider
     {
-        private readonly DateTimeOffset _now = DateTimeOffset.UtcNow;
+        private DateTimeOffset _now = DateTimeOffset.UtcNow;
         public override DateTimeOffset GetUtcNow() => _now;
+        public TimeSpan ExpectedWait { get; init; } = TimeSpan.FromMinutes(2);
         public readonly TaskCompletionSource<Action> Waiting = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {
-            if (dueTime == TimeSpan.FromMinutes(2))
-                Waiting.TrySetResult(() => callback(state));
+            if (dueTime == ExpectedWait)
+                Waiting.TrySetResult(() => { _now += dueTime; callback(state); });
             return base.CreateTimer(callback, state, dueTime, period);
         }
     }
@@ -171,17 +174,134 @@ public class KevStartupTests
         }
     }
 
+    private sealed class LedgerClock : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = DateTimeOffset.UtcNow;
+        public override DateTimeOffset GetUtcNow() => Now;
+        private readonly Channel<(TimeSpan Delay, Action Fire)> _timers = Channel.CreateUnbounded<(TimeSpan, Action)>();
+        public Task<(TimeSpan Delay, Action Fire)> NextAsync() => _timers.Reader.ReadAsync().AsTask().WaitAsync(TestDeadline);
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            // Leave only the bounded database read timeout on wall time.
+            if (dueTime == TimeSpan.FromSeconds(5)) return base.CreateTimer(callback, state, dueTime, period);
+            _timers.Writer.TryWrite((dueTime, () => callback(state)));
+            return base.CreateTimer(callback, state, Timeout.InfiniteTimeSpan, period);
+        }
+    }
+
+    [Theory]
+    [InlineData("awaiting-catalogue", 15000)]
+    [InlineData("last-attempt", 8000)]
+    [InlineData("normal", 290000)]
+    [InlineData("short", 260001)]
+    [InlineData("same-catalogue", 20000)]
+    [InlineData("publication-error", 260001)]
+    [InlineData("snapshot-error", 260001)]
+    [InlineData("schedule-error", 290000)]
+    [InlineData("not-yet-due", 270001)]
+    [InlineData("unavailable", 300000)]
+    [InlineData("failed", 300000)]
+    [InlineData("overrun", 0)]
+    public async Task RecurringRefreshUsesTheCommitAndLeavesTimeForDelivery(string scenario, int delayMs)
+    {
+        var time = new LedgerClock();
+        var now = time.Now;
+        var store = new KevEvidenceStore();
+        store.FinishInitialRefresh(null);
+        var sender = new Mock<ISender>();
+        var publisher = new Mock<IKevRefreshPublisher>();
+        var waiting = scenario is "awaiting-catalogue" or "last-attempt";
+        var calls = 0;
+        var second = new TaskCompletionSource<DateTimeOffset>(TaskCreationOptions.RunContinuationsAsynchronously);
+        sender.Setup(s => s.Send(It.IsAny<RecordKevExposuresCommand>(), It.IsAny<CancellationToken>()))
+            .Returns(() =>
+            {
+                if (++calls > 1)
+                {
+                    second.TrySetResult(time.Now);
+                    return Task.FromResult<DateTimeOffset?>(null);
+                }
+                if (scenario == "failed") throw new InvalidOperationException();
+                return Task.FromResult<DateTimeOffset?>(waiting || scenario is "not-yet-due" or "unavailable" ? null : now);
+            });
+        publisher.Setup(p => p.PublishAsync(now, It.IsAny<CancellationToken>())).Returns(() =>
+        {
+            time.Now += TimeSpan.FromSeconds(scenario == "overrun" ? 360 : 7);
+            if (scenario == "publication-error") throw new HttpRequestException();
+            return Task.CompletedTask;
+        });
+        sender.Setup(s => s.Send(It.IsAny<RecordKevBacklogSnapshotCommand>(), It.IsAny<CancellationToken>()))
+            .Returns(() =>
+            {
+                time.Now += TimeSpan.FromSeconds(3);
+                if (scenario == "snapshot-error") throw new InvalidOperationException();
+                return Task.FromResult(false);
+            });
+        var services = new ServiceCollection().AddSingleton(sender.Object);
+        var name = Guid.NewGuid().ToString();
+        if (scenario != "schedule-error") services.AddDbContext<ApplicationDbContext>(o => o.UseInMemoryDatabase(name));
+        await using var provider = services.BuildServiceProvider();
+        if (scenario != "schedule-error")
+        {
+            await using var scope = provider.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var stamp = new KevExposureRefresh();
+            var synced = scenario is "unavailable" or "failed" ? now.AddMinutes(-10)
+                : waiting ? now.AddSeconds(-270) : now;
+            var catalogue = waiting || scenario == "same-catalogue"
+                ? now.AddSeconds(scenario == "last-attempt" ? 8 : 30) - KevExposureRefresh.CatalogueMaxAge : synced;
+            stamp.Record(synced, catalogue, 1, new KevCoverage(),
+                scenario == "normal" ? null : synced.AddMinutes(5).AddMicroseconds(250));
+            db.Add(stamp);
+            await db.SaveChangesAsync();
+        }
+        using var ledger = new KevExposureBackgroundService(provider.GetRequiredService<IServiceScopeFactory>(),
+            publisher.Object, store, time, NullLogger<KevExposureBackgroundService>.Instance);
+        await ledger.StartAsync(CancellationToken.None);
+        try
+        {
+            if (delayMs > 0)
+            {
+                var timer = await time.NextAsync();
+                Assert.Equal(TimeSpan.FromMilliseconds(delayMs), timer.Delay);
+                Assert.False(second.Task.IsCompleted);
+                time.Now += timer.Delay;
+                if (scenario == "short")
+                {
+                    // Simulate an early OS timer. The command would decline this write.
+                    time.Now -= TimeSpan.FromMilliseconds(1);
+                    timer.Fire();
+                    timer = await time.NextAsync();
+                    Assert.Equal(TimeSpan.FromMilliseconds(1), timer.Delay);
+                    Assert.False(second.Task.IsCompleted);
+                    time.Now += timer.Delay;
+                }
+                timer.Fire();
+            }
+            var next = await second.Task.WaitAsync(TestDeadline);
+            Assert.Equal(time.Now, next);
+            publisher.Verify(p => p.PublishAsync(now, It.IsAny<CancellationToken>()),
+                waiting || scenario is "unavailable" or "not-yet-due" or "failed" ? Times.Never() : Times.Once());
+        }
+        finally
+        {
+            await ledger.StopAsync(CancellationToken.None).WaitAsync(TestDeadline);
+        }
+    }
+
     [Theory]
     [InlineData("disabled")]
     [InlineData("error")]
     [InlineData("early")]
+    [InlineData("near-expiry")]
     [InlineData("expired")]
     [InlineData("due")]
     [InlineData("method-change")]
     [InlineData("cancel")]
     public async Task FirstLedgerPassWaitsForEvidenceButCannotBlockIndefinitely(string outcome)
     {
-        var clock = new StartupClock();
+        var clock = new StartupClock { ExpectedWait = TimeSpan.FromSeconds(outcome == "near-expiry" ? 20 : 120) };
         var store = new KevEvidenceStore();
         var services = new ServiceCollection();
         var sender = new Mock<ISender>();
@@ -193,13 +313,18 @@ public class KevStartupTests
         if (outcome != "error")
             services.AddDbContext<ApplicationDbContext>(o => o.UseInMemoryDatabase(name));
         await using var provider = services.BuildServiceProvider();
-        if (outcome is "early" or "expired" or "method-change" or "due")
+        if (outcome is "early" or "near-expiry" or "expired" or "method-change" or "due")
         {
             var now = clock.GetUtcNow();
             var prior = new KevExposureRefresh();
             var synced = now.AddMinutes(outcome == "due" ? -5 : -3);
             var coverage = new KevCoverage { AssessmentVersion = outcome == "method-change" ? "previous" : KevCoverage.Version };
-            prior.Record(synced, synced, 1, coverage, outcome == "expired" ? now : now.AddMinutes(3));
+            prior.Record(synced, synced, 1, coverage, outcome switch
+            {
+                "expired" => now,
+                "near-expiry" => now.AddSeconds(20),
+                _ => now.AddMinutes(3)
+            });
             await using var scope = provider.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
             db.Add(prior);
@@ -221,7 +346,7 @@ public class KevStartupTests
             return;
         }
         await evidence.StartAsync(CancellationToken.None);
-        if (outcome is "early" or "expired")
+        if (outcome is "early" or "near-expiry")
         {
             var eligible = await clock.Waiting.Task.WaitAsync(TestDeadline);
             Assert.False(started.Task.IsCompleted);
@@ -229,7 +354,7 @@ public class KevStartupTests
         }
         await started.Task.WaitAsync(TestDeadline);
         Assert.True(store.InitialRefresh.IsCompletedSuccessfully);
-        Assert.Equal(outcome is "early" or "expired", clock.Waiting.Task.IsCompleted);
+        Assert.Equal(outcome is "early" or "near-expiry", clock.Waiting.Task.IsCompleted);
         await ledger.StopAsync(CancellationToken.None).WaitAsync(TestDeadline);
         await evidence.StopAsync(CancellationToken.None).WaitAsync(TestDeadline);
         sender.Verify(s => s.Send(It.IsAny<RecordKevExposuresCommand>(), It.IsAny<CancellationToken>()), Times.Once);

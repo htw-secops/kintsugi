@@ -18,6 +18,9 @@ public sealed class WindowsKevClient(
 {
     private const string BaseUrl = "https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/";
     private const int MaxDownloads = 16;
+    // Start three hours before historical expiry. Even 132 months fit in
+    // nine five-minute passes, with room for the hourly check and retries.
+    private static readonly TimeSpan RenewalAge = TimeSpan.FromHours(21);
     private const int MaxDocumentBytes = 32 * 1024 * 1024;
     internal const int HistoryMonths = 132;
     private static readonly DateOnly FirstRelease = new(2016, 11, 1);
@@ -72,43 +75,76 @@ public sealed class WindowsKevClient(
                 publications.TryAdd(cve, month);
         }
 
-        var resolved = new Dictionary<string, WindowsKevAdvisory>(StringComparer.Ordinal);
+        var found = new HashSet<string>(StringComparer.Ordinal);
         var visited = new HashSet<DateOnly>();
-        var available = new HashSet<DateOnly>();
+        var available = new Dictionary<DateOnly, WindowsKevDocument>();
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2), clock);
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
         var downloads = 0;
-        var restored = 0;
+        var restored = new HashSet<DateOnly>();
         var deferred = false;
 
         WindowsKevDocument? InMemory(CacheKey key)
         {
-            var cached = _cache.Get<WindowsKevDocument>(key);
+            var cached = _cache.Get<CachedMonth>(key)?.Document;
             return cached != null && cached.Remaining(key.Month, clock.GetUtcNow()) > TimeSpan.Zero ? cached : null;
+        }
+
+        DateTimeOffset? LastFailure(DateOnly month) => _cache.Get<CachedMonth>(new CacheKey(month))?.FailedUtc;
+
+        void Remember(CacheKey key, WindowsKevDocument? document, DateTimeOffset? failedUtc = null)
+        {
+            // A failed attempt changes priority only. Never move the receipt
+            // time, persist a failure or prevent an immediate retry.
+            var remaining = document?.Remaining(key.Month, clock.GetUtcNow()) ?? TimeSpan.FromHours(1);
+            if (remaining <= TimeSpan.Zero) return;
+            _cache.Set(key, new CachedMonth(document, failedUtc),
+                new MemoryCacheEntryOptions { Size = 1, AbsoluteExpirationRelativeToNow = remaining });
         }
 
         // This runs under the download gate. Recheck memory in case another
         // typed client filled it while this request waited.
-        async Task<WindowsKevDocument?> LoadAsync(CacheKey key)
+        async Task<WindowsKevDocument?> LoadAsync(CacheKey key, WindowsKevDocument? renewing)
         {
-            if (InMemory(key) is { } cached) return cached;
+            if (InMemory(key) is { } cached && !ReferenceEquals(cached, renewing)) return cached;
             var month = key.Month;
-            var document = documents == null ? null : await documents.ReadAsync(month, budget.Token);
+            var document = documents == null || renewing != null ? null : await documents.ReadAsync(month, budget.Token);
             if (document != null && document.Remaining(month, clock.GetUtcNow()) > TimeSpan.Zero)
             {
-                restored++;
+                restored.Add(month);
+                Remember(key, document);
+                return document;
             }
             else
             {
                 // A hit consumes no network slot. Check older months even after
                 // the last permitted download of this pass.
                 if (downloads >= MaxDownloads) { deferred = true; return null; }
+                var staged = false;
+                if (renewing != null && documents != null && !documents.TryBeginRenewal(month, out staged))
+                    return null;
                 downloads++;
                 using var deadline = CancellationTokenSource.CreateLinkedTokenSource(budget.Token);
                 deadline.CancelAfter(TimeSpan.FromSeconds(20));
-                var result = await DownloadAsync(month, deadline.Token);
-                if (result is not { Facts.Count: > 0 } valid) return null;
+                Download? valid = null;
+                try
+                {
+                    var result = await DownloadAsync(month, deadline.Token);
+                    if (result is not { Facts.Count: > 0 } || (renewing != null && !result.Identified)) return null;
+                    valid = result;
+                }
+                finally
+                {
+                    if (valid == null)
+                    {
+                        if (staged) documents!.RestoreAfterFailedDownload(month);
+                        if (!cancellationToken.IsCancellationRequested) Remember(key, renewing, clock.GetUtcNow());
+                    }
+                }
                 document = new(clock.GetUtcNow(), valid.Facts);
+                // A later cancellation of optional persistence must not bring
+                // back the superseded revision in this process either.
+                Remember(key, document);
                 if (documents != null && valid.Identified)
                 {
                     try { await documents.WriteAsync(month, document, budget.Token); }
@@ -119,61 +155,96 @@ public sealed class WindowsKevClient(
                     }
                 }
             }
-            var remaining = document.Remaining(month, clock.GetUtcNow());
-            if (remaining <= TimeSpan.Zero) return null;
-            return _cache.Set(key, document, new MemoryCacheEntryOptions { Size = 1, AbsoluteExpirationRelativeToNow = remaining });
+            return document;
+        }
+
+        async Task<WindowsKevDocument?> ReadMonthAsync(DateOnly month, WindowsKevDocument? renewing = null)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var key = new CacheKey(month);
+            if (renewing == null && InMemory(key) is { } cached) return cached;
+            if (budget.IsCancellationRequested) { deferred = true; return null; }
+            try
+            {
+                await DownloadGate.WaitAsync(budget.Token);
+                try { return await LoadAsync(key, renewing); }
+                finally { DownloadGate.Release(); }
+            }
+            catch (Exception ex) when ((ex is HttpRequestException or IOException or JsonException or OperationCanceledException)
+                && !cancellationToken.IsCancellationRequested)
+            {
+                if (budget.IsCancellationRequested || ex is OperationCanceledException) deferred = true;
+                return null;
+            }
         }
 
         async Task VisitAsync(DateOnly month)
         {
-            cancellationToken.ThrowIfCancellationRequested();
             if (month < oldest || month > current || !visited.Add(month)) return;
-            var key = new CacheKey(month);
-            var document = InMemory(key);
-            if (document == null)
-            {
-                if (budget.IsCancellationRequested) { deferred = true; return; }
-                try
-                {
-                    await DownloadGate.WaitAsync(budget.Token);
-                    try { document = await LoadAsync(key); }
-                    finally { DownloadGate.Release(); }
-                }
-                catch (Exception ex) when ((ex is HttpRequestException or IOException or JsonException or OperationCanceledException)
-                    && !cancellationToken.IsCancellationRequested)
-                {
-                    // Keep other months. Missing CVEs get explicit unknown decisions.
-                    if (budget.IsCancellationRequested || ex is OperationCanceledException) deferred = true;
-                    return;
-                }
-            }
+            var document = await ReadMonthAsync(month);
             if (document == null) return;
-            available.Add(month);
-            foreach (var (id, advisory) in document.Facts)
-                if (publications.TryGetValue(id, out var published) && (published == month || !resolved.ContainsKey(id)))
-                    resolved[id] = advisory;
+            available.Add(month, document);
+            foreach (var id in document.Facts.Keys)
+                if (publications.ContainsKey(id)) found.Add(id);
         }
 
-        // Prefer exact publication months and recent KEVs. Cached months cost no download slots,
-        // allowing a cold start to work through historical listings over consecutive reads.
-        foreach (var month in publications.Values.Distinct().OrderDescending())
+        // Exact publication months first. Rotate failed months behind untried
+        // ones so one unavailable batch cannot monopolise the entire budget.
+        var releaseOrder = publications.Values.Distinct().OrderDescending().ToArray();
+        foreach (var month in releaseOrder.OrderBy(LastFailure))
             await VisitAsync(month);
 
         // NVD publication and CISA listing can lag Microsoft's release. Try adjacent documents
         // only for a successful lookup that omitted a requested ID, never retry a failed month.
         foreach (var offset in new[] { -1, 1 })
             foreach (var (id, month) in publications.OrderByDescending(p => p.Value))
-                if (!resolved.ContainsKey(id) && available.Contains(month) && (offset < 0 || month < current))
+                if (!found.Contains(id) && available.ContainsKey(month) && (offset < 0 || month < current))
                     await VisitAsync(month.AddMonths(offset));
 
+        // Mandatory lookups and renewals share a single time and request budget.
+        // A restart can use the disk copy immediately and renew on the next pass.
+        // The current month's one-hour lifetime is never eligible for early renewal.
+        var due = available.Where(p => now - p.Value.ReceivedUtc >= RenewalAge)
+            .OrderBy(p => LastFailure(p.Key)).ThenBy(p => p.Value.ReceivedUtc).ThenByDescending(p => p.Key).ToArray();
+        foreach (var (month, original) in due)
+        {
+            if (restored.Contains(month)) { deferred = true; continue; }
+            if (downloads >= MaxDownloads || budget.IsCancellationRequested)
+            {
+                deferred = true;
+                break;
+            }
+            var replacement = await ReadMonthAsync(month, original);
+            if (replacement == null) deferred = true;
+            else available[month] = replacement;
+        }
+
+        // Rebuild from the selected documents. A revision can remove an advisory
+        // and an old copy can expire during a failed request.
+        var resolved = new Dictionary<string, WindowsKevAdvisory>(StringComparer.Ordinal);
+        var completed = clock.GetUtcNow();
+        // Network failures can change fetch order, never which revision wins.
+        // Keep the publication months newest first, then the adjacent lookups.
+        foreach (var month in releaseOrder.Union(available.Keys))
+        {
+            if (!available.TryGetValue(month, out var document)) continue;
+            if (document.Remaining(month, completed) <= TimeSpan.Zero) { deferred = true; continue; }
+            foreach (var (id, advisory) in document.Facts)
+                if (publications.TryGetValue(id, out var published) && (published == month || !resolved.ContainsKey(id)))
+                    resolved[id] = advisory;
+        }
         cancellationToken.ThrowIfCancellationRequested();
-        if (restored > 0) documents?.ReportRestored(restored);
+        if (restored.Count > 0) documents?.ReportRestored(restored.Count);
+        // A revision may have removed a previously available ID. Retry the
+        // publication-lag search on the next pass, without the withdrawn row.
+        if (found.Except(resolved.Keys).Any()) deferred = true;
         // A timeout waiting for the gate or the first document still needs
         // the next five-minute pass, even when there was no download progress.
         return new WindowsKevEvidence(requested, resolved.Values, moreDocumentsPending: deferred);
     }
 
     private sealed record Download(FrozenDictionary<string, WindowsKevAdvisory> Facts, bool Identified);
+    private sealed record CachedMonth(WindowsKevDocument? Document, DateTimeOffset? FailedUtc);
 
     private async Task<Download?> DownloadAsync(DateOnly month, CancellationToken token)
     {

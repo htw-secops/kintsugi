@@ -44,6 +44,31 @@ public sealed class KevEvidenceStore
     }
 }
 
+/// <summary>Startup and recurring passes use the same committed deadline.
+/// The command still enforces the interval inside its transaction.</summary>
+public static class KevRefreshSchedule
+{
+    public static async Task<DateTimeOffset?> ReadNextDueAsync(IServiceScopeFactory scopes, TimeProvider time,
+        ILogger logger, CancellationToken ct, DateTimeOffset? attemptedUtc = null)
+    {
+        try
+        {
+            using var scope = scopes.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5), time);
+            using var request = CancellationTokenSource.CreateLinkedTokenSource(ct, timeout.Token);
+            var prior = await db.KevExposureRefreshes.AsNoTracking().SingleOrDefaultAsync(request.Token);
+            if (prior != null && (prior.Coverage == null || prior.Coverage.AssessmentVersion == KevCoverage.Version))
+                return prior.NextDueUtc(attemptedUtc);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            logger.LogWarning("Could not read the prior KEV schedule ({ErrorType})", ex.GetType().Name);
+        }
+        return null;
+    }
+}
+
 /// <summary>Runs independently of the five-minute ledger, so a publisher outage or a rate-limited
 /// cold start cannot stall the Linux or installed-device reads. Scope lifetimes bound all clients.</summary>
 public sealed class KevEvidenceBackgroundService(IServiceScopeFactory scopes, KevEvidenceStore store,
@@ -54,7 +79,7 @@ public sealed class KevEvidenceBackgroundService(IServiceScopeFactory scopes, Ke
 
     private async Task RunAdvisoriesAsync(CancellationToken stoppingToken)
     {
-        var nextDue = ReadNextDueAsync(stoppingToken);
+        var nextDue = KevRefreshSchedule.ReadNextDueAsync(scopes, time, logger, stoppingToken);
         while (!stoppingToken.IsCancellationRequested)
         {
             try
@@ -75,27 +100,6 @@ public sealed class KevEvidenceBackgroundService(IServiceScopeFactory scopes, Ke
             }
             await Task.Delay(KevExposureRefresh.Interval, time, stoppingToken);
         }
-    }
-
-    private async Task<DateTimeOffset?> ReadNextDueAsync(CancellationToken ct)
-    {
-        // This scheduling hint cannot prevent evidence collection. The command
-        // still enforces the authoritative interval inside its transaction.
-        try
-        {
-            using var scope = scopes.CreateScope();
-            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5), time);
-            using var request = CancellationTokenSource.CreateLinkedTokenSource(ct, timeout.Token);
-            var prior = await db.KevExposureRefreshes.AsNoTracking().SingleOrDefaultAsync(request.Token);
-            if (prior != null && (prior.Coverage == null || prior.Coverage.AssessmentVersion == KevCoverage.Version))
-                return prior.SyncedAtUtc + KevExposureRefresh.Interval;
-        }
-        catch (Exception ex) when (!ct.IsCancellationRequested)
-        {
-            logger.LogWarning("Could not read the prior KEV schedule ({ErrorType})", ex.GetType().Name);
-        }
-        return null;
     }
 
     private async Task RunDirectoryAsync(CancellationToken ct)

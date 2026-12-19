@@ -14,6 +14,7 @@ public sealed class KevExposureRefresh
     public KevCoverage? Coverage { get; private set; }
 
     public static readonly TimeSpan Interval = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan DeliveryLead = TimeSpan.FromSeconds(30);
     public static readonly TimeSpan CatalogueMaxAge = TimeSpan.FromHours(3);
 
     public void Record(DateTimeOffset now, DateTimeOffset catalogueUtc, int findings, KevCoverage? coverage = null,
@@ -29,4 +30,22 @@ public sealed class KevExposureRefresh
     }
 
     public bool IsCurrent(DateTimeOffset now) => SyncedAtUtc <= now && now < ValidUntilUtc;
+
+    public bool WaitingForCatalogue(DateTimeOffset now, DateTimeOffset catalogueUtc) =>
+        IsCurrent(now) && ValidUntilUtc - now <= DeliveryLead && catalogueUtc + CatalogueMaxAge == ValidUntilUtc;
+
+    // Allow time for delivery. An early pass can reuse the previous catalogue
+    // with only a few seconds left. Check for its replacement by that expiry.
+    public DateTimeOffset NextDueUtc(DateTimeOffset? attemptedUtc = null)
+    {
+        var lifetime = ValidUntilUtc - SyncedAtUtc;
+        if (lifetime > TimeSpan.Zero && lifetime < Interval - DeliveryLead) return ValidUntilUtc;
+        var advance = TimeSpan.FromTicks(Math.Clamp((Interval + DeliveryLead - lifetime).Ticks, 0, DeliveryLead.Ticks));
+        var due = SyncedAtUtc + (Interval - advance);
+        // A pass with no replacement gets one more chance inside the delivery
+        // window, then one at expiry. An expired marker never requests a retry.
+        if (attemptedUtc is { } tried && tried >= due && IsCurrent(tried) && ValidUntilUtc - tried <= DeliveryLead)
+            return ValidUntilUtc - tried > DeliveryLead / 2 ? tried + DeliveryLead / 2 : ValidUntilUtc;
+        return due;
+    }
 }

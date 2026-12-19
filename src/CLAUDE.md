@@ -781,12 +781,30 @@ belong in this cache. The download time governs both memory and disk, with one h
 the current month and one day for previous months. Crossing into a new month does not
 extend the deadline.
 
+The worker starts renewing historical months at 21 hours. This gives the hourly
+check and the five-minute follow-up passes time to renew a full archive before
+the one-day cutoff. Missing months and publication-lag lookups take priority.
+Renewals use the same 16 requests and two-minute budget. Restoring a month
+from disk defers its renewal until the next pass. Failed requests move behind
+untried months in memory and never change the original download time. Only
+a validated replacement identifying its month can renew the record. Rebuild
+decisions after renewal so a withdrawn row or a record that expired during
+the read cannot supply evidence. The current month retains its hourly check.
+
 The protected files in `AgentPackages:Directory` under `.kev-msrc` use 132 rotating
 slots and one reusable staging file per slot. Each file is limited to 1 MiB on disk
 and 16 MiB after decompression. Authenticate the month and format with ASP.NET Core
 Data Protection before decompressing. Change the purpose version
 when the interpretation of a stored fact changes. Missing, expired or unreadable entries
 use the normal download budget. A read-only volume still allows in-memory operation.
+
+Under the download lock, move the previous file to its staging name before
+an early renewal. Restore it only if the download or validation fails. After
+a correction validates, use it in memory even when persistence is interrupted
+or exceeds the size limit. A restart ignores the staging file and fetches a
+missing month again. If an existing file cannot be moved, defer that early
+renewal. Its original expiry still applies and the ordinary download can
+proceed once the old record expires.
 
 `OfficeKevClient` reads the production channel list and security release notes on a
 separate hourly refresh. Both documents are bounded to 1 MiB each with a combined
@@ -2590,9 +2608,21 @@ are excluded from device totals. `found_at` and `first_seen_at` share the first 
 exposure. The product, installed version, CVSS vector, asset status and last check-in help investigate it.
 CISA's due date is reference information. Reserved scanner fields stay null or false for wire compatibility.
 
-Every five minutes `KevExposureBackgroundService` reconciles current installations, their
-coverage, detections and device clocks in one PostgreSQL repeatable-read transaction. It commits
-the generation before publishing. `SoftwareInventoryReceipt` records the last application,
+`KevExposureBackgroundService` reconciles current installations, their coverage,
+detections and device clocks in one PostgreSQL repeatable-read transaction. It commits
+the generation before publishing. The next pass is normally due five minutes after
+the committed timestamp. Allow up to 30 seconds for delivery when expiry is close.
+If the reading lasts less than four minutes and 30 seconds, check again by its expiry.
+Startup, the recurring worker and the transactional write guard use the same schedule.
+Publication and the daily snapshot consume time within the interval.
+
+Keep a still-valid reading when the same CISA catalogue would give its replacement
+the same imminent deadline. A redundant notification can consume the subscriber's
+next permitted read. Within the final 30 seconds retry after 15 seconds or at
+expiry, whichever comes first. A failed attempt with no future schedule waits
+five minutes. No scheduling change extends validity.
+
+`SoftwareInventoryReceipt` records the last application,
 package and OS reports separately. Heartbeats cannot refresh those timestamps. Inventory
 expires after 24 hours. Older agents without profile evidence cannot certify complete Windows
 inventory. Windows agents report additional versions and whether every user profile

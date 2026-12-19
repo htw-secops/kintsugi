@@ -21,10 +21,13 @@ public sealed class RecordKevExposuresCommandHandler(
         // first refresh after a method change replace it immediately, still
         // inside the same snapshot and with the same monotonic write guard.
         var switchingMethod = stamp.Coverage is { AssessmentVersion: not KevCoverage.Version };
-        if (now <= stamp.SyncedAtUtc || (!switchingMethod && now - stamp.SyncedAtUtc < KevExposureRefresh.Interval))
+        if (now <= stamp.SyncedAtUtc || (!switchingMethod && now < stamp.NextDueUtc()))
             return null;
         var inventory = await exposures.LoadInventoryAsync(now, cancellationToken);
         if (inventory == null) return null;
+        // Leave the still-current reading in place when the catalogue cannot
+        // advance its deadline. Reserve the next subscriber read for fresh data.
+        if (!switchingMethod && stamp.WaitingForCatalogue(now, inventory.CatalogueUtc)) return null;
 
         var held = (await exposures.GetAllAsync(cancellationToken)).ToDictionary(e => (e.HostId, e.Cve));
         var clocks = inventory.DeviceKeys == null ? [] :
