@@ -440,6 +440,157 @@ public class RegisterApplicationsCommandHandlerTests
     }
 
     [Fact]
+    public async Task SignedUserVersionsRoundTripBesideADisputedPrimaryWithoutChangingItsUpgradePath()
+    {
+        var host = new Host("workstation", "test", "Windows 11 Pro 24H2 (26100)");
+        SetUpHost(host);
+        const string body = """
+            {"serialNumber":"test","applicationInventoryComplete":true,
+             "applications":[{"name":"Example.App","version":"3.0.0.0","packageManager":"winget","perUserOnly":true}],
+             "windowsPackageInventory":{"complete":false,"families":[],"disputedTitles":["Example.App"],
+              "signedUserCopies":[
+               {"name":"example.app","version":"2.0.0.0","perUser":true,"family":"example.app_1111111111111"},
+               {"name":"Example.App","version":"1.0.0.0","perUser":true,"family":"Example.App_1111111111111"},
+               {"name":"Example.App","version":"2.0.0.0","perUser":true,"family":"Example.App_1111111111111"}]}}
+            """;
+        var command = System.Text.Json.JsonSerializer.Deserialize<RegisterApplicationsCommand>(body,
+            System.Text.Json.JsonSerializerOptions.Web)!;
+        var result = await CreateHandler().Handle(command, CancellationToken.None);
+        Assert.Equal(1, result.ApplicationCount);
+        _installedApplicationRepository.Verify(r => r.AddRangeAsync(It.Is<IEnumerable<InstalledApplication>>(rows =>
+            rows.Single().Version == "3.0.0.0" && rows.Single().PerUserOnly && rows.Single().ApplicationIdentifier == null),
+            It.IsAny<CancellationToken>()), Times.Once);
+        Assert.Empty(_upgradePathRepository.Invocations);
+        var record = _installedPackageRepository.Invocations
+            .Single(i => i.Method.Name == nameof(IInstalledPackageRepository.RecordInventoryAsync));
+        Assert.Empty(Assert.IsAssignableFrom<IReadOnlyList<ReportedApplicationVersion>>(record.Arguments[4]));
+        var receipt = new SoftwareInventoryReceipt(host.Id);
+        var now = DateTimeOffset.UtcNow;
+        receipt.RecordOperatingSystem(now);
+        receipt.Record(now, true, windowsPackages: (WindowsPackageInventory?)record.Arguments[7]);
+        var stored = receipt.WindowsPackages()!;
+        Assert.False(stored.Complete);
+        Assert.Empty(stored.Families);
+        Assert.Equal("example.app", Assert.Single(stored.DisputedTitles!));
+        Assert.Equal(["1.0.0.0", "2.0.0.0"], stored.SignedUserCopies!.Select(row => row.Version).Order());
+        Assert.All(stored.SignedUserCopies!, row =>
+        {
+            Assert.Equal("Example.App", row.Name);
+            Assert.True(row.PerUser);
+            Assert.Equal("example.app_1111111111111", row.Family);
+        });
+        receipt.Record(now.AddMinutes(1), true, windowsPackages: new(true, []));
+        Assert.Null(receipt.WindowsPackages()!.SignedUserCopies);
+    }
+
+    [Theory]
+    [InlineData("bound")]
+    [InlineData("empty")]
+    [InlineData("disputed")]
+    [InlineData("signed-id")]
+    [InlineData("conflicting-id")]
+    [InlineData("registry")]
+    [InlineData("other-manager")]
+    [InlineData("other-platform")]
+    [InlineData("failed")]
+    [InlineData("legacy")]
+    [InlineData("no-primary")]
+    [InlineData("unsupported")]
+    [InlineData("same-version")]
+    [InlineData("noncanonical")]
+    [InlineData("malformed")]
+    [InlineData("wrong-scope")]
+    [InlineData("no-scope")]
+    [InlineData("rejected")]
+    [InlineData("disputed-and-claimed")]
+    [InlineData("wrong-publisher")]
+    [InlineData("oversize")]
+    [InlineData("null-item")]
+    public async Task SignedVersionsRequireAnExistingTitleAndAnIndependentUserCopy(string test)
+    {
+        var host = new Host("workstation", "test", test == "other-platform" ? "macOS 15" : "Windows 11 Pro 24H2 (26100)");
+        SetUpHost(host);
+        WindowsPackageFamily main = new("Example.App", "3.0.0.0", false, "Example.App_1111111111111");
+        var copy = main with { Version = "2.0.0.0", PerUser = true };
+        var primary = new ApplicationEntry(main.Name, main.Version, test switch
+        {
+            "signed-id" or "conflicting-id" => "winget", "other-manager" => "Other", _ => null
+        }, test switch
+        {
+            "signed-id" => @"MSIX\Example.App_3.0.0.0_arm64__1111111111111",
+            "conflicting-id" => @"MSIX\Example.App_3.0.0.0_arm64__2222222222222",
+            "registry" => "key", _ => null
+        });
+        WindowsPackageFamily item = test switch
+        {
+            "same-version" => copy with { Version = main.Version },
+            "noncanonical" => copy with { Version = "03.0.0.0" },
+            "malformed" => copy with { Version = "123456.0.0.0" },
+            "wrong-scope" => copy with { PerUser = false },
+            "no-scope" => copy with { PerUser = null },
+            "wrong-publisher" => copy with { Family = "Example.App_2222222222222" },
+            "null-item" => null!,
+            _ => copy
+        };
+        var disputed = test is "disputed" or "disputed-and-claimed" or "conflicting-id" or "registry" or "other-manager";
+        var report = new WindowsPackageInventory(!disputed, test switch
+        {
+            "rejected" => [main with { Version = "4.0.0.0" }],
+            "unsupported" or "disputed" or "conflicting-id" or "registry" or "other-manager" => [],
+            _ => [main]
+        }, DisputedTitles: disputed ? [main.Name] : null,
+            SignedUserCopies: test == "empty" ? [] : Enumerable.Repeat(item, test == "oversize" ? 513 : 1).ToArray());
+        await CreateHandler().Handle(new("test", test == "no-primary" ? [] : [primary],
+            ApplicationInventoryComplete: test switch { "failed" => false, "legacy" => null, _ => true },
+            WindowsPackageInventory: report), CancellationToken.None);
+        var stored = (WindowsPackageInventory?)_installedPackageRepository.Invocations
+            .Single(i => i.Method.Name == nameof(IInstalledPackageRepository.RecordInventoryAsync)).Arguments[7];
+        if (test is "other-platform" or "failed" or "legacy") Assert.Null(stored);
+        else if (test == "empty")
+        {
+            Assert.True(stored!.Complete);
+            Assert.Empty(stored.SignedUserCopies!);
+            Assert.Single(stored.Families);
+        }
+        else if (test is "bound" or "disputed" or "signed-id")
+        {
+            Assert.Equal(copy.Version, Assert.Single(stored!.SignedUserCopies!).Version);
+            Assert.Equal(!disputed, stored.Complete);
+        }
+        else
+        {
+            Assert.False(stored!.Complete);
+            Assert.Null(stored.SignedUserCopies);
+            if (test == "wrong-publisher")
+            {
+                Assert.Empty(stored.Families);
+                Assert.Equal("example.app", Assert.Single(stored.DisputedTitles!));
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ConflictingUserPublishersRejectOnlyThatTitleInEitherOrder(bool reverse)
+    {
+        var host = new Host("workstation", "test", "Windows 11 Pro 24H2 (26100)");
+        SetUpHost(host);
+        WindowsPackageFamily a = new("Example.App", "2.0.0.0", true, "Example.App_1111111111111");
+        WindowsPackageFamily b = new("Example.Other", "2.0.0.0", true, "Example.Other_1111111111111");
+        var rows = new[] { a, b, a with { Version = "1.0.0.0", Family = "Example.App_2222222222222" } };
+        if (reverse) Array.Reverse(rows);
+        await CreateHandler().Handle(new("test", [new(a.Name, "3.0.0.0"), new(b.Name, "3.0.0.0")],
+            ApplicationInventoryComplete: true, WindowsPackageInventory: new(false, [],
+                DisputedTitles: [a.Name, b.Name], SignedUserCopies: rows)), CancellationToken.None);
+        var stored = (WindowsPackageInventory)_installedPackageRepository.Invocations
+            .Single(i => i.Method.Name == nameof(IInstalledPackageRepository.RecordInventoryAsync)).Arguments[7]!;
+        Assert.False(stored.Complete);
+        Assert.Equal(b.Name, Assert.Single(stored.SignedUserCopies!).Name);
+        Assert.Equal(2, stored.DisputedTitles!.Count);
+    }
+
+    [Fact]
     public void EarlierPackageFamiliesCannotBeReusedForNewInventoryOrABuildChange()
     {
         var now = DateTimeOffset.UtcNow;

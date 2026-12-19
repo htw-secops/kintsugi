@@ -47,9 +47,12 @@ public sealed record WindowsPackageFamily(string Name, string Version, bool? Per
     }
 }
 /// <summary>Disputes apply only to the primary row on this receipt. An absent
-/// family on an older client differs from a family rejected for that title.</summary>
+/// family on an older client differs from a family rejected for that title.
+/// SignedUserCopies describes other installed versions for reporting only.</summary>
 public sealed record WindowsPackageInventory(bool Complete, IReadOnlyList<WindowsPackageFamily> Families,
-    IReadOnlyList<string>? InstallerCodes = null, IReadOnlyList<string>? DisputedTitles = null);
+    IReadOnlyList<string>? InstallerCodes = null, IReadOnlyList<string>? DisputedTitles = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    IReadOnlyList<WindowsPackageFamily>? SignedUserCopies = null);
 
 /// <summary>An applications-only update has no bearing on the previous package scan.
 /// Older inventories can populate the ordinary package list but do not certify its completeness.</summary>

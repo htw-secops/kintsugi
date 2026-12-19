@@ -2506,6 +2506,9 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.Property<int>("Findings")
                         .HasColumnType("integer");
 
+                    b.Property<DateTimeOffset?>("SignedUserCopiesUtc")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<DateTimeOffset>("SyncedAtUtc")
                         .IsConcurrencyToken()
                         .HasColumnType("timestamp with time zone");
@@ -2515,7 +2518,10 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
 
                     b.HasKey("Id");
 
-                    b.ToTable("kev_exposure_refresh", "patching");
+                    b.ToTable("kev_exposure_refresh", "patching", t =>
+                        {
+                            t.HasCheckConstraint("CK_kev_refresh_signed_user_copies", "\"SignedUserCopiesUtc\" IS NULL OR \"SignedUserCopiesUtc\" = \"SyncedAtUtc\"");
+                        });
                 });
 
             modelBuilder.Entity("Kintsugi.Domain.Entities.KpiSnapshot", b =>

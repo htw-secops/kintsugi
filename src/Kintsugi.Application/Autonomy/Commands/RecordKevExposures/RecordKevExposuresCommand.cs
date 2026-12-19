@@ -55,6 +55,7 @@ public sealed class RecordKevExposuresCommandHandler(
         foreach (var row in held.Values) Observe(row.HostId, row.Cve, row.FirstSeenUtc);
         var observations = inventory.Matches.GroupBy(m => (m.HostId, Cve: m.Cve.Trim().ToUpperInvariant())).ToList();
         var open = new HashSet<(string, string)>();
+        var hasSignedUserCopies = false;
         foreach (var observation in observations)
         {
             var key = observation.Key;
@@ -62,7 +63,7 @@ public sealed class RecordKevExposuresCommandHandler(
             var products = observation.OrderBy(m => m.Product, StringComparer.Ordinal)
                 .ThenBy(m => m.Version, StringComparer.Ordinal)
                 .Select(m => new KevProductEvidence(m.Product, m.Version, m.EvidenceSource, m.SubjectKey, m.MappingId,
-                    m.OperatingSystem, m.FixedVersion, m.Kb, m.PerUser)).Distinct().ToArray();
+                    m.OperatingSystem, m.FixedVersion, m.Kb, m.PerUser, SignedUserCopy: m.SignedUserCopy)).Distinct().ToArray();
             var match = products[0];
             var clock = Observe(key.HostId, cve, now);
             if (clock != null) open.Add((clock.DeviceKey, cve));
@@ -75,6 +76,7 @@ public sealed class RecordKevExposuresCommandHandler(
             // temporarily unobservable. Preserve the latter for closure checks only.
             if (inventory.HeldProducts != null)
                 products = [.. products, .. inventory.HeldProducts[key]];
+            hasSignedUserCopies |= products.Any(p => p.SignedUserCopy);
             row.Seen(now, match.Product, match.Version, clock?.FirstSeenUtc, match.Source, match.FixedVersion, match.Kb, products);
         }
 
@@ -87,6 +89,10 @@ public sealed class RecordKevExposuresCommandHandler(
                 // Leave LastSeenUtc on its original generation. This keeps the clock without
                 // republishing an unverified finding as though we had just observed it again.
                 heldCount++;
+                // Only a previously protected generation can contain a signed
+                // finding that was not part of this refresh's observations.
+                if (!hasSignedUserCopies && stamp.SignedUserCopiesUtc != null)
+                    hasSignedUserCopies = row.HasSignedUserCopy();
             }
         }
 
@@ -106,7 +112,7 @@ public sealed class RecordKevExposuresCommandHandler(
         }
 
         var coverage = inventory.Coverage is { } c ? c with { HeldFindings = heldCount } : null;
-        stamp.Record(now, inventory.CatalogueUtc, observations.Count, coverage, inventory.EvidenceExpiresUtc);
+        stamp.Record(now, inventory.CatalogueUtc, observations.Count, coverage, inventory.EvidenceExpiresUtc, hasSignedUserCopies);
         if (inventory.Gaps != null)
             await exposures.RecordGapsAsync(now, inventory.Gaps, cancellationToken);
         await unitOfWork.SaveChangesAsync(cancellationToken);

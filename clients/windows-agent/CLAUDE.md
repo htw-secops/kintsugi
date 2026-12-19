@@ -1570,7 +1570,14 @@ specific family and version before reporting machine scope. An id-less per-user
 WinGet row can match a signed user installation of the exact version even when
 the package is also provisioned. Keep the row per-user with no upgrade id.
 Include frameworks already on the list. Report conflicts in `disputedTitles` so a WinGet identifier
-cannot reinstate the rejected family. The separate publisher list
+cannot reinstate the rejected family. Send other distinct versions installed for
+a user in `signedUserCopies`, with their own family and version. A provisioned
+package alone supplies no user copy. Multiple publishers invalidate the name.
+Report an empty array on a successful scan with no other versions. More than
+512 extra versions leaves the scan incomplete and discards all extra rows.
+A failed or older scan cannot clear findings for these copies.
+These observations never replace the primary version or resolve
+its dispute. The separate publisher list
 requires agreement across registry observations for one name, version and scope.
 For a machine MSI the service can corroborate an already reported product code
 against the machine Installer registry's name, version and publisher. These reads

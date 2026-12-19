@@ -109,6 +109,7 @@ public class RegisterApplicationsCommandHandler : IRequestHandler<RegisterApplic
             }
             byTitle[title] = new(app.Name, app.Version, perUser, row.Family.ToLowerInvariant());
         }
+        var copies = SignedUserCopies(report, primary, byTitle, rejected, ref complete);
         // The optional second registry read can only corroborate an existing
         // machine MSI. No new identifier can be supplied by this extension.
         var verified = new List<string>();
@@ -128,7 +129,64 @@ public class RegisterApplicationsCommandHandler : IRequestHandler<RegisterApplic
             }
         }
         return new(complete, byTitle.Values.ToArray(), verified.Count > 0 ? verified : null,
-            rejected.Count > 0 ? rejected.Order(StringComparer.Ordinal).ToArray() : null);
+            rejected.Count > 0 ? rejected.Order(StringComparer.Ordinal).ToArray() : null, copies);
+    }
+
+    // An explicit empty list distinguishes a successful read from an older agent.
+    // Check whole groups so a late publisher conflict invalidates earlier rows, too.
+    private static IReadOnlyList<WindowsPackageFamily>? SignedUserCopies(WindowsPackageInventory report,
+        IReadOnlyDictionary<string, ApplicationEntry> primary, Dictionary<string, WindowsPackageFamily> bound,
+        HashSet<string> rejected, ref bool complete)
+    {
+        if (report.SignedUserCopies is not { } signed) return null;
+        if (signed.Count > 512 || report.Families is not { Count: <= 512 } || report.DisputedTitles is { Count: > 512 })
+        {
+            complete = false;
+            return null;
+        }
+        if (signed.Count == 0) return complete ? [] : null;
+        var claimed = report.Families.Where(r => r?.Name is { Length: > 0 and <= 255 })
+            .Select(r => CpeMapping.Normalize(r.Name)).ToHashSet();
+        var rows = signed.Where(r => r?.Name is { Length: > 0 and <= 255 }).ToArray();
+        if (rows.Length != signed.Count) complete = false;
+        var copies = new List<WindowsPackageFamily>();
+        foreach (var group in rows.GroupBy(r => CpeMapping.Normalize(r.Name)))
+        {
+            // A primary without proof needs an explicit agent dispute and no
+            // attempted binding. Never restore a family rejected by the server.
+            var title = group.Key;
+            var binding = bound.GetValueOrDefault(title);
+            if (!primary.TryGetValue(title, out var app) ||
+                (binding == null && (!rejected.Contains(title) || claimed.Contains(title))))
+            {
+                complete = false;
+                continue;
+            }
+            var family = binding?.Family ?? group.First().Family;
+            if (group.Any(row => !MatchesSignedCopy(app, row) || !row.Family.Equals(family, StringComparison.OrdinalIgnoreCase)))
+            {
+                complete = false;
+                if (bound.Remove(title)) rejected.Add(title);
+                continue;
+            }
+            foreach (var row in group.DistinctBy(r => r.Version))
+                copies.Add(new(app.Name, row.Version, true, row.Family.ToLowerInvariant()));
+        }
+        return copies.Count > 0 ? copies : null;
+    }
+
+    private static bool MatchesSignedCopy(ApplicationEntry app, WindowsPackageFamily copy)
+    {
+        if (copy.PerUser != true || !copy.Name.Equals(app.Name, StringComparison.OrdinalIgnoreCase) ||
+            !WindowsPackageFamily.Matches(copy.Name, copy.Version, copy.Family) ||
+            !WindowsPackageFamily.Matches(app.Name, app.Version, copy.Family) ||
+            copy.Version == app.Version || !Canonical(copy.Version) || !Canonical(app.Version)) return false;
+        if (app.PackageManager == null) return app.ApplicationIdentifier == null;
+        return app.PackageManager.Equals("winget", StringComparison.OrdinalIgnoreCase) &&
+            (app.ApplicationIdentifier == null || copy.Family.Equals(
+                WindowsPackageFamily.FromWinget(app.Name, app.Version, app.ApplicationIdentifier), StringComparison.OrdinalIgnoreCase));
+
+        static bool Canonical(string version) => version.Split('.').All(s => s.Length == 1 || s[0] != '0');
     }
 
     // A signed-out profile can contain an application absent from the live report. Keep
