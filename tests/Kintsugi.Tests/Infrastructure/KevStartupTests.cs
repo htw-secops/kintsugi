@@ -31,9 +31,10 @@ public class KevStartupTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task TheFirstReadingWaitsForWindowsWhetherNvdFinishesOrTimesOut(bool nvdTimeout)
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task TheFirstReadingWaitsForWindowsEvenIfNvdOrTheScheduleFails(bool nvdTimeout, bool scheduleError)
     {
         var clock = new StartupClock();
         var store = new KevEvidenceStore();
@@ -75,6 +76,13 @@ public class KevStartupTests
         {
             var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
             db.AddRange(settings, advisory);
+            if (scheduleError)
+            {
+                // Force only the previous-generation SingleOrDefault query to fail.
+                var extra = new KevExposureRefresh();
+                db.Entry(extra).Property(r => r.Id).CurrentValue = 2;
+                db.AddRange(new KevExposureRefresh(), extra);
+            }
             await db.SaveChangesAsync();
         }
         using var ledger = new KevExposureBackgroundService(scopes, Mock.Of<IKevRefreshPublisher>(), store, clock,
@@ -90,9 +98,12 @@ public class KevStartupTests
             await startedWindows.Task.WaitAsync(TestDeadline);
             Assert.False(store.InitialRefresh.IsCompleted);
             Assert.False(first.Task.IsCompleted);
+            var directory = new WingetCatalogue(now);
+            store.Update(current => current with { Winget = directory });
             finishWindows.SetResult(windowsEvidence);
             var measured = await first.Task.WaitAsync(TestDeadline);
             Assert.Same(windowsEvidence, measured.Windows);
+            Assert.Same(directory, measured.Winget);
             Assert.Equal(nvdTimeout ? null : now, measured.NvdUtc);
             Assert.Same(nvdTimeout ? null : index.Object, measured.Nvd);
             Assert.True(store.InitialRefresh.IsCompletedSuccessfully);
@@ -117,7 +128,7 @@ public class KevStartupTests
     }
 
     [Fact]
-    public async Task AnIndependentDirectoryReadCannotOverwriteTheOtherSourcesOrRenewAFailedDirectory()
+    public async Task ABlockedDirectoryCannotDelayTheLedgerOrRenewAnEarlierDirectory()
     {
         var store = new KevEvidenceStore();
         var clock = new StartupClock();
@@ -148,11 +159,11 @@ public class KevStartupTests
         try
         {
             await Task.WhenAll(handler.Started.Task, reading.Task).WaitAsync(TestDeadline);
-            Assert.False(store.InitialRefresh.IsCompleted);
-            handler.Release.SetResult();
             await store.InitialRefresh.WaitAsync(TestDeadline);
+            Assert.False(handler.Release.Task.IsCompleted);
             Assert.Same(index, store.Current.Nvd);
             Assert.Same(prior, store.Current.Winget);
+            handler.Release.SetResult();
         }
         finally
         {

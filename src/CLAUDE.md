@@ -762,24 +762,29 @@ rules remain unresolved. Only the current generation can supply a rule.
 The worker checks every five minutes and normally refreshes hourly. Publisher evidence expires
 after three hours. A failed refresh keeps the original timestamp. At startup the first NVD
 read has a two-minute budget including paging and rate limiting. A timeout still gives Office
-and Microsoft their own attempts. WinGet starts concurrently in a separate scope. The first
-ledger pass waits for the bounded attempts to settle, including failures, so it cannot publish
-a temporary Linux-only total while Microsoft is still loading. A restart between scheduled
-passes waits only until the next eligible refresh. The prior reading keeps its original
-deadline. Once it expires the live feed is unavailable until a new reading commits.
+and Microsoft their own attempts. WinGet runs independently in a separate scope and never
+holds up the ledger. Each source updates its part of the latest snapshot under a short lock.
+The first ledger pass waits for the bounded advisory attempts to settle, including failures,
+so it cannot publish a temporary Linux-only total while Microsoft is still loading. A separate
+five-second lookup checks when the next refresh is due. If it fails, advisory reads continue
+and the command enforces its own interval. The prior reading keeps its original deadline.
+Once it expires the live feed is unavailable until a new reading commits.
 
 Microsoft documents are limited to 16 new months per pass, 32 MiB per response,
-20 seconds apiece and two minutes in total. An incomplete first pass continues on later
-cycles. Missing records and pre-CVRF releases remain unknown. The server retains parsed
-public facts for documents that explicitly identify the requested month. It rechecks the
+20 seconds apiece and two minutes in total. A timeout or deferred month triggers another
+attempt on the next five-minute cycle, even if no download succeeded. A timeout while saving
+a parsed month still leaves it usable in memory. Missing records and pre-CVRF releases
+remain unknown. The server retains parsed public facts only when a document explicitly
+identifies the requested month. It rechecks the
 current CISA selection and inventory on every pass. Neither device data nor earlier decisions
 belong in this cache. The download time governs both memory and disk, with one hour for
 the current month and one day for previous months. Crossing into a new month does not
 extend the deadline.
 
 The protected files in `AgentPackages:Directory` under `.kev-msrc` use 132 rotating
-slots and a maximum of 1 MiB each, 16 MiB expanded. Authenticate the month and format
-with ASP.NET Core Data Protection before decompressing. Change the purpose version
+slots and one reusable staging file per slot. Each file is limited to 1 MiB on disk
+and 16 MiB after decompression. Authenticate the month and format with ASP.NET Core
+Data Protection before decompressing. Change the purpose version
 when the interpretation of a stored fact changes. Missing, expired or unreadable entries
 use the normal download budget. A read-only volume still allows in-memory operation.
 

@@ -79,7 +79,9 @@ public sealed class WindowsKevDocumentCache(IConfiguration configuration, IDataP
     internal async Task WriteAsync(DateOnly month, WindowsKevDocument document, CancellationToken token)
     {
         var file = FileFor(month);
-        var staging = file + "." + Guid.NewGuid().ToString("N");
+        // Writes run under the download gate. Reuse the same staging slot
+        // after an interrupted process so abandoned files cannot accumulate.
+        var staging = file + ".tmp";
         try
         {
             var data = JsonSerializer.SerializeToUtf8Bytes(new Entry(document.ReceivedUtc, [.. document.Facts.Values]));
@@ -92,15 +94,17 @@ public sealed class WindowsKevDocumentCache(IConfiguration configuration, IDataP
             var bytes = Protector(month).Protect(packed[..(sizeof(int) + size)]);
             if (bytes.Length > MaxBytes) return;
             Directory.CreateDirectory(_directory);
+            await using var output = new FileStream(staging, FileMode.Create, FileAccess.Write, FileShare.Delete);
             try
             {
-                await using (var output = new FileStream(staging, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                    await output.WriteAsync(bytes, token);
+                await output.WriteAsync(bytes, token);
+                await output.FlushAsync(token);
                 File.Move(staging, file, overwrite: true);
             }
-            finally
+            catch
             {
                 File.Delete(staging);
+                throw;
             }
         }
         catch (Exception ex) when (CacheFailure(ex))

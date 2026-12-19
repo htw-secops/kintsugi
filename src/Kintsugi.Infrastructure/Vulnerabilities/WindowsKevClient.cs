@@ -75,10 +75,9 @@ public sealed class WindowsKevClient(
         var resolved = new Dictionary<string, WindowsKevAdvisory>(StringComparer.Ordinal);
         var visited = new HashSet<DateOnly>();
         var available = new HashSet<DateOnly>();
-        using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        budget.CancelAfter(TimeSpan.FromMinutes(2));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2), clock);
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
         var downloads = 0;
-        var added = 0;
         var restored = 0;
         var deferred = false;
 
@@ -110,9 +109,15 @@ public sealed class WindowsKevClient(
                 var result = await DownloadAsync(month, deadline.Token);
                 if (result is not { Facts.Count: > 0 } valid) return null;
                 document = new(clock.GetUtcNow(), valid.Facts);
-                added++;
                 if (documents != null && valid.Identified)
-                    await documents.WriteAsync(month, document, budget.Token);
+                {
+                    try { await documents.WriteAsync(month, document, budget.Token); }
+                    catch (OperationCanceledException) when (timeout.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+                    {
+                        // Only the optional restart copy was interrupted. Keep
+                        // the parsed facts and their original download time.
+                    }
+                }
             }
             var remaining = document.Remaining(month, clock.GetUtcNow());
             if (remaining <= TimeSpan.Zero) return null;
@@ -138,7 +143,7 @@ public sealed class WindowsKevClient(
                     && !cancellationToken.IsCancellationRequested)
                 {
                     // Keep other months. Missing CVEs get explicit unknown decisions.
-                    if (budget.IsCancellationRequested) deferred = true;
+                    if (budget.IsCancellationRequested || ex is OperationCanceledException) deferred = true;
                     return;
                 }
             }
@@ -163,7 +168,9 @@ public sealed class WindowsKevClient(
 
         cancellationToken.ThrowIfCancellationRequested();
         if (restored > 0) documents?.ReportRestored(restored);
-        return new WindowsKevEvidence(requested, resolved.Values, moreDocumentsPending: added > 0 && deferred);
+        // A timeout waiting for the gate or the first document still needs
+        // the next five-minute pass, even when there was no download progress.
+        return new WindowsKevEvidence(requested, resolved.Values, moreDocumentsPending: deferred);
     }
 
     private sealed record Download(FrozenDictionary<string, WindowsKevAdvisory> Facts, bool Identified);

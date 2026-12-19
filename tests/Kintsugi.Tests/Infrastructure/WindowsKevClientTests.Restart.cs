@@ -16,6 +16,35 @@ public sealed partial class WindowsKevClientTests
     {
         public DateTimeOffset At = Now;
         public override DateTimeOffset GetUtcNow() => At;
+        public Action ExpirePass { get; private set; } = () => throw new InvalidOperationException("No active budget");
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            if (dueTime == TimeSpan.FromMinutes(2))
+                ExpirePass = () => callback(state);
+            return base.CreateTimer(callback, state, dueTime, period);
+        }
+    }
+
+    private sealed class InterruptProtection(IDataProtectionProvider keys, Action interrupt) : IDataProtectionProvider
+    {
+        public IDataProtector CreateProtector(string purpose)
+        {
+            interrupt();
+            return keys.CreateProtector(purpose);
+        }
+    }
+
+    private sealed class BlockedDownload : HttpMessageHandler
+    {
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            Started.SetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            throw new InvalidOperationException("Download was not cancelled");
+        }
     }
 
     private sealed class Restart : IDisposable
@@ -25,11 +54,12 @@ public sealed partial class WindowsKevClientTests
         public string Folder => Path.Combine(_root.FullName, ".kev-msrc");
         public RestartClock Time { get; } = new();
 
-        public WindowsKevDocumentCache Disk(bool otherKey = false) => new(
+        public WindowsKevDocumentCache Disk(bool otherKey = false, Action? interrupt = null) => new(
             new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["AgentPackages:Directory"] = _root.FullName
-            }).Build(), otherKey ? new EphemeralDataProtectionProvider() : _keys, NullLogger<WindowsKevDocumentCache>.Instance);
+            }).Build(), otherKey ? new EphemeralDataProtectionProvider() :
+                interrupt == null ? _keys : new InterruptProtection(_keys, interrupt), NullLogger<WindowsKevDocumentCache>.Instance);
 
         public void Dispose() => _root.Delete(true);
     }
@@ -37,6 +67,106 @@ public sealed partial class WindowsKevClientTests
     private static HttpResponseMessage Identified(string month, params object[] facts) =>
         Json(Document(facts).Replace("{\"ProductTree\"",
             "{\"DocumentTracking\":{\"Identification\":{\"ID\":{\"Value\":\"" + month + "\"}}},\"ProductTree\""));
+
+    [Theory]
+    [InlineData("pass")]
+    [InlineData("request")]
+    [InlineData("limit")]
+    public async Task UnfinishedWorkRetriesEvenWhenNoMonthWasAdded(string interrupted)
+    {
+        using var restart = new Restart();
+        var request = Enumerable.Range(0, interrupted == "limit" ? 17 : 1)
+            .ToDictionary(i => $"CVE-2026-{10001 + i}", i => Now.AddMonths(-i));
+        var stub = new Stub(_ =>
+        {
+            if (interrupted == "limit") return new(HttpStatusCode.ServiceUnavailable);
+            if (interrupted == "pass") restart.Time.ExpirePass();
+            throw new OperationCanceledException();
+        });
+        using var http = new HttpClient(stub);
+        using var client = new WindowsKevClient(http, timeProvider: restart.Time, documents: restart.Disk());
+        var result = await client.ReadAsync(request, CancellationToken.None);
+        Assert.Equal(interrupted == "limit" ? 16 : 1, stub.Documents.Count);
+        Assert.Equal(request.Count, result.UnresolvedCount);
+        Assert.True(result.MoreDocumentsPending);
+    }
+
+    [Fact]
+    public async Task TimingOutInTheDownloadQueueRetriesWithoutConsumingARequest()
+    {
+        var request = new Dictionary<string, DateTimeOffset> { [Cve] = Now };
+        var handler = new BlockedDownload();
+        using var http = new HttpClient(handler);
+        using var busy = new WindowsKevClient(http, timeProvider: new Clock());
+        using var caller = new CancellationTokenSource();
+        var active = busy.ReadAsync(request, caller.Token);
+        try
+        {
+            await handler.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var clock = new RestartClock();
+            var stub = new Stub(_ => throw new InvalidOperationException("Gate should still be held"));
+            using var waitingHttp = new HttpClient(stub);
+            using var waiting = new WindowsKevClient(waitingHttp, timeProvider: clock);
+            var queued = waiting.ReadAsync(request, CancellationToken.None);
+            clock.ExpirePass();
+            var result = await queued.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(result.MoreDocumentsPending);
+            Assert.Equal(1, result.UnresolvedCount);
+            Assert.Empty(stub.Documents);
+        }
+        finally
+        {
+            caller.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => active);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task InterruptedPersistenceKeepsUsableMemoryUnlessTheCallerCancelled(bool shutdown)
+    {
+        using var restart = new Restart();
+        using var caller = new CancellationTokenSource();
+        var disk = restart.Disk(interrupt: () =>
+        {
+            restart.Time.ExpirePass();
+            if (shutdown) caller.Cancel();
+        });
+        var stub = new Stub(month => Identified(month, Advisory()));
+        using var http = new HttpClient(stub);
+        using var client = new WindowsKevClient(http, timeProvider: restart.Time, documents: disk);
+        var request = new Dictionary<string, DateTimeOffset> { [Cve] = Now };
+        if (shutdown)
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.ReadAsync(request, caller.Token));
+        else
+        {
+            var first = await client.ReadAsync(request, caller.Token);
+            Assert.True(first.Complete);
+            Assert.False(first.MoreDocumentsPending);
+            Assert.True((await client.ReadAsync(request, caller.Token)).Complete);
+        }
+        Assert.Single(stub.Documents);
+        Assert.Empty(Directory.GetFiles(restart.Folder));
+    }
+
+    [Fact]
+    public async Task AnInterruptedStagingFileIsReplacedAndNeverReadAsEvidence()
+    {
+        using var restart = new Restart();
+        var request = new Dictionary<string, DateTimeOffset> { [Cve] = Now };
+        var stub = new Stub(month => Identified(month, Advisory()));
+        using var http = new HttpClient(stub);
+        using (var first = new WindowsKevClient(http, timeProvider: restart.Time, documents: restart.Disk()))
+            await first.ReadAsync(request, CancellationToken.None);
+        var slot = Assert.Single(Directory.GetFiles(restart.Folder));
+        File.Move(slot, slot + ".tmp");
+
+        using var next = new WindowsKevClient(http, timeProvider: restart.Time, documents: restart.Disk());
+        Assert.True((await next.ReadAsync(request, CancellationToken.None)).Complete);
+        Assert.Equal(2, stub.Documents.Count);
+        Assert.Equal(slot, Assert.Single(Directory.GetFiles(restart.Folder)));
+    }
 
     [Fact]
     public async Task AReleaseWithSeveralMegabytesOfRepeatedProductsFitsOneBoundedSlot()
