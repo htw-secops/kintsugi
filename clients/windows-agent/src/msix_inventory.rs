@@ -149,13 +149,13 @@ struct PackageFamily {
 /// publisher when two families use the same name, even at different versions.
 #[derive(Default)]
 pub struct Families {
-    // Installed versions start per-user. Only provisioning of that very same
-    // signed family and version can establish machine scope.
+    // Every version here has a signed installation for a user. The flag records
+    // whether this exact family and version was also found in provisioning.
     by_name: BTreeMap<String, Option<(String, HashMap<String, bool>)>>,
 }
 
 impl Families {
-    fn parse(output: &str) -> Option<Self> {
+    pub(crate) fn parse(output: &str) -> Option<Self> {
         if output.lines().last()?.trim() != "DONE" { return None; }
         let mut result = Self::default();
         for line in output.lines().filter_map(|line| line.strip_prefix("FAMILY\t")) {
@@ -212,9 +212,15 @@ impl Families {
             let Some(row) = self.by_name.get(&key) else { continue };
             if result.families.len() + result.disputed_titles.len() == 512 { return WindowsPackageInventory::default(); }
             let per_user = app.per_user_only.unwrap_or(false);
+            // WinGet drops the upgrade id for names in AppxAllUserStore. The
+            // same key can establish provisioning without contradicting the
+            // signed user install. Never use provisioning alone as user proof.
+            let withheld_by_winget = app.application_identifier.is_none() &&
+                app.package_manager.as_deref() == Some(crate::system_info::WINGET_NAME);
             let binding = row.as_ref().filter(|(family, versions)| {
-                versions.get(&app.version).copied() == Some(!per_user) &&
-                    (!store || family.eq_ignore_ascii_case("Microsoft.WindowsStore_8wekyb3d8bbwe"))
+                let Some(&provisioned) = versions.get(&app.version) else { return false };
+                let scope_matches = if per_user { !provisioned || withheld_by_winget } else { provisioned };
+                scope_matches && (!store || family.eq_ignore_ascii_case("Microsoft.WindowsStore_8wekyb3d8bbwe"))
             });
             let Some((family, _)) = binding else {
                 result.complete = false;
