@@ -2,11 +2,16 @@ using Kintsugi.Domain.Common;
 
 namespace Kintsugi.Domain.Entities;
 
+/// <summary>Identity of the offer on the device. Re-reading it does not renew its timestamp.</summary>
+public sealed record FrameworkUpdate(Guid UpdateId, string SubjectKey, DateTimeOffset ReportedUtc);
+
 public sealed record KevProductEvidence(string Product, string Version, string? Source,
     string? SubjectKey, Guid? MappingId, bool OperatingSystem, string? FixedVersion, string? Kb,
     bool PerUser = false, bool Held = false,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
-    bool SignedUserCopy = false)
+    bool SignedUserCopy = false,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    FrameworkUpdate? FrameworkOffer = null)
 {
     public static bool IsPackageSource(string? source) => source is "osv" or "osv-observed";
 }

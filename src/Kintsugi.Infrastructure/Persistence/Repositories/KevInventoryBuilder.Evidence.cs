@@ -119,7 +119,30 @@ internal sealed partial class KevInventoryBuilder
             _assessed.Add(host.Id);
             // Windows Update is offering this KB. The installed Framework version is
             // unknown. Never substitute an OS build or use the offer as a patch target.
-            _matches.Add(new(host.Id, d.Cve, ".NET Framework", "", "msrc-framework", Kb: d.Kb));
+            _matches.Add(new(host.Id, d.Cve, ".NET Framework", "", "msrc-framework", Kb: d.Kb,
+                FrameworkOffer: new(update, os.SubjectKey, offer.LastReportedUtc)));
+        }
+    }
+
+    public void FrameworkInstalled(KevHost host, IEnumerable<HostUpdateHistoryEntry> history)
+    {
+        if (!_osCurrent.Contains(host.Id) || _windows == null ||
+            KevWindowsHistory.InstalledFramework(host, history, _now) is not { } installed ||
+            OperatingSystemSubject.Derive(host.Os, host.OsId, host.OsVersion) is not { } os) return;
+        foreach (var fix in _windows.FrameworkFixes(os.SubjectKey, installed.Title))
+        {
+            if (!_missingOffers.Contains((host.Id, fix.Cve)) || !_microsoft.Contains(fix.Cve)) continue;
+            var prior = _prior[host.Id].Where(p => p.Source == "msrc-framework" && p.Cve == fix.Cve).ToArray();
+            // An older offer recorded only the KB. Require a unique current MSRC
+            // fix and direct installed-state proof after the last observation.
+            if (prior.Any(p => p.Evidence?.Kb != fix.Kb || p.FirstSeen is not { } first ||
+                installed.OccurredUtc <= first || p.LastSeen is not { } last || host.NoUpdatesScanUtc <= last ||
+                (p.Evidence.FrameworkOffer is { } offer && (offer.SubjectKey != os.SubjectKey ||
+                    offer.UpdateId != Guid.Parse(installed.UpdateId!) || installed.OccurredUtc <= offer.ReportedUtc)))) continue;
+            _verified.UnionWith(prior);
+            _missingOffers.Remove((host.Id, fix.Cve));
+            Limit(host.NoUpdatesScanUtc!.Value + InventoryMaxAge);
+            _assessed.Add(host.Id);
         }
     }
 

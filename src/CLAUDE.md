@@ -838,8 +838,23 @@ IIS evidence comes from the same registration as the build. A mismatched OS evid
 timestamp after a server rollback invalidates the IIS and legacy package observations.
 A new registration cannot revive those old package observations. Only an exact
 current Windows Update offer can match a Microsoft Framework security KB. No mapping
-ID is issued for that evidence. A previous Framework finding stays held when the offer
+ID is issued for that evidence. Store the offer's update ID, release and original
+report time with its product. A second offer with a different ID cannot replace
+unresolved evidence. A previous Framework finding stays held when the offer
 disappears without conclusive evidence of remediation.
+
+For a confirmed fix, require a unique security KB for that release in a complete
+Microsoft advisory. Match its exact month and title to a successful installation,
+a subsequent boot and a separate positive Windows Update installed-state read on
+that build. A clean update search, OS registration and history delivery must agree
+within five minutes of the registration. Any pending download, partial install,
+later uninstall or conflicting update blocks confirmation. Check the previous
+offer identity and time whenever recorded. Older KB-only observations still
+require an installation after detection and a new scan after the last observation.
+Keep every other unresolved product and its clock. The nullable
+`host_update_history.InstalledOnBuild` column is replaced with the rest of the
+report. Deploy this migration before publishing the Windows agent. Older reports
+cannot certify a fix. No patching decision reads this field.
 
 Use `OsvEcosystem.ForPackage` for per-version joins. On Pop!_OS the optional
 `ubuntuArchive` must agree with the release and every contributing binary. The native

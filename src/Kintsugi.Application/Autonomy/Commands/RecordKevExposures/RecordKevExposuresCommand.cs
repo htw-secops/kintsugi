@@ -66,7 +66,8 @@ public sealed class RecordKevExposuresCommandHandler(
             var products = observation.OrderBy(m => m.Product, StringComparer.Ordinal)
                 .ThenBy(m => m.Version, StringComparer.Ordinal)
                 .Select(m => new KevProductEvidence(m.Product, m.Version, m.EvidenceSource, m.SubjectKey, m.MappingId,
-                    m.OperatingSystem, m.FixedVersion, m.Kb, m.PerUser, SignedUserCopy: m.SignedUserCopy)).Distinct().ToArray();
+                    m.OperatingSystem, m.FixedVersion, m.Kb, m.PerUser, SignedUserCopy: m.SignedUserCopy,
+                    FrameworkOffer: m.FrameworkOffer)).Distinct().ToArray();
             var match = products[0];
             var clock = Observe(key.HostId, cve, now);
             if (clock != null) open.Add((clock.DeviceKey, cve));

@@ -6,7 +6,8 @@ using Kintsugi.Infrastructure.Vulnerabilities;
 
 namespace Kintsugi.Infrastructure.Persistence.Repositories;
 
-internal sealed record KevPrior(Guid HostId, string Cve, string? Product, string? Source, KevProductEvidence? Evidence = null)
+internal sealed record KevPrior(Guid HostId, string Cve, string? Product, string? Source, KevProductEvidence? Evidence = null,
+    DateTimeOffset? FirstSeen = null, DateTimeOffset? LastSeen = null)
 {
     public bool IsPackage => KevProductEvidence.IsPackageSource(Source);
 }
@@ -14,7 +15,7 @@ internal sealed record KevAssessment(Guid MappingId, string Version, DateTimeOff
     DateTimeOffset? Checked, bool Failed);
 internal sealed record KevProof(Guid MappingId, string Version, string Cve, DateTimeOffset? ProvenAt);
 internal sealed record KevHost(Guid Id, string Serial, string? Os, string? OsId, string? OsVersion, SoftwareInventoryReceipt? Receipt,
-    DateTimeOffset? RegistrationUtc = null, DateTimeOffset? BootUtc = null)
+    DateTimeOffset? RegistrationUtc = null, DateTimeOffset? BootUtc = null, DateTimeOffset? NoUpdatesScanUtc = null)
 {
     public string? Archive => OsvEcosystem.UbuntuArchiveFor(OsId, OsVersion);
     public string? Ecosystem => OsvEcosystem.ForPackage(OsId, OsVersion, Archive);
@@ -666,6 +667,19 @@ internal sealed partial class KevInventoryBuilder
     private static bool Same(string? prior, string current) =>
         string.Equals(prior?.Trim(), current.Trim(), StringComparison.OrdinalIgnoreCase);
 
+    private static bool SameInstallation(KevProductEvidence prior, KevMatch current)
+    {
+        if (!Same(prior.Product, current.Product) || prior.PerUser != current.PerUser ||
+            prior.OperatingSystem != current.OperatingSystem ||
+            KevProductEvidence.IsPackageSource(prior.Source) != KevProductEvidence.IsPackageSource(current.EvidenceSource))
+            return false;
+        if (prior.SignedUserCopy && (!current.SignedUserCopy || prior.Version != current.Version)) return false;
+        if (prior.Source != "msrc-framework") return current.EvidenceSource != "msrc-framework";
+        return current.EvidenceSource == prior.Source && current.Kb == prior.Kb &&
+            (prior.FrameworkOffer is not { } old || (current.FrameworkOffer is { } offer &&
+                old.UpdateId == offer.UpdateId && old.SubjectKey == offer.SubjectKey));
+    }
+
     public void PackageTotals(Guid id, int count, int ready, int failures, int stale, DateTimeOffset? oldest, int unsupported = 0)
     {
         _packages += count;
@@ -721,9 +735,7 @@ internal sealed partial class KevInventoryBuilder
         var current = _matches.ToLookup(m => (m.HostId, m.Cve));
         var held = previous.Where(g => blocked.Contains(g.Key.HostId) && current.Contains(g.Key))
             .SelectMany(g => g.Where(p => p.Evidence != null && (!_verified.Contains(p) || _uncertain.Contains(g.Key)) &&
-                !current[g.Key].Any(m => Same(m.Product, p.Product!) && m.PerUser == p.Evidence.PerUser &&
-                    (!p.Evidence.SignedUserCopy || (m.SignedUserCopy && m.Version == p.Evidence.Version)) &&
-                    m.OperatingSystem == p.Evidence.OperatingSystem && KevProductEvidence.IsPackageSource(m.EvidenceSource) == p.IsPackage)))
+                !current[g.Key].Any(m => SameInstallation(p.Evidence, m))))
             .ToLookup(p => (p.HostId, p.Cve), p => p.Evidence! with { Held = true });
         var coverage = new KevCoverage
         {

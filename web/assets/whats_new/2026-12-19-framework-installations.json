@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "improved",
+      "text": "CVE Reporting can now confirm a .NET Framework fix after a restart when the next Windows agent verifies the installed update. If the evidence is incomplete, Kintsugi keeps the finding and its original detection date for review."
+    }
+  ]
+}

@@ -1590,6 +1590,16 @@ only the inventory report and never repeats the installation or policy passes.
 
 `service::tests::real_inventory_as_the_check_in_sends_it` (ignored) prints the whole inventory; run it as SYSTEM.
 
+## Read-only confirmation of installed Framework updates
+
+After reading Windows Update history, `update_history.rs` can corroborate a successful
+.NET Framework security installation using a separate offline Windows Update search.
+The update ID, title and KB must agree. The machine must have booted since installation
+and have no pending restart. Send the current build as optional `installedOnBuild` on
+that history entry only. A timeout, ambiguous result or incomplete history omits
+confirmation and still sends the ordinary history. The additional search has a
+15-second budget. It cannot install updates, change update policy or start a retry.
+
 ## Why a PC is behind: the Windows Update policy and last scan
 
 `update_diagnostics.rs` sends `windowsUpdate` on every check-in (`CreateHostCommand.WindowsUpdate`; the server's half, and
