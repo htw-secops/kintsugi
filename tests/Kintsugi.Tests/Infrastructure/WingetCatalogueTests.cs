@@ -133,6 +133,120 @@ public class WingetCatalogueTests
 public partial class KevExposureRepositoryTests
 {
     [Theory]
+    [InlineData("live", 2)]
+    [InlineData("also-registry", 2)]
+    [InlineData("also-profile", 2)]
+    [InlineData("machine-registry", 3)]
+    [InlineData("os-stale", 1)]
+    [InlineData("apps-stale", 1)]
+    [InlineData("apps-failed", 1)]
+    [InlineData("build-changed", 1)]
+    [InlineData("other-platform", 1)]
+    [InlineData("newer-legacy-report", 1)]
+    public async Task SignedUserCopyRequiresCurrentWindowsReceiptsAndCountsOncePerVersionAndScope(string variant, int total)
+    {
+        await using var db = Context();
+        var (host, v) = Seed(db);
+        if (variant != "other-platform") WindowsHost(db, host);
+        var clock = new Clock();
+        var receipt = db.SoftwareInventoryReceipts.Local.Single();
+        var now = clock.Now;
+        var name = "Example.App";
+        var first = now.AddDays(-4);
+        db.AddRange(new InstalledApplication(host.Id, name, "3.0.0.0", perUserOnly: true),
+            Earlier(host, v, first, name, "nvd-kev-auto"));
+        var row = new WindowsPackageFamily(name, "2.0.0.0", true, "example.app_1111111111111");
+        receipt.RecordOperatingSystem(variant == "os-stale" ? now.AddDays(-2) : now);
+        receipt.Record(variant == "apps-stale" ? now.AddDays(-2) : now, true,
+            additionalVersions: variant is "also-registry" or "machine-registry"
+                ? [new("EXAMPLE.APP", row.Version, variant == "also-registry")] : null,
+            allUserProfilesScanned: variant != "also-profile",
+            recentProfiles: variant == "also-profile" ? new("26100.1200", now.AddHours(-3), false,
+                [new("example.app", row.Version)]) : null,
+            windowsPackages: new(false, [], DisputedTitles: [name], SignedUserCopies: [row]));
+        if (variant == "apps-failed") receipt.Record(now, false);
+        if (variant == "build-changed") receipt.RecordOperatingSystem(now, systemChanged: true);
+        if (variant == "newer-legacy-report") receipt.Record(now, true, allUserProfilesScanned: true);
+        var store = await WithApplications(clock, RuleFor(v.CveId, "unrelated:product"));
+        var reading = await Refresh(db, clock, store);
+        var coverage = reading.Refresh.Coverage!;
+        Assert.True(coverage.Partial);
+        Assert.Equal(total, coverage.Applications);
+        Assert.Equal(total, coverage.ScreenedApplications);
+        Assert.Equal(total > 1 ? 1 : 0, coverage.ApplicationsWithoutRule);
+        Assert.Equal(coverage.ApplicationsWithoutRule, coverage.AssessedApplications);
+        Assert.Equal(1, coverage.HeldFindings);
+        Assert.Empty(reading.Managed());
+        Assert.Equal(first, (await db.KevDeviceClocks.SingleAsync()).FirstSeenUtc);
+        Assert.Empty(await db.CpeMappings.ToListAsync());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    [Trait("Category", "KevPostgreSql")]
+    public async Task SignedUserFindingCannotAuthoriseAPatchOrClearADisputedPrimaryClock(bool userVersionStillInstalled)
+    {
+        await using var db = RunPostgreSql ? new ApplicationDbContext(PostgreSqlOptions().Options) : Context();
+        if (RunPostgreSql) await db.Database.MigrateAsync();
+        var (host, v) = Seed(db);
+        WindowsHost(db, host);
+        var clock = new Clock();
+        var first = DateTimeOffset.FromUnixTimeSeconds(clock.Now.AddDays(-4).ToUnixTimeSeconds());
+        const string name = "Example.App";
+        const string family = "example.app_1111111111111";
+        db.AddRange(new InstalledApplication(host.Id, name, "4.0.0.0"), Earlier(host, v, first, name));
+        Assess(db, name, "4.0.0.0");
+        var store = await WithApplications(clock, RuleFor(v.CveId, "example:product"));
+        WindowsPackageInventory Disputed(string version) =>
+            new(false, [], DisputedTitles: [name], SignedUserCopies: [new(name, version, true, family)]);
+        db.SoftwareInventoryReceipts.Local.Single().Record(clock.Now, true, allUserProfilesScanned: true,
+            windowsPackages: Disputed("2.0.0.0"));
+        var reading = await Refresh(db, clock, store);
+        var finding = Assert.Single(reading.Managed());
+        Assert.Equal(first, finding.FoundAt);
+        Assert.Equal("2.0.0.0", finding.Version);
+        var proof = Assert.Single(finding.Products!);
+        Assert.True(proof.PerUser);
+        Assert.True(proof.SignedUserCopy);
+        Assert.Null(proof.MappingId);
+        Assert.Equal("4.0.0.0", (await db.InstalledApplications.SingleAsync()).Version);
+
+        // An older agent can still report a clean primary and all profiles.
+        // It cannot observe the additional signed versions. Neither can a failed scan.
+        foreach (var weak in new WindowsPackageInventory?[]
+        {
+            new(true, [new(name, "4.0.0.0", false, family)]), null, new(false, [], SignedUserCopies: [])
+        })
+        {
+            (await db.SoftwareInventoryReceipts.SingleAsync()).Record(clock.Now, true, allUserProfilesScanned: true,
+                windowsPackages: weak);
+            var partial = await Refresh(db, clock, store);
+            Assert.Empty(partial.Managed());
+            Assert.Equal(1, partial.Refresh.Coverage!.HeldFindings);
+            Assert.Contains("missing_store", Assert.Single((await Review(db, clock)).Items).Reasons);
+            Assert.Equal(first, (await db.KevDeviceClocks.SingleAsync()).FirstSeenUtc);
+        }
+
+        // A clean second version leaves the uncorroborated primary open.
+        (await db.SoftwareInventoryReceipts.SingleAsync()).Record(clock.Now, true, allUserProfilesScanned: true,
+            windowsPackages: Disputed("3.0.0.0"));
+        var unresolved = await Refresh(db, clock, store);
+        Assert.Empty(unresolved.Managed());
+        Assert.Equal(1, unresolved.Refresh.Coverage!.HeldFindings);
+        Assert.Equal(first, (await db.KevDeviceClocks.SingleAsync()).FirstSeenUtc);
+
+        // Explicitly observing only fixed builds or a removal allows the clock to retire.
+        (await db.SoftwareInventoryReceipts.SingleAsync()).Record(clock.Now, true, allUserProfilesScanned: true,
+            windowsPackages: new(true, [new(name, "4.0.0.0", false, family)],
+                SignedUserCopies: userVersionStillInstalled ? [new(name, "3.0.0.0", true, family)] : []));
+        var clean = await Refresh(db, clock, store);
+        Assert.Empty(clean.Managed());
+        Assert.Equal(0, clean.Refresh.Coverage!.HeldFindings);
+        Assert.Empty(await db.KevDeviceClocks.ToListAsync());
+    }
+
+    [Theory]
     [InlineData("linked", 2)]
     [InlineData("no-id", 1)]
     [InlineData("other-host", 0)]

@@ -4,7 +4,8 @@ namespace Kintsugi.Application.Common.Interfaces;
 
 public sealed record KevMatch(Guid HostId, string Cve, string Product, string Version,
     string? EvidenceSource = null, string? FixedVersion = null, string? Kb = null,
-    string? SubjectKey = null, Guid? MappingId = null, bool OperatingSystem = false, bool PerUser = false);
+    string? SubjectKey = null, Guid? MappingId = null, bool OperatingSystem = false, bool PerUser = false,
+    bool SignedUserCopy = false);
 public sealed record KevInventory(DateTimeOffset CatalogueUtc, IReadOnlyList<KevMatch> Matches,
     IReadOnlySet<Guid>? PendingHosts = null, KevCoverage? Coverage = null,
     IReadOnlyDictionary<Guid, string>? DeviceKeys = null, IReadOnlySet<string>? Catalogue = null,

@@ -3152,7 +3152,7 @@ mod tests {
         for kind in ["PROVISIONED", "FAMILY_PROVISIONED"] {
             let report = Families::parse(&format!("{user}{kind}\t{full}\nDONE")).unwrap().bind(apps);
             assert_eq!(serde_json::to_value(report).unwrap(), serde_json::json!({
-                "complete": true, "families": [{
+                "complete": true, "signedUserCopies": [], "families": [{
                     "name": "Example.Runtime", "version": "1.0.0.0", "perUser": true, "family": "Example.Runtime_1111111111111"
                 }]
             }));

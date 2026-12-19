@@ -29,7 +29,8 @@ namespace Kintsugi.Application.Applications.Commands.RegisterApplications;
 /// </remarks>
 /// <param name="RecentUserProfileInventory">Optional evidence from unloaded Windows profiles, never an installation list.</param>
 /// <param name="ApplicationPublishers">Optional Windows installer evidence for exact versions and scopes.</param>
-/// <param name="WindowsPackageInventory">Optional Windows package families and corroborated MSI codes, matched against Applications.</param>
+/// <param name="WindowsPackageInventory">Optional Windows package families, other signed user versions
+/// and corroborated MSI codes for titles in Applications. These observations never grant an upgrade.</param>
 public record RegisterApplicationsCommand(
     string SerialNumber,
     IReadOnlyList<ApplicationEntry> Applications,

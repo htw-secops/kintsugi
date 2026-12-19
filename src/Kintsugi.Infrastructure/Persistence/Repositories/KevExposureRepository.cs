@@ -161,8 +161,7 @@ public sealed class KevExposureRepository(
         foreach (var host in hosts)
         {
             inventory.OperatingSystem(host, legacyHistory?[host.Id]);
-            foreach (var copy in host.Receipt?.AdditionalVersions() ?? [])
-                inventory.Application(host, copy.Name, copy.Version, copy.PerUser, additional: true, publisher: copy.Publisher);
+            inventory.AdditionalApplications(host);
         }
 
         // Project only the installed facts. Reuse one decision per product/version/platform.

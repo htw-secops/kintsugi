@@ -29,9 +29,10 @@
 //! logged; the rest of the inventory is unaffected. A name another source already reported is left to that source
 //! (`service::collect_installed_applications`), so one application never arrives as two rows of one name.
 //!
-//! A separate, reporting-only extension binds already reported versions to Store or System signed
-//! package families. It includes frameworks already reported by winget. No package account, certificate
-//! subject, file path or command is sent. Failure leaves the Store portion explicitly incomplete.
+//! A separate, reporting-only extension binds already reported names to Store or System signed
+//! package families. It includes other installed user versions and frameworks already reported by winget.
+//! No package account, certificate subject, file path or command is sent. Failure leaves the Store
+//! portion explicitly incomplete.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -127,6 +128,11 @@ pub fn scan() -> (Vec<InstalledApp>, Option<Families>) {
 pub struct WindowsPackageInventory {
     pub complete: bool,
     families: Vec<PackageFamily>,
+    /// Other versions installed for a user under the same signed package name.
+    /// No change to the primary version, its scope, or its upgrade identifier.
+    /// On a complete scan, [] distinguishes an observed absence from an older agent.
+    #[serde(rename = "signedUserCopies")]
+    signed_user_copies: Vec<PackageFamily>,
     /// A linked WinGet id must not restore evidence rejected for this primary row.
     #[serde(rename = "disputedTitles", skip_serializing_if = "Vec::is_empty")]
     disputed_titles: Vec<String>,
@@ -151,7 +157,7 @@ struct PackageFamily {
 pub struct Families {
     // Every version here has a signed installation for a user. The flag records
     // whether this exact family and version was also found in provisioning.
-    by_name: BTreeMap<String, Option<(String, HashMap<String, bool>)>>,
+    by_name: BTreeMap<String, Option<(String, BTreeMap<String, bool>)>>,
 }
 
 impl Families {
@@ -165,8 +171,7 @@ impl Families {
                 !name.bytes().all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b)) ||
                 publisher.len() != 13 ||
                 !publisher.bytes().all(|b| b"0123456789abcdefghjkmnpqrstvwxyz".contains(&b.to_ascii_lowercase())) ||
-                version.split('.').count() != 4 ||
-                !version.split('.').all(|part| part.bytes().all(|b| b.is_ascii_digit()) && part.parse::<u16>().is_ok()) {
+                !canonical_version(version) {
                 return None;
             }
             let key = name.to_ascii_lowercase();
@@ -199,19 +204,42 @@ impl Families {
     pub fn bind(&self, apps: &[InstalledApp]) -> WindowsPackageInventory {
         let mut result = WindowsPackageInventory { complete: true, ..Default::default() };
         let mut primary = std::collections::HashSet::new();
+        let mut overflow = false;
         for app in apps {
             // Match the server's first row per name. An additional version cannot
             // provide evidence about the primary copy, even for the same package.
             if !primary.insert(app.name.trim().to_lowercase()) { continue; }
-            // Registry programs can share a display name with an unrelated package.
-            if app.application_identifier.is_some() && app.package_manager.as_deref() != Some(crate::system_info::WINGET_NAME) {
-                continue;
-            }
             let store = app.name == crate::system_info::MICROSOFT_STORE_NAME;
             let key = if store { "microsoft.windowsstore".to_owned() } else { app.name.to_ascii_lowercase() };
             let Some(row) = self.by_name.get(&key) else { continue };
+            // A registry program can share a display name with an unrelated
+            // package. Neither can certify that an earlier user copy is gone.
+            if app.application_identifier.is_some() && app.package_manager.as_deref() != Some(crate::system_info::WINGET_NAME) {
+                result.complete = false;
+                continue;
+            }
             if result.families.len() + result.disputed_titles.len() == 512 { return WindowsPackageInventory::default(); }
             let per_user = app.per_user_only.unwrap_or(false);
+            // WinGet can enumerate a different build from the one a signed-in or
+            // signed-out user has installed. Only FAMILY supplied these versions.
+            // PROVISIONED cannot introduce a copy and a second publisher vetoes all.
+            if let Some((family, versions)) = row {
+                if !compatible_family(app, family) && versions.keys().any(|v| v != &app.version) {
+                    result.complete = false;
+                } else if !overflow {
+                    for version in versions.keys().filter(|v| **v != app.version) {
+                        if result.signed_user_copies.len() == 512 {
+                            result.signed_user_copies.clear();
+                            result.complete = false;
+                            overflow = true;
+                            break;
+                        }
+                        result.signed_user_copies.push(PackageFamily {
+                            name: app.name.clone(), version: version.clone(), per_user: true, family: family.clone(),
+                        });
+                    }
+                }
+            }
             // WinGet drops the upgrade id for names in AppxAllUserStore. The
             // same key can establish provisioning without contradicting the
             // signed user install. Never use provisioning alone as user proof.
@@ -236,6 +264,30 @@ impl Families {
         }
         result
     }
+}
+
+fn canonical_version(version: &str) -> bool {
+    version.split('.').count() == 4 && version.split('.').all(|part| {
+        (part.len() == 1 || !part.starts_with('0')) &&
+            part.bytes().all(|b| b.is_ascii_digit()) && part.parse::<u16>().is_ok()
+    })
+}
+
+fn compatible_family(app: &InstalledApp, family: &str) -> bool {
+    if !canonical_version(&app.version) { return false; }
+    if app.name == crate::system_info::MICROSOFT_STORE_NAME && !family.eq_ignore_ascii_case("Microsoft.WindowsStore_8wekyb3d8bbwe") {
+        return false;
+    }
+    if app.package_manager.as_deref().is_some_and(|manager| manager != crate::system_info::WINGET_NAME) {
+        return false;
+    }
+    // A full package id is an independent publisher claim. A clipped column
+    // or an id for another release cannot corroborate this set of copies.
+    let Some(id) = app.application_identifier.as_deref() else { return true };
+    if id.len() > 102 || !id.get(..5).is_some_and(|prefix| prefix.eq_ignore_ascii_case("MSIX\\")) { return false; }
+    let parts: Vec<_> = id[5..].split('_').collect();
+    matches!(parts.as_slice(), [name, version, "x86" | "x64" | "arm" | "arm64" | "neutral", "", publisher]
+        if *version == app.version && family.eq_ignore_ascii_case(&format!("{name}_{publisher}")))
 }
 
 /// One package name's row as it is built up: the lowest version seen and whether any copy is provisioned.
@@ -371,7 +423,8 @@ mod tests {
         let result = families.bind(&apps);
         assert!(result.complete);
         assert_eq!(serde_json::to_value(&result).unwrap(), serde_json::json!({
-            "complete":true, "families":[{"name":"Example.App","version":"1.2.3.4","perUser":true,"family":"Example.App_abcd1234efg56"}]
+            "complete":true, "signedUserCopies":[],
+            "families":[{"name":"Example.App","version":"1.2.3.4","perUser":true,"family":"Example.App_abcd1234efg56"}]
         }));
         assert_eq!(apps.len(), 1);
         assert_eq!(apps[0].application_identifier, None);
@@ -381,7 +434,90 @@ mod tests {
         assert!(families.bind(&apps).families.is_empty());
         apps[0].version = "1.2.3.4".into();
         apps[0].application_identifier = Some("uninstall-key".into());
-        assert!(families.bind(&apps).families.is_empty());
+        let collision = families.bind(&apps);
+        assert!(collision.families.is_empty());
+        assert!(collision.signed_user_copies.is_empty());
+        assert!(!collision.complete);
+    }
+
+    #[test]
+    fn signed_user_versions_do_not_disappear_when_winget_lists_a_different_version() {
+        let mut primary = parse("PROVISIONED\tExample.Runtime_3.0.0.0_x64__1111111111111\nDONE").unwrap();
+        primary[0].package_manager = Some(crate::system_info::WINGET_NAME.into());
+        primary[0].per_user_only = Some(true);
+        let observations = "FAMILY\tExample.Runtime_1111111111111\t2.0.0.0\n\
+            FAMILY\tExample.Runtime_1111111111111\t1.0.0.0\n\
+            FAMILY\tExample.Runtime_1111111111111\t2.0.0.0\n\
+            FAMILY\tUnrelated.App_1111111111111\t2.0.0.0\n\
+            PROVISIONED\tExample.Runtime_3.0.0.0_x64__1111111111111\nDONE";
+        let signed = Families::parse(observations).unwrap();
+        let report = serde_json::to_value(signed.bind(&primary)).unwrap();
+        assert_eq!(report, serde_json::json!({
+            "complete":false, "families":[], "disputedTitles":["Example.Runtime"],
+            "signedUserCopies":[
+                {"name":"Example.Runtime","version":"1.0.0.0","family":"Example.Runtime_1111111111111","perUser":true},
+                {"name":"Example.Runtime","version":"2.0.0.0","family":"Example.Runtime_1111111111111","perUser":true}
+            ]
+        }));
+        assert_eq!(primary[0].version, "3.0.0.0");
+        assert!(primary[0].application_identifier.is_none());
+        // A matching primary version does not absorb the second signed version.
+        primary[0].version = "2.0.0.0".into();
+        let bound = serde_json::to_value(signed.bind(&primary)).unwrap();
+        assert_eq!(bound["families"][0]["version"], "2.0.0.0");
+        assert_eq!(bound["signedUserCopies"].as_array().unwrap().len(), 1);
+        assert_eq!(bound["signedUserCopies"][0]["version"], "1.0.0.0");
+    }
+
+    #[test]
+    fn other_versions_require_an_installed_user_and_a_compatible_primary_identity() {
+        let mut apps = parse("PROVISIONED\tExample.App_3.0.0.0_x64__1111111111111\nDONE").unwrap();
+        let observations = "FAMILY\tExample.App_1111111111111\t1.0.0.0\n\
+            PROVISIONED\tExample.App_2.0.0.0_x64__1111111111111\n";
+        let scan = Families::parse(&format!("{observations}DONE")).unwrap();
+        let other = scan.bind(&apps);
+        assert_eq!(other.signed_user_copies.len(), 1);
+        assert_eq!(other.signed_user_copies[0].version, "1.0.0.0");
+        assert!(other.signed_user_copies[0].per_user);
+        assert!(scan.bind(&[]).signed_user_copies.is_empty());
+        for conflict in ["FAMILY\tExample.App_2222222222222\t4.0.0.0",
+            "PROVISIONED\tExample.App_3.0.0.0_x64__2222222222222"] {
+            let input = format!("{observations}{conflict}\nDONE");
+            assert!(Families::parse(&input).unwrap().bind(&apps).signed_user_copies.is_empty());
+        }
+        apps[0].package_manager = Some("Other".into());
+        assert!(scan.bind(&apps).signed_user_copies.is_empty());
+        apps[0].package_manager = Some(crate::system_info::WINGET_NAME.into());
+        for (id, expected) in [
+            (r"MSIX\EXAMPLE.App_3.0.0.0_arm64__1111111111111", 1),
+            (r"MSIX\Example.App_2.0.0.0_arm64__1111111111111", 0),
+            (r"MSIX\Example.App_3.0.0.0_x64__2222222222222", 0),
+            (r"MSIX\Example.App_3.0.0.0_x64_en-US_1111111111111", 0),
+            (r"MSIX\Example.App_3.0.0.0_x64__11111111…", 0),
+            ("Unrelated.Program", 0),
+        ] {
+            apps[0].application_identifier = Some(id.into());
+            assert_eq!(scan.bind(&apps).signed_user_copies.len(), expected, "{id}");
+        }
+        apps[0].application_identifier = None;
+        apps[0].version = "01.0.0.0".into();
+        assert!(scan.bind(&apps).signed_user_copies.is_empty());
+    }
+
+    #[test]
+    fn overflowing_the_user_version_limit_keeps_the_primary_and_no_partial_list() {
+        let apps = parse("INSTALLED\tExample.App\t1.0.0.0\t1111111111111\nDONE").unwrap();
+        for end in [512, 513] {
+            let mut text = String::new();
+            for n in 0..=end {
+                text.push_str(&format!("FAMILY\tExample.App_1111111111111\t1.0.0.{n}\n"));
+            }
+            text.push_str("DONE");
+            let report = Families::parse(&text).unwrap().bind(&apps);
+            assert_eq!(report.complete, end == 512);
+            assert_eq!(report.families.len(), 1);
+            assert_eq!(report.signed_user_copies.len(), if end == 512 { 512 } else { 0 });
+        }
     }
 
     #[test]
@@ -404,7 +540,7 @@ mod tests {
                 assert!(bound.disputed_titles.is_empty());
             } else {
                 assert_eq!(serde_json::to_value(&bound).unwrap(), serde_json::json!({
-                    "complete":false, "families":[], "disputedTitles":["Example.App"]
+                    "complete":false, "families":[], "signedUserCopies":[], "disputedTitles":["Example.App"]
                 }));
             }
         }
@@ -436,7 +572,7 @@ mod tests {
         for invalid in ["path\\file", "user@example.org", "test_S-1-5-21", "App_bad", "App_1111111111111\textra"] {
             assert!(Families::parse(&format!("FAMILY\t{invalid}\t1.2.3.4\nDONE")).is_none());
         }
-        for invalid in ["1.0", "-1.0.0.0", "1.2.65536.4", "1.2.3.beta"] {
+        for invalid in ["1.0", "-1.0.0.0", "1.2.65536.4", "1.2.3.beta", "1.02.3.4"] {
             assert!(Families::parse(&format!("FAMILY\tExample.App_abcd1234efg56\t{invalid}\nDONE")).is_none());
         }
         let text = format!("{family}FAMILY\texample.app_8wekyb3d8bbwe\t1.2.3.5\nDONE");

@@ -4,7 +4,9 @@ namespace Kintsugi.Domain.Entities;
 
 public sealed record KevProductEvidence(string Product, string Version, string? Source,
     string? SubjectKey, Guid? MappingId, bool OperatingSystem, string? FixedVersion, string? Kb,
-    bool PerUser = false, bool Held = false)
+    bool PerUser = false, bool Held = false,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    bool SignedUserCopy = false)
 {
     public static bool IsPackageSource(string? source) => source is "osv" or "osv-observed";
 }

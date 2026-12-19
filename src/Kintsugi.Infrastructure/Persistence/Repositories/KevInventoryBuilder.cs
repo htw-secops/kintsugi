@@ -52,6 +52,7 @@ internal sealed partial class KevInventoryBuilder
     private readonly HashSet<Guid> _appsCurrent = [], _osCurrent = [];
     private readonly HashSet<Guid> _corroborated = [];
     private readonly Dictionary<(Guid Host, string Name, string Version, bool User), string> _families = [];
+    private readonly Dictionary<Guid, IReadOnlyList<WindowsPackageFamily>> _signedUserCopies = [];
     private readonly HashSet<(Guid Host, string Name)> _disputedFamilies = [];
     private readonly HashSet<(Guid Host, Guid Code)> _registeredInstallers = [];
     private readonly HashSet<string> _unmapped = [], _suggested = [], _unresolved = [];
@@ -120,7 +121,9 @@ internal sealed partial class KevInventoryBuilder
             _gaps.Add(host.Id, new());
             if (Current(host.Id, r?.ApplicationsUtc, r?.ApplicationsComplete, "missing_apps")) _appsCurrent.Add(host.Id);
             if (Current(host.Id, r?.OperatingSystemUtc, true, "missing_os")) _osCurrent.Add(host.Id);
-            if (host.Platform == "windows" && r?.WindowsPackages() is { } packages)
+            var packages = host.Platform == "windows" ? r?.WindowsPackages() : null;
+            var currentWindowsScan = _appsCurrent.Contains(host.Id) && _osCurrent.Contains(host.Id);
+            if (packages != null)
             {
                 if (!packages.Complete)
                 {
@@ -133,10 +136,21 @@ internal sealed partial class KevInventoryBuilder
                         _families[(host.Id, CpeMapping.Normalize(row.Name), row.Version, user)] = row.Family;
                 foreach (var title in packages.DisputedTitles ?? [])
                     _disputedFamilies.Add((host.Id, CpeMapping.Normalize(title)));
+                if (currentWindowsScan && packages.SignedUserCopies is { Count: > 0 and <= 512 } copies)
+                    _signedUserCopies.Add(host.Id, copies);
                 foreach (var code in packages.InstallerCodes ?? [])
                     if (Guid.TryParseExact(code, "B", out var guid) && guid != Guid.Empty)
                         _registeredInstallers.Add((host.Id, guid));
             }
+            // A client without the extra-version read can report a clean primary.
+            // Closing a finding from that read needs an explicit, complete scan.
+            if (!currentWindowsScan || packages is not { Complete: true, SignedUserCopies.Count: <= 512 })
+                foreach (var priorCopy in _prior[host.Id].Where(p => p.Evidence?.SignedUserCopy == true && _catalogue.Contains(p.Cve)))
+                {
+                    _inconclusive.Add(priorCopy);
+                    _pending.Add(host.Id);
+                    Gap(host.Id, "missing_store", priorCopy.Product);
+                }
             // A new OS build does not establish that a Framework fix was installed.
             foreach (var priorOffer in _prior[host.Id].Where(p => p.Source == "msrc-framework" && _catalogue.Contains(p.Cve)))
                 _missingOffers.Add((host.Id, priorOffer.Cve));
@@ -179,15 +193,34 @@ internal sealed partial class KevInventoryBuilder
         return true;
     }
 
+    public void AdditionalApplications(KevHost host)
+    {
+        // The registry, installed AppX packages and a retained profile may all
+        // describe the same user version. Keep its live evidence exactly once.
+        var signed = _signedUserCopies.GetValueOrDefault(host.Id)?
+            .ToDictionary(row => (CpeMapping.Normalize(row.Name), row.Version));
+        foreach (var copy in host.Receipt?.AdditionalVersions() ?? [])
+        {
+            WindowsPackageFamily? family = null;
+            if (copy.PerUser) signed?.Remove((CpeMapping.Normalize(copy.Name), copy.Version), out family);
+            Application(host, copy.Name, copy.Version, copy.PerUser, additional: true, publisher: copy.Publisher,
+                signedFamily: family?.Family);
+        }
+        if (signed != null)
+            foreach (var row in signed.Values)
+                Application(host, row.Name, row.Version, perUser: true, additional: true, signedFamily: row.Family);
+    }
+
     public void Application(KevHost host, string name, string version, bool perUser = false, bool additional = false,
         DateTimeOffset? observed = null, string? winget = null, string? publisher = null, string? installer = null,
-        bool managesPackages = false)
+        bool managesPackages = false, string? signedFamily = null)
     {
         var subject = CpeMapping.Normalize(name);
         if (perUser) _liveUserCopies.Add((host.Id, subject, version));
         _apps++;
         Subject(host, CpeSubjectKind.Application, subject, name, version, perUser, additional, observed,
-            winget: winget, publisher: publisher, installer: installer, managesPackages: managesPackages);
+            winget: winget, publisher: publisher, installer: installer, managesPackages: managesPackages,
+            signedFamily: signedFamily);
     }
 
     public void OperatingSystem(KevHost host, IEnumerable<HostUpdateHistoryEntry>? history = null)
@@ -209,7 +242,8 @@ internal sealed partial class KevInventoryBuilder
 
     private void Subject(KevHost host, CpeSubjectKind kind, string subject, string display, string version,
         bool perUser = false, bool additional = false, DateTimeOffset? observed = null, bool historical = false,
-        string? winget = null, string? publisher = null, string? installer = null, bool managesPackages = false)
+        string? winget = null, string? publisher = null, string? installer = null, bool managesPackages = false,
+        string? signedFamily = null)
     {
         var os = kind == CpeSubjectKind.OperatingSystem;
         var mapping = _mappings.GetValueOrDefault((kind, subject));
@@ -217,7 +251,7 @@ internal sealed partial class KevInventoryBuilder
         var current = !historical && (os ? _osCurrent : _appsCurrent).Contains(id);
         var install = !os && !historical && host.Platform == "windows"
             ? new KevApplicationIndex.Installation(!perUser && !additional ? winget : null, publisher,
-                additional ? null : _families.GetValueOrDefault((id, subject, version, perUser)),
+                additional ? signedFamily : _families.GetValueOrDefault((id, subject, version, perUser)),
                 additional ? null : installer)
             {
                 DisputedFamily = !additional && _disputedFamilies.Contains((id, subject)),
@@ -232,6 +266,13 @@ internal sealed partial class KevInventoryBuilder
         // clear a package of the same name or a second copy whose version cannot be parsed.
         IEnumerable<KevPrior> Previous() => _prior[id].Where(p => Same(p.Product, display) &&
             !p.IsPackage && p.Source != "msrc-framework" && (p.Evidence == null || p.Evidence.OperatingSystem == os));
+        // A negative for a signed user copy or a title mapping cannot resolve
+        // a disputed primary. Keep the original clock until the dispute clears.
+        if (install.DisputedFamily)
+        {
+            _pending.Add(id);
+            _inconclusive.UnionWith(Previous());
+        }
         void NeedsMapping()
         {
             Gap(id, "unmapped", display);
@@ -470,7 +511,7 @@ internal sealed partial class KevInventoryBuilder
                 hasRule = true;
                 Limit(proof.ProvenAt.Value + (_now - _cutoff));
                 _matches.Add(new(id, proof.Cve, display, version, "nvd-cpe", SubjectKey: subject,
-                    MappingId: patchMappingId, OperatingSystem: os, PerUser: perUser));
+                    MappingId: patchMappingId, OperatingSystem: os, PerUser: perUser, SignedUserCopy: signedFamily != null));
             }
         }
         if (_nvd == null)
@@ -504,7 +545,7 @@ internal sealed partial class KevInventoryBuilder
             }
             if (affected == true) _matches.Add(new(id, cve, display, version, inferred || automaticOffice ? "nvd-kev-auto" : "nvd-kev",
                 SubjectKey: subject, MappingId: patchMappingId,
-                OperatingSystem: os, PerUser: perUser));
+                OperatingSystem: os, PerUser: perUser, SignedUserCopy: signedFamily != null));
             if (affected == null)
             {
                 _uncertain.Add((id, cve));
@@ -681,6 +722,7 @@ internal sealed partial class KevInventoryBuilder
         var held = previous.Where(g => blocked.Contains(g.Key.HostId) && current.Contains(g.Key))
             .SelectMany(g => g.Where(p => p.Evidence != null && (!_verified.Contains(p) || _uncertain.Contains(g.Key)) &&
                 !current[g.Key].Any(m => Same(m.Product, p.Product!) && m.PerUser == p.Evidence.PerUser &&
+                    (!p.Evidence.SignedUserCopy || m.SignedUserCopy) &&
                     m.OperatingSystem == p.Evidence.OperatingSystem && KevProductEvidence.IsPackageSource(m.EvidenceSource) == p.IsPackage)))
             .ToLookup(p => (p.HostId, p.Cve), p => p.Evidence! with { Held = true });
         var coverage = new KevCoverage
