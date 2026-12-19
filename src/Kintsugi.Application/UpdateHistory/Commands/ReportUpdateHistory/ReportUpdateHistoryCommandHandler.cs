@@ -45,7 +45,8 @@ public class ReportUpdateHistoryCommandHandler : IRequestHandler<ReportUpdateHis
                     e.Title,
                     ReportUpdateHistoryCommandValidator.OperationNames[e.Operation],
                     ReportUpdateHistoryCommandValidator.ResultNames[e.Result],
-                    string.IsNullOrEmpty(e.ErrorCode) ? null : e.ErrorCode);
+                    string.IsNullOrEmpty(e.ErrorCode) ? null : e.ErrorCode,
+                    e.InstalledOnBuild == host.OperatingSystemVersionId ? e.InstalledOnBuild : null);
             stored.Add(entry);
             await _history.AddAsync(entry, cancellationToken);
         }

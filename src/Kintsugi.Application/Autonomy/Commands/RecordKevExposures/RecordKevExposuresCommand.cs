@@ -66,7 +66,8 @@ public sealed class RecordKevExposuresCommandHandler(
             var products = observation.OrderBy(m => m.Product, StringComparer.Ordinal)
                 .ThenBy(m => m.Version, StringComparer.Ordinal)
                 .Select(m => new KevProductEvidence(m.Product, m.Version, m.EvidenceSource, m.SubjectKey, m.MappingId,
-                    m.OperatingSystem, m.FixedVersion, m.Kb, m.PerUser, SignedUserCopy: m.SignedUserCopy)).Distinct().ToArray();
+                    m.OperatingSystem, m.FixedVersion, m.Kb, m.PerUser, SignedUserCopy: m.SignedUserCopy,
+                    FrameworkOffer: m.FrameworkOffer)).Distinct().ToArray();
             var match = products[0];
             var clock = Observe(key.HostId, cve, now);
             if (clock != null) open.Add((clock.DeviceKey, cve));
@@ -87,6 +88,14 @@ public sealed class RecordKevExposuresCommandHandler(
         foreach (var row in held.Values)
         {
             if (inventory.CanClose(row.HostId, row.Cve)) exposures.Remove(row);
+            else if (inventory.FrameworkConfirmations?.Contains((row.HostId, row.Cve)) == true &&
+                inventory.VerifiedClosures?.Contains((row.HostId, row.Cve)) == true)
+            {
+                // The host can supply evidence for this generation only. It cannot
+                // erase the original observation or the device's detection clock.
+                row.ConfirmFrameworkForReading(now);
+                hasSignedUserCopies |= row.HasSignedUserCopy();
+            }
             else
             {
                 // Leave LastSeenUtc on its original generation. This keeps the clock without

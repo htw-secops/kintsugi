@@ -69,7 +69,9 @@ public sealed class WindowsKevEvidence
                 foreach (var fix in advisory.FrameworkFixes)
                 {
                     var title = FormattableString.Invariant($"{fix.ReleaseMonth:yyyy-MM} .NET Framework Security Update ({fix.Kb})");
-                    offers.Add(new(fix.SubjectKey, title, new(cve, true, Kb: fix.Kb)));
+                    var uniqueFix = !advisory.FrameworkIncomplete && releases.Count == 0 &&
+                        advisory.FrameworkFixes.Count(f => f.SubjectKey.Equals(fix.SubjectKey, StringComparison.OrdinalIgnoreCase)) == 1;
+                    offers.Add(new(fix.SubjectKey, title, new(cve, true, Kb: fix.Kb), uniqueFix));
                 }
             }
             entries.Add(new(cve, releases, advisory.IisOnly, framework && releases.Count == 0));
@@ -95,6 +97,13 @@ public sealed class WindowsKevEvidence
                 && o.Title.Equals(offered, StringComparison.OrdinalIgnoreCase))
             .Select(o => o.Decision).ToArray();
     }
+
+    // A pending offer can identify a specific affected package among alternatives.
+    // Installation of one alternative cannot prove the entire release is covered.
+    public IEnumerable<(string Cve, string Kb)> FrameworkFixes(string subjectKey, string title) =>
+        _frameworkOffers.Where(o => o.UniqueFix && o.SubjectKey.Equals(subjectKey, StringComparison.OrdinalIgnoreCase) &&
+                o.Title.Equals(title, StringComparison.Ordinal))
+            .Select(o => (o.Decision.Cve, o.Decision.Kb!));
 
     /// <summary>Only explicit IIS presence can resolve an IIS component requirement. All build,
     /// architecture and servicing checks still apply. A missing role never proves a fix.</summary>
@@ -128,7 +137,7 @@ public sealed class WindowsKevEvidence
 
     private sealed record Entry(string Cve, FrozenDictionary<string, Release>? Releases,
         bool IisOnly = false, bool FrameworkOnly = false);
-    private sealed record FrameworkOffer(string SubjectKey, string Title, WindowsKevDecision Decision);
+    private sealed record FrameworkOffer(string SubjectKey, string Title, WindowsKevDecision Decision, bool UniqueFix);
 
     // The subject carries neither architecture nor hotpatch enrolment. A verdict must hold for
     // every applicable configuration. Compute this once per release, independently of host count.

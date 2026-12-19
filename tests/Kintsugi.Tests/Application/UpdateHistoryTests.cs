@@ -73,6 +73,25 @@ public class UpdateHistoryTests
             Report().Handle(new ReportUpdateHistoryCommand("NOPE", [Entry("KB1")]), CancellationToken.None));
     }
 
+    [Theory]
+    [InlineData("26100.1250", "SUCCEEDED", null, true)]
+    [InlineData("26100.1251", "SUCCEEDED", null, false)]
+    [InlineData(null, "SUCCEEDED", null, false)]
+    [InlineData("26100.1250", "SUCCEEDED_WITH_ERRORS", null, false)]
+    [InlineData("26100.1250", "SUCCEEDED", "0x00000001", false)]
+    public async Task InstalledEvidenceRequiresTheRegisteredBuildAndIsReplacedWithHistory(
+        string? build, string result, string? error, bool accepted)
+    {
+        _host.Reregister("pc", "Windows 11", null, false, null, operatingSystemVersionId: "26100.1250");
+        var input = Entry("2024-01 .NET Framework Security Update (KB5137282)", result, error) with { InstalledOnBuild = build };
+        await Report().Handle(new("S1", [input]), CancellationToken.None);
+        Assert.Equal(accepted ? build : null, Assert.Single(_stored).InstalledOnBuild);
+        await Report().Handle(new("S1", [input with { InstalledOnBuild = null }]), CancellationToken.None);
+        Assert.Null(Assert.Single(_stored).InstalledOnBuild);
+        Assert.Equal(accepted ? build : null, Assert.Single(_removed).InstalledOnBuild);
+        Assert.Empty(_raised);
+    }
+
     [Fact]
     public async Task TheQuery_ListsNewestFirstAndSaysWhenItWasLastSent()
     {

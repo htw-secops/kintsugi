@@ -63,13 +63,13 @@ public sealed class KevExposureRepository(
             .SingleOrDefaultAsync(cancellationToken);
         if (stamp == null) return null;
 
-        // Pin the marker and held count in one statement. A complete zero requires an
-        // empty table. A partial generation can disclose its gap without reviving held rows.
+        // Only a confirmation committed with this marker can suppress an older
+        // Framework observation. Pin the marker and held count in one statement.
         if (stamp.Findings == 0)
         {
             var held = stamp.Coverage?.HeldFindings ?? 0;
             return await db.KevExposureRefreshes.AnyAsync(r => r.SyncedAtUtc == stamp.SyncedAtUtc &&
-                db.HostKevExposures.Count() == held &&
+                db.HostKevExposures.Count(e => e.FrameworkConfirmedUtc != r.SyncedAtUtc) == held &&
                 !db.HostKevExposures.Any(e => e.LastSeenUtc == r.SyncedAtUtc), cancellationToken) ? new KevReading(stamp, []) : null;
         }
 
@@ -120,13 +120,17 @@ public sealed class KevExposureRepository(
             // On pre-receipt agents the server timestamp of a definite encryption read
             // was written only by registration. It dates the request, never the build.
             select new KevHost(host.Id, host.SerialNumber, host.OperatingSystem, host.OperatingSystemId,
-                host.OperatingSystemVersionId, receipt, host.DiskEncryptionReadUtc, host.LastBootUtc)).ToListAsync(cancellationToken);
+                host.OperatingSystemVersionId, receipt, host.DiskEncryptionReadUtc, host.LastBootUtc,
+                host.WuScanResultCode == 2 && host.WuScanUpdatesFound == 0 && host.OperatingSystemUpdateAvailable == false &&
+                    host.RestartRequiredSinceUtc == null ? host.WuScanAtUtc : null,
+                host.LastFrameworkOfferUtc)).ToListAsync(cancellationToken);
         if (hosts.Count == 0) return null;
         var byId = hosts.ToDictionary(h => h.Id);
         var previous = await db.HostKevExposures.AsNoTracking()
-            .Select(e => new { e.HostId, e.Cve, e.Product, e.EvidenceSource, e.ProductsJson }).ToListAsync(cancellationToken);
+            .Select(e => new { e.HostId, e.Cve, e.Product, e.EvidenceSource, e.ProductsJson, e.FirstSeenUtc, e.LastSeenUtc })
+            .ToListAsync(cancellationToken);
         var prior = previous.SelectMany(e => Products(e.ProductsJson) is { Length: > 0 } products
-            ? products.Select(p => new KevPrior(e.HostId, e.Cve, p.Product, p.Source, p))
+            ? products.Select(p => new KevPrior(e.HostId, e.Cve, p.Product, p.Source, p, e.FirstSeenUtc, e.LastSeenUtc))
             : [new KevPrior(e.HostId, e.Cve, e.Product, e.EvidenceSource)]).ToList();
         var mappings = await db.CpeMappings.AsNoTracking().ToListAsync(cancellationToken);
         var overrides = await db.CveNotAffected.AsNoTracking().ToListAsync(cancellationToken);
@@ -203,6 +207,30 @@ public sealed class KevExposureRepository(
                     .ToListAsync(cancellationToken)).ToLookup(e => e.HostId);
                 foreach (var offer in offers)
                     if (byId.TryGetValue(offer.HostId, out var host)) inventory.FrameworkOffer(host, offer, history[host.Id]);
+            }
+
+            // Set queries, including competing operations. An old report without a
+            // positive installed-state read cannot establish a repair. Even a differently
+            // titled pending update blocks certification from a supposedly empty scan.
+            var checkedIds = hosts.Where(h => h.Platform == "windows" && h.NoUpdatesScanUtc > observedAfter &&
+                h.Receipt?.HasCurrentRegistration() == true).Select(h => h.Id).ToArray();
+            if (checkedIds.Length != 0)
+            {
+                var installed = await db.HostUpdateHistory.AsNoTracking().Where(e => checkedIds.Contains(e.HostId) &&
+                    e.InstalledOnBuild != null && e.CreatedAtUtc > observedAfter && e.CreatedAtUtc <= now &&
+                    !db.HostUpdateDownloads.Any(d => d.HostId == e.HostId))
+                    .Select(e => new { e.HostId, e.UpdateId }).ToListAsync(cancellationToken);
+                if (installed.Count != 0)
+                {
+                    var ids = installed.Select(i => i.HostId).Distinct().ToArray();
+                    var keys = installed.Select(i => i.UpdateId?.ToLowerInvariant()).OfType<string>().Distinct().ToArray();
+                    var snapshots = await db.HostUpdateHistory.AsNoTracking().Where(e => ids.Contains(e.HostId) &&
+                        (e.InstalledOnBuild != null || e.Operation == UpdateHistoryOperation.Uninstall ||
+                        e.Title.ToLower().Contains("framework") || (e.UpdateId != null && keys.Contains(e.UpdateId.ToLower()))))
+                        .ToListAsync(cancellationToken);
+                    foreach (var snapshot in snapshots.GroupBy(e => e.HostId))
+                        inventory.FrameworkInstalled(byId[snapshot.Key], snapshot);
+                }
             }
         }
 

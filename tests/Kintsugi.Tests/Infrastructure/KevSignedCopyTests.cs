@@ -107,6 +107,9 @@ public partial class KevExposureRepositoryTests
         var downgrade = await Assert.ThrowsAsync<PostgresException>(() => db.Database.MigrateAsync(previous));
         Assert.Contains("signed user copy protection", downgrade.MessageText);
         Assert.Equal(first, (await db.KevDeviceClocks.AsNoTracking().SingleAsync()).FirstSeenUtc);
+        // Later migrations can already have been reverted before the signed
+        // copy guard rejects its own removal. Restore the current writer's schema.
+        await db.Database.MigrateAsync();
 
         (await db.SoftwareInventoryReceipts.SingleAsync()).Record(clock.Now, true, allUserProfilesScanned: true,
             windowsPackages: SignedScan(true));
@@ -162,13 +165,19 @@ public partial class KevExposureRepositoryTests
     {
         await using var db = new ApplicationDbContext(PostgreSqlOptions().Options);
         await db.Database.MigrateAsync("20261218210535_InstalledApplicationPublisher");
-        var (host, v) = Seed(db);
+        var host = new Host("old", "serial-2");
+        await InsertLegacyHost(db, host);
+        const string cve = "CVE-2011-0609";
         var at = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
         var first = at.AddDays(-4);
-        var row = Earlier(host, v, first, SignedTitle);
-        row.Seen(at, SignedTitle, "2.0.0.0", products:
+        var products = JsonSerializer.Serialize<KevProductEvidence[]>(
             [new(SignedTitle, "2.0.0.0", "nvd-kev", null, null, false, null, null, PerUser: true, SignedUserCopy: true)]);
-        db.AddRange(row, new KevDeviceClock(KevDeviceClock.Key(host.SerialNumber), v.CveId, first, at));
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO patching.host_kev_exposures
+                ("Id", "HostId", "Cve", "FirstSeenUtc", "LastSeenUtc", "CreatedAtUtc", "Product", "InstalledVersion", "ProductsJson")
+            VALUES (gen_random_uuid(), {host.Id}, {cve}, {first}, {at}, {first}, {SignedTitle}, '2.0.0.0', {products}::jsonb)
+            """);
+        db.Add(new KevDeviceClock(KevDeviceClock.Key(host.SerialNumber), cve, first, at));
         await db.SaveChangesAsync();
         await db.Database.ExecuteSqlInterpolatedAsync($"""
             INSERT INTO patching.kev_exposure_refresh ("Id", "SyncedAtUtc", "ValidUntilUtc", "Findings")

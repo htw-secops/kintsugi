@@ -838,8 +838,36 @@ IIS evidence comes from the same registration as the build. A mismatched OS evid
 timestamp after a server rollback invalidates the IIS and legacy package observations.
 A new registration cannot revive those old package observations. Only an exact
 current Windows Update offer can match a Microsoft Framework security KB. No mapping
-ID is issued for that evidence. A previous Framework finding stays held when the offer
+ID is issued for that evidence. Store the offer's update ID, release and original
+report time with its product. A second offer with a different ID cannot replace
+unresolved evidence. A previous Framework finding stays held when the offer
 disappears without conclusive evidence of remediation.
+
+For a confirmed fix, require a unique security KB for that release in a complete
+Microsoft advisory. Match its exact month and title to a successful installation,
+a subsequent boot and a separate positive Windows Update installed-state read on
+that build. A clean update search, OS registration and history delivery must agree
+within five minutes of the registration. Any pending download, partial install,
+later uninstall or conflicting update blocks confirmation. Check the previous
+offer identity and time whenever recorded. Older KB-only observations still
+require an installation after detection and a new scan after the last observation.
+The server remembers the latest Framework security offer receipt on the host,
+including replacements between ledger runs. An installation must follow that
+receipt. Removing a download preserves its last report time.
+
+The device supplies the installed-state evidence. A confirmation therefore
+applies only to the matching committed generation. Keep the offer, its identity
+and the original device clock. If the evidence expires, the finding returns to
+review. If the offer returns without conflicting history, reuse the original
+detection date. With another current product on the same pair, keep unmatched
+offers in the ledger even when the host has complete coverage. A CISA withdrawal
+still retires the pair.
+
+Deploy the migration before publishing the Windows agent. All three additional
+columns are nullable. `host_update_history.InstalledOnBuild` is replaced with the
+report, `hosts.LastFrameworkOfferUtc` records receipt of the latest offer and
+`host_kev_exposures.FrameworkConfirmedUtc` identifies a confirmed generation.
+Older reports cannot certify a fix. No patching decision reads these fields.
 
 Use `OsvEcosystem.ForPackage` for per-version joins. On Pop!_OS the optional
 `ubuntuArchive` must agree with the release and every contributing binary. The native

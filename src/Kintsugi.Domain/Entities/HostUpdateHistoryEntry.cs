@@ -34,13 +34,17 @@ public class HostUpdateHistoryEntry : BaseEntity
     /// <summary>The error code (<c>0x80070070</c>) when the entry did not succeed and Windows gave one.</summary>
     public string? ErrorCode { get; private set; }
 
+    /// <summary>The exact build on which a separate read of Windows Update confirmed
+    /// this update is still installed after a reboot. Null is unknown, including on old agents.</summary>
+    public string? InstalledOnBuild { get; private set; }
+
     private HostUpdateHistoryEntry()
     {
     }
 
     public static HostUpdateHistoryEntry Create(
         Guid hostId, DateTimeOffset occurredUtc, string? updateId, string title,
-        UpdateHistoryOperation operation, UpdateHistoryResult result, string? errorCode)
+        UpdateHistoryOperation operation, UpdateHistoryResult result, string? errorCode, string? installedOnBuild = null)
     {
         if (hostId == Guid.Empty || string.IsNullOrWhiteSpace(title))
         {
@@ -56,6 +60,11 @@ public class HostUpdateHistoryEntry : BaseEntity
             Operation = operation,
             Result = result,
             ErrorCode = errorCode,
+            InstalledOnBuild = operation == UpdateHistoryOperation.Install && result == UpdateHistoryResult.Succeeded &&
+                errorCode == null && Guid.TryParseExact(updateId, "D", out var id) && id != Guid.Empty &&
+                installedOnBuild is { Length: <= 16 } && installedOnBuild.Split('.') is [var build, var revision] &&
+                build.Length is >= 4 and <= 6 && revision.Length is >= 1 and <= 9 &&
+                build.All(char.IsAsciiDigit) && revision.All(char.IsAsciiDigit) ? installedOnBuild : null,
         };
     }
 }

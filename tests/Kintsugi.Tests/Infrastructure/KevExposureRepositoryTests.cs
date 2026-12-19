@@ -55,6 +55,16 @@ public partial class KevExposureRepositoryTests
     private static KevExposureRepository Repo(ApplicationDbContext db, KevEvidenceStore? store = null) =>
         new(db, store ?? new KevEvidenceStore());
 
+    // Use only columns that existed when the ledger was first written. Saving a
+    // current EF Host would reference columns added by the upgrade under test.
+    private static Task InsertLegacyHost(ApplicationDbContext db, Host host) =>
+        db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO patching.hosts
+                ("Id", "Hostname", "SerialNumber", "CreatedAtUtc", "Role", "PatchMode", "Status", "RemovalRequested")
+            VALUES ({host.Id}, {host.Hostname}, {host.SerialNumber}, {host.CreatedAtUtc},
+                    {host.Role.ToString()}, {host.PatchMode.ToString()}, {host.Status.ToString()}, false)
+            """);
+
     private sealed class AdvisoryIndex(string cve, Func<KevProduct, string, bool?> applies) : INvdKevIndex
     {
         public IEnumerable<(KevProduct Product, string Cve)> ApplicationRules => [];
@@ -544,13 +554,12 @@ public partial class KevExposureRepositoryTests
         await using var db = RunPostgreSql ? new ApplicationDbContext(PostgreSqlOptions().Options) : Context();
         var first = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.AddDays(-4).ToUnixTimeSeconds());
         var legacy = new Host("old", "serial-2");
-        db.Add(legacy);
         if (db.Database.IsNpgsql())
         {
             // Start before the separate retirement of scanner rows. The native table has
             // no product or installed version yet, but its first detection must survive.
             await db.Database.MigrateAsync("20261215191625_AddDeviceLocation");
-            await db.SaveChangesAsync();
+            await InsertLegacyHost(db, legacy);
             await db.Database.ExecuteSqlInterpolatedAsync($"""
                 INSERT INTO patching.host_kev_exposures
                     ("Id", "HostId", "Cve", "FirstSeenUtc", "LastSeenUtc", "CreatedAtUtc")
@@ -578,7 +587,7 @@ public partial class KevExposureRepositoryTests
             Assert.Equal(11, await db.Database.SqlQueryRaw<int>(
                 """SELECT "DevicesOpen" AS "Value" FROM patching.kev_backlog_snapshots""").SingleAsync());
         }
-        else db.Add(HostKevExposure.Create(legacy.Id, "CVE-2011-0609", first));
+        else db.AddRange(legacy, HostKevExposure.Create(legacy.Id, "CVE-2011-0609", first));
 
         var (modern, v) = Seed(db);
         var a = Assess(db, "acrobat", "26.003.22210");

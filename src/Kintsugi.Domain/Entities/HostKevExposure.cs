@@ -2,11 +2,16 @@ using Kintsugi.Domain.Common;
 
 namespace Kintsugi.Domain.Entities;
 
+/// <summary>Identity of the offer on the device. Re-reading it does not renew its timestamp.</summary>
+public sealed record FrameworkUpdate(Guid UpdateId, string SubjectKey, DateTimeOffset ReportedUtc);
+
 public sealed record KevProductEvidence(string Product, string Version, string? Source,
     string? SubjectKey, Guid? MappingId, bool OperatingSystem, string? FixedVersion, string? Kb,
     bool PerUser = false, bool Held = false,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
-    bool SignedUserCopy = false)
+    bool SignedUserCopy = false,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    FrameworkUpdate? FrameworkOffer = null)
 {
     public static bool IsPackageSource(string? source) => source is "osv" or "osv-observed";
 }
@@ -22,6 +27,12 @@ public class HostKevExposure : BaseEntity
     public string Cve { get; private set; } = default!;
     public DateTimeOffset FirstSeenUtc { get; private set; }
     public DateTimeOffset LastSeenUtc { get; private set; }
+
+    // Agent evidence can resolve a Framework offer for one reading. Retain the
+    // original server observation and clock if proof expires or is contradicted.
+    public DateTimeOffset? FrameworkConfirmedUtc { get; private set; }
+
+    public void ConfirmFrameworkForReading(DateTimeOffset generation) => FrameworkConfirmedUtc = generation;
 
     public string? Product { get; private set; }
     public string? InstalledVersion { get; private set; }
@@ -47,6 +58,7 @@ public class HostKevExposure : BaseEntity
     {
         if (firstSeen is { } first && first < FirstSeenUtc) FirstSeenUtc = first;
         LastSeenUtc = now;
+        FrameworkConfirmedUtc = null;
         EvidenceSource = evidenceSource;
         FixedVersion = fixedVersion;
         Kb = kb;

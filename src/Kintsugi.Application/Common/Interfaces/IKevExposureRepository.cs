@@ -5,16 +5,18 @@ namespace Kintsugi.Application.Common.Interfaces;
 public sealed record KevMatch(Guid HostId, string Cve, string Product, string Version,
     string? EvidenceSource = null, string? FixedVersion = null, string? Kb = null,
     string? SubjectKey = null, Guid? MappingId = null, bool OperatingSystem = false, bool PerUser = false,
-    bool SignedUserCopy = false);
+    bool SignedUserCopy = false, FrameworkUpdate? FrameworkOffer = null);
 public sealed record KevInventory(DateTimeOffset CatalogueUtc, IReadOnlyList<KevMatch> Matches,
     IReadOnlySet<Guid>? PendingHosts = null, KevCoverage? Coverage = null,
     IReadOnlyDictionary<Guid, string>? DeviceKeys = null, IReadOnlySet<string>? Catalogue = null,
     IReadOnlySet<(Guid HostId, string Cve)>? VerifiedClosures = null, DateTimeOffset? EvidenceExpiresUtc = null,
     ILookup<(Guid HostId, string Cve), KevProductEvidence>? HeldProducts = null,
-    IReadOnlyList<KevCoverageGap>? Gaps = null)
+    IReadOnlyList<KevCoverageGap>? Gaps = null,
+    IReadOnlySet<(Guid HostId, string Cve)>? FrameworkConfirmations = null)
 {
     public bool CanClose(Guid hostId, string cve) => Catalogue?.Contains(cve) == false ||
-        PendingHosts?.Contains(hostId) != true || VerifiedClosures?.Contains((hostId, cve)) == true;
+        (FrameworkConfirmations?.Contains((hostId, cve)) != true &&
+            (PendingHosts?.Contains(hostId) != true || VerifiedClosures?.Contains((hostId, cve)) == true));
 }
 public sealed record KevDetection(Guid HostId, string? Serial, string Hostname, DateTimeOffset? LastSeenUtc,
     string Cve, DateTimeOffset FoundAt, string? Product, string? Version, DateOnly? CatalogueDueDate = null,
