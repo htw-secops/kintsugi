@@ -22,6 +22,8 @@ public sealed class OfficeKevClientTests
     private const string Other = "CVE-2026-10002";
     private const string Newer = "CVE-2026-10003";
     internal const string Serviced = "16.0.21000.20032";
+    // November's Monthly Enterprise security build. The release service below no longer lists it.
+    internal const string Retired = "16.0.20999.21112";
     private const string Notes = """
         ---
         canonicalUrl: https://learn.microsoft.com/en-us/officeupdates/microsoft365-apps-security-updates
@@ -191,6 +193,73 @@ public sealed class OfficeKevClientTests
         }
         using var http = new HttpClient(new Responses(releases, notes, ""));
         return await Client(http).ReadAsync(default);
+    }
+
+    // Microsoft's release service keeps only a few recent builds per channel. Its security
+    // notes keep every one. Put `id` in November's section, or December's when `later`.
+    internal static async Task<OfficeKevEvidence> RetiredRelease(string condition, string id, bool later = false)
+    {
+        var notes = later ? Notes.Replace(Cve, id) : Notes.Replace(Other, id);
+        var releases = System.Text.Json.Nodes.JsonNode.Parse(Releases(""))!.AsArray();
+        switch (condition)
+        {
+            case "relisted":
+                // The same channel and build under a second date and label cannot date the build.
+                notes = notes.Replace("## October 7, 2026", """
+                    ## October 13, 2026
+                    Current Channel: Version 2610 (Build 20999.21101) Monthly Enterprise Channel: Version 2609 (Build 20999.21112) Semi-Annual Enterprise Channel: Version 2609 (Build 20999.21103)
+                    ### Excel
+                    - [CVE-2026-10004](https://msrc.microsoft.com/security-guidance/advisory/CVE-2026-10004)
+                    ## October 7, 2026
+                    """);
+                break;
+            case "withdrawn":
+                notes = notes.Replace("advisory/" + id + ")", "advisory/" + id + ") (Fix was updated for this CVE)");
+                break;
+            case "preview-only":
+                releases.Add(new System.Text.Json.Nodes.JsonObject
+                {
+                    ["channelId"] = "CurrentPreview", ["latestVersion"] = Retired,
+                    ["officeVersions"] = new System.Text.Json.Nodes.JsonArray(new System.Text.Json.Nodes.JsonObject
+                    {
+                        ["legacyVersion"] = Retired, ["buildVersion"] = Retired[5..],
+                        ["availabilityDate"] = "2026-11-09T00:00:00Z"
+                    })
+                });
+                break;
+        }
+        using var http = new HttpClient(new Responses(releases.ToJsonString(), notes, ""));
+        return await Client(http).ReadAsync(default);
+    }
+
+    [Fact]
+    public async Task ASecurityBuildTheReleaseServiceDroppedKeepsOnlyFixesPublishedByItsRelease()
+    {
+        var evidence = await Read();
+        Assert.True(evidence.FixedIn(Title, Retired).SetEquals([Other]));
+        // December's Semi-Annual security build is cumulative over November's fix.
+        Assert.True(evidence.FixedIn(Title, "16.0.21000.20003").SetEquals([Cve, Other]));
+        // A later revision of the same branch is not in the notes and proves nothing.
+        Assert.Empty(evidence.FixedIn(Title, "16.0.20999.21120"));
+        Assert.Empty(evidence.FixedIn("microsoft office professional", Retired));
+    }
+
+    [Theory]
+    [InlineData("relisted")]
+    [InlineData("withdrawn")]
+    [InlineData("preview-only")]
+    public async Task ADroppedSecurityBuildNeedsOneUnambiguousSurvivingProductionRelease(string condition) =>
+        Assert.Empty((await RetiredRelease(condition, Other)).FixedIn(Title, Retired));
+
+    [Fact]
+    public async Task ADroppedSecurityBuildCannotLendItsFixesToAMaintenanceBuild()
+    {
+        // Serviced inherits only through a baseline both documents still list. Missing
+        // from the release service, the Semi-Annual baseline is now dated by the notes
+        // alone. That proves its own fixes, never the next revision's.
+        var evidence = await RollingRelease("missing-security");
+        Assert.Contains(Cve, evidence.FixedIn(Title, "16.0.21000.20003"));
+        Assert.Empty(evidence.FixedIn(Title, Serviced));
     }
 
     [Theory]
@@ -405,6 +474,65 @@ public partial class KevExposureRepositoryTests
         Assert.Equal(first, (await db.KevDeviceClocks.SingleAsync()).FirstSeenUtc);
         if (reason == "reset") Assert.True((await db.CpeMappings.SingleAsync()).ReconfirmationPending);
         else Assert.Empty(await db.CpeMappings.ToListAsync());
+    }
+
+    [Theory]
+    [InlineData("fixed-before", 0)]
+    [InlineData("fixed-after", 1)]
+    [InlineData("no-receipt", 1)]
+    [InlineData("withdrawn", 1)]
+    [InlineData("other-subscription", 1)]
+    [Trait("Category", "KevPostgreSql")]
+    public async Task ALegacyOfficeFindingClosesOnADroppedSecurityBuildOnlyWithCurrentInventory(string reason, int held)
+    {
+        await using var db = RunPostgreSql ? new ApplicationDbContext(PostgreSqlOptions().Options) : Context();
+        if (RunPostgreSql) await db.Database.MigrateAsync();
+        var (host, v) = Seed(db);
+        WindowsHost(db, host);
+        var clock = new Clock { Now = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 60) };
+        var first = clock.Now.AddDays(-3);
+        const string name = OfficeKevClientTests.Title;
+        const string version = OfficeKevClientTests.Retired;
+        v.ApplyKevEntry(clock.Now.AddMonths(-1), null, false, null, null, "Microsoft", "Office");
+        Assess(db, name, version);
+        db.CpeMappings.Local.Single().Confirm("microsoft", "365_apps", Kintsugi.Domain.Enums.CpeSuggestionSource.Manual);
+        if (reason == "no-receipt") db.Remove(db.SoftwareInventoryReceipts.Local.Single());
+        // The pre-native ledger kept only the title and build, with no evidence source or product list.
+        var legacy = HostKevExposure.Create(host.Id, v.CveId, first);
+        legacy.Seen(first, name, version);
+        db.AddRange(new InstalledApplication(host.Id, name, version, "O365BusinessRetail - en-gb",
+            publisher: "Microsoft Corporation"), legacy);
+        if (reason == "other-subscription")
+        {
+            // A consumer subscription on the same host has no Microsoft release evidence.
+            const string consumer = "microsoft 365 - en-us";
+            Assess(db, consumer, version);
+            db.CpeMappings.Local.Single(m => m.SubjectKey == consumer)
+                .Confirm("microsoft", "365_apps", Kintsugi.Domain.Enums.CpeSuggestionSource.Manual);
+            db.Add(new InstalledApplication(host.Id, consumer, version, "O365HomePremRetail - en-us",
+                publisher: "Microsoft Corporation"));
+        }
+        // NVD names the product without a version, which decides nothing either way.
+        var store = Evidence(clock, v, (_, _) => null);
+        var office = await OfficeKevClientTests.RetiredRelease(reason == "withdrawn" ? reason : "", v.CveId,
+            later: reason == "fixed-after");
+        Assert.Equal(reason is "fixed-before" or "no-receipt" or "other-subscription",
+            office.FixedIn(name, version).Contains(v.CveId));
+        store.Publish(store.Current with { Office = office, OfficeUtc = clock.Now });
+        foreach (var _ in new[] { 1, 2 })
+        {
+            var reading = await Refresh(db, clock, store);
+            Assert.Empty(reading.Findings);
+            Assert.Equal(held, reading.Refresh.Coverage!.HeldFindings);
+            Assert.Equal(held, await db.HostKevExposures.CountAsync());
+            Assert.Equal(held, await db.KevDeviceClocks.CountAsync());
+            if (held == 0) continue;
+            // Held, never republished: the original detection date and its device clock survive.
+            var row = await db.HostKevExposures.SingleAsync();
+            Assert.Equal(first, row.FirstSeenUtc);
+            Assert.Equal(first, row.LastSeenUtc);
+            Assert.Equal(first, (await db.KevDeviceClocks.SingleAsync()).FirstSeenUtc);
+        }
     }
 
     [Theory]

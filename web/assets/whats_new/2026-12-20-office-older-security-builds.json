@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "fixed",
+      "text": "CVE Reporting now recognises Microsoft 365 Apps security builds that Microsoft no longer lists as current. A device still on one of them closes the known-exploited Office findings that build fixes, and keeps the original detection date for the ones it does not."
+    }
+  ]
+}
