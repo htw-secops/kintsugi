@@ -46,7 +46,8 @@ public sealed class WindowsKevDocumentCache(IConfiguration configuration, IDataP
         ((month.Year * 12 + month.Month - 1) % WindowsKevClient.HistoryMonths).ToString("D3", CultureInfo.InvariantCulture) + ".bin");
     private IDataProtector Protector(DateOnly month) => protection.CreateProtector(
         // v2: inbox component tags changed which advisories need component evidence.
-        "Kintsugi.WindowsKevDocument.v2", month.ToString("yyyy-MM", CultureInfo.InvariantCulture));
+        // v3: Edge (Chromium-based) fixes are retained for Chromium CVEs.
+        "Kintsugi.WindowsKevDocument.v3", month.ToString("yyyy-MM", CultureInfo.InvariantCulture));
 
     internal async Task<WindowsKevDocument?> ReadAsync(DateOnly month, CancellationToken token)
     {

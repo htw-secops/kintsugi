@@ -346,6 +346,27 @@ internal sealed partial class KevInventoryBuilder
             mapping = null;
             identity = component;
         }
+        // NVD lists Chromium CVEs against Google Chrome only. Microsoft's monthly documents give
+        // the fixed Edge version for each one it ships, so the installed Edge is compared with that.
+        // A suggested mapping is set aside as for Office. No patch authority comes from this.
+        var edge = !os && !historical && host.Platform == "windows" && _windows is { EdgeCves.Count: > 0 } &&
+            subject == "microsoft edge" && (publisher == null || microsoftPublisher) &&
+            (identity == null ? mapping?.Status != CpeMappingStatus.Confirmed
+                : identity.Value is { Vendor: "microsoft", Product: "edge_chromium" });
+        if (edge && identity == null)
+        {
+            identity = new("a", "microsoft", "edge_chromium");
+            mapping = null;
+        }
+        // A vendor bulletin that NVD's configuration contradicts (KevVendorBulletins). The same
+        // limits as Edge: a fresh Windows title, no confirmed mapping and no patch authority.
+        var bulletin = !os && !historical && host.Platform == "windows" && identity == null &&
+            mapping?.Status != CpeMappingStatus.Confirmed && KevVendorBulletins.IsCitrixReceiver(subject, publisher);
+        if (bulletin)
+        {
+            identity = new("a", "citrix", "receiver");
+            mapping = null;
+        }
         // Search every received title on every generation. The product is inferred
         // afresh, without waiting for the slower suggestion or full CVE queues.
         // This branch cannot change mapping status or supply patch authority.
@@ -411,6 +432,16 @@ internal sealed partial class KevInventoryBuilder
         if (!_versions.TryGetValue(key, out var decisions))
             _versions.Add(key, decisions = _nvd?.Evaluate(key.Item1, release, platform) ??
                 System.Collections.Frozen.FrozenDictionary<string, bool?>.Empty);
+        // WebView2 shares the product identity. Keep Edge's own evidence out of the shared cache.
+        if (edge) decisions = WithEdge(decisions, release);
+        var vendor = bulletin ? KevVendorBulletins.Evaluate(subject, version, publisher) : null;
+        if (vendor is { Count: > 0 })
+        {
+            // The bulletin replaces a rule that lists only the fixed build as vulnerable.
+            var merged = new Dictionary<string, bool?>(decisions);
+            foreach (var (cve, decision) in vendor) merged[cve] = decision;
+            decisions = merged;
+        }
 
         if (stored)
         {
@@ -545,7 +576,11 @@ internal sealed partial class KevInventoryBuilder
                 }
                 continue;
             }
-            if (affected == true) _matches.Add(new(id, cve, display, version, inferred || automaticOffice ? "nvd-kev-auto" : "nvd-kev",
+            var fromEdge = edge && _windows!.EdgeCves.Contains(cve);
+            if (affected == true) _matches.Add(new(id, cve, display, version,
+                fromEdge ? "msrc-edge" : vendor?.ContainsKey(cve) == true ? "vendor-kev"
+                    : inferred || automaticOffice ? "nvd-kev-auto" : "nvd-kev",
+                FixedVersion: fromEdge ? _windows!.EdgeFixedVersion(cve) : null,
                 SubjectKey: subject, MappingId: patchMappingId,
                 OperatingSystem: os, PerUser: perUser, SignedUserCopy: signedFamily != null));
             if (affected == null)
@@ -573,6 +608,19 @@ internal sealed partial class KevInventoryBuilder
                 }
             }
         }
+    }
+
+    private readonly Dictionary<string, IReadOnlyDictionary<string, bool?>> _edgeVersions = new(StringComparer.Ordinal);
+
+    // An explicit NVD decision wins. Microsoft's Edge evidence fills only what NVD leaves open.
+    private IReadOnlyDictionary<string, bool?> WithEdge(IReadOnlyDictionary<string, bool?> nvd, string version)
+    {
+        if (!_edgeVersions.TryGetValue(version, out var edge))
+            _edgeVersions.Add(version, edge = _windows!.EvaluateEdge(version));
+        var merged = new Dictionary<string, bool?>(nvd);
+        foreach (var (cve, decision) in edge)
+            if (!merged.TryGetValue(cve, out var existing) || existing == null) merged[cve] = decision;
+        return merged;
     }
 
     private bool Excluded(CpeMapping mapping, string version, string cve) =>
@@ -624,6 +672,12 @@ internal sealed partial class KevInventoryBuilder
                 {
                     case WindowsKevGap.Component:
                         Gap(id, "windows_component", candidate: d.Cve);
+                        _uncertain.Add((id, d.Cve));
+                        break;
+                    case WindowsKevGap.ComponentAbsent:
+                        // Shown on its own so a build-only scanner's finding is explained, not silent.
+                        // Still uncertain: an earlier finding keeps its clock until a fixed build.
+                        Gap(id, "component_absent", $"{d.Cve}: IIS not installed", d.Cve);
                         _uncertain.Add((id, d.Cve));
                         break;
                     case WindowsKevGap.FrameworkOffer:

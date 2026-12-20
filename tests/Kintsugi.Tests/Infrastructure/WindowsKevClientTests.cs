@@ -78,7 +78,9 @@ public sealed partial class WindowsKevClientTests
                 new { ProductID = "11676-21984", Value = "Microsoft .NET Framework 3.5 AND 4.8 on Windows 10 version 22H2" },
                 new { ProductID = "11723-10816", Value = "Microsoft .NET Framework 3.5 AND 4.6.2/4.7/4.7.1/4.7.2 on Windows Server 2016" },
                 new { ProductID = "12078-21987", Value = "Microsoft .NET Framework 4.8.1 on Windows 11 version 26H1" },
-                new { ProductID = "office", Value = "Microsoft Office 2019" }
+                new { ProductID = "office", Value = "Microsoft Office 2019" },
+                new { ProductID = "edge", Value = "Microsoft Edge (Chromium-based)" },
+                new { ProductID = "edge-es", Value = "Microsoft Edge (Chromium-based) Extended Stable" }
             }
         },
         Vulnerability = rows
@@ -481,6 +483,57 @@ public sealed partial class WindowsKevClientTests
             Assert.Null(d.Affected);
             Assert.Equal(WindowsKevGap.Component, d.Gap);
         });
+    }
+
+    [Fact]
+    public async Task AnIisAdvisoryShowsAVulnerableBuildWithTheComponentAbsentWithoutEverClearingIt()
+    {
+        const string iis = "Microsoft Internet Information Services";
+        var evidence = await Read(Document(Advisory(component: iis, title: iis + " Remote Code Execution Vulnerability")), Cve);
+        var absent = Assert.Single(evidence.Evaluate(Subject, "10.0.26300.10184", iisPresent: false));
+        Assert.Null(absent.Affected);
+        Assert.Equal(WindowsKevGap.ComponentAbsent, absent.Gap);
+        Assert.Equal(Fixed, absent.FixedVersion);
+        Assert.Equal(WindowsKevGap.Component, Assert.Single(evidence.Evaluate(Subject, "10.0.26300.10184")).Gap);
+        Assert.True(Assert.Single(evidence.Evaluate(Subject, "10.0.26300.10184", iisPresent: true)).Affected);
+        // At the fixed build the answer is the build's, whatever the component.
+        Assert.False(Assert.Single(evidence.Evaluate(Subject, Fixed, iisPresent: false)).Affected);
+        // A non-IIS optional component never takes the IIS reading.
+        var hyperV = await Read(Document(Advisory(component: "Windows Hyper-V")), Cve);
+        Assert.Equal(WindowsKevGap.Component, Assert.Single(hyperV.Evaluate(Subject, "10.0.26300.10184", iisPresent: false)).Gap);
+    }
+
+    private static object ChromiumAdvisory(string cve, object[] fixes, string[]? ids = null) => new
+    {
+        CVE = cve,
+        Title = new { Value = "Chromium: " + cve + " Use after free in XML" },
+        Notes = new[] { new { Type = 7, Title = "Microsoft Edge (Chromium-based)", Value = "Microsoft Edge (Chromium-based)" } },
+        ProductStatuses = new[] { new { Type = 3, ProductID = ids ?? ["edge", "edge-es"] } },
+        Remediations = fixes
+    };
+
+    [Fact]
+    public async Task ChromiumCvesKeepMicrosoftsFixedEdgeVersionPerChannel()
+    {
+        var body = Document(
+            ChromiumAdvisory(Cve, [Fix("157.0.4341.46", "Release Notes", ["edge"]), Fix("156.0.4314.80", "Release Notes", ["edge-es"])]),
+            // Microsoft's 2021 Edge entries list the product with no remediation at all.
+            ChromiumAdvisory(Other, []),
+            ChromiumAdvisory("CVE-2026-10003", [Fix("157.0", "Release Notes", ["edge"])], ["edge"]),
+            ChromiumAdvisory("CVE-2026-10004", [Fix("150.0.1.2", "Release Notes", ["edge"])], ["edge"]));
+        var evidence = await Read(body, Cve, Other, "CVE-2026-10003", "CVE-2026-10004");
+        Assert.Equal([Cve, Other, "CVE-2026-10003", "CVE-2026-10004"], evidence.EdgeCves.Order());
+        var old = evidence.EvaluateEdge("156.0.4314.42");
+        Assert.True(old[Cve]);
+        Assert.False(old.ContainsKey(Other));
+        Assert.False(old.ContainsKey("CVE-2026-10003"));
+        Assert.False(old["CVE-2026-10004"]);
+        Assert.Null(evidence.EvaluateEdge("156.0.4320.1")[Cve]);
+        Assert.False(evidence.EvaluateEdge("157.0.4341.46")[Cve]);
+        Assert.Empty(evidence.EvaluateEdge("157"));
+        Assert.Equal("157.0.4341.46", evidence.EdgeFixedVersion(Cve));
+        // No Windows product is listed, so the operating system is never judged by these.
+        Assert.All(evidence.Evaluate(Subject, "10.0.26300.1"), d => Assert.NotEqual(true, d.Affected));
     }
 
     [Fact]
