@@ -304,13 +304,20 @@ public class CveRemediationPlanner
             named[host.Id] = host;
         }
 
+        // A status that names its hosts counts distinct hosts, so the line's number is the rows listed under it: Add counts once
+        // per row, and a host with two installs of one application in one status (or the same host reached by two findings)
+        // would otherwise read "4 hosts" above 3 rows. A package-triple count names none and keeps its summed count.
+        private int CountFor(RemediationStatus status) =>
+            _hosts.TryGetValue(status, out var named) ? named.Count : _counts[status].Count;
+
         public SubjectRemediationDto Build() => new(
             _kind, _displayName, _version,
             _counts
-                .OrderByDescending(c => IsPatchable(c.Key))
-                .ThenByDescending(c => c.Value.Count)
-                .ThenBy(c => c.Key)
-                .Select(c => new RemediationCountDto(c.Key, c.Value.Count, c.Key == RemediationStatus.ManagedElsewhere ? c.Value.Owner : null, HostsFor(c.Key)))
+                .Select(c => (Status: c.Key, Count: CountFor(c.Key), c.Value.Owner))
+                .OrderByDescending(c => IsPatchable(c.Status))
+                .ThenByDescending(c => c.Count)
+                .ThenBy(c => c.Status)
+                .Select(c => new RemediationCountDto(c.Status, c.Count, c.Status == RemediationStatus.ManagedElsewhere ? c.Owner : null, HostsFor(c.Status)))
                 .ToList());
 
         private List<RemediationHostDto>? HostsFor(RemediationStatus status) =>

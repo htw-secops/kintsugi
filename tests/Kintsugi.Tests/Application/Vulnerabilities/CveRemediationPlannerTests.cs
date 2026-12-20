@@ -111,9 +111,28 @@ public class CveRemediationPlannerTests
         // A second copy of the same application on one host must not list the host twice.
         _statuses.Add(new InstallationPatchStatus(abe.Id, "7-Zip", "23.01", true, null, true, false));
 
-        var hosts = Assert.Single(Assert.Single((await Plan()).Subjects).Statuses).Hosts!;
+        var count = Assert.Single(Assert.Single((await Plan()).Subjects).Statuses);
 
-        Assert.Equal(["Abe", "pc", "zed"], hosts.Select(h => h.Hostname));
+        Assert.Equal(["Abe", "pc", "zed"], count.Hosts!.Select(h => h.Hostname));
+        Assert.Equal(3, count.HostCount);
+    }
+
+    [Fact]
+    public async Task AStatusThatNamesItsHosts_CountsDistinctHosts_SoTheCountEqualsTheRowsListed()
+    {
+        var abe = new Host("Abe", "SERIAL-ABE", "Windows 11");
+        _allHosts.Add(abe);
+        Installed(platform: null, host: abe);
+        Installed(platform: null);
+        // The same match twice (two sources naming one application and version) reaches every host twice; Add() used to
+        // count each arrival, so the line read "4 hosts" above 2 rows.
+        _vulnerabilities.Setup(v => v.GetApplicationCveMatchesAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new ApplicationCveMatch("7-zip", "23.01", Cve), new ApplicationCveMatch("7-zip", "23.01", Cve)]);
+
+        var count = Assert.Single(Assert.Single((await Plan()).Subjects).Statuses);
+
+        Assert.Equal(2, count.Hosts!.Count);
+        Assert.Equal(count.Hosts.Count, count.HostCount);
     }
 
     [Fact]
