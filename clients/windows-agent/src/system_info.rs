@@ -591,6 +591,14 @@ pub struct ObservedVersion {
     per_user: bool,
     #[serde(skip)]
     publisher: Option<String>,
+    /// Held by a running browser process after a newer version was staged (`browser_probe::stale_running`).
+    /// Only these may be held open by the server when a later read is incomplete. Absent when false.
+    #[serde(skip_serializing_if = "is_false")]
+    running: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// Reporting evidence only. Neither the uninstall key nor a user identity belongs in this list.
@@ -931,7 +939,7 @@ fn reduce_programs(entries: Vec<UninstallEntry>, managed: &ManagedKeys) -> (Vec<
     for entry in entries {
         observations.push(ObservedVersion {
             name: entry.app.name.clone(), version: entry.app.version.clone(), per_user: entry.per_user,
-            publisher: entry.publisher.clone(),
+            publisher: entry.publisher.clone(), running: false,
         });
         let id = entry.app.application_identifier.as_deref().unwrap_or_default();
         if !managed.claims(id, &entry.reported_name) && !managed.claims(id, &entry.app.name) {
@@ -958,7 +966,7 @@ pub fn running_browser_observations(stale: Vec<(crate::browser_updates::App, boo
             App::Chrome => ("Google Chrome", "Google LLC"),
             App::Edge => ("Microsoft Edge", "Microsoft Corporation"),
         };
-        ObservedVersion { name: name.to_string(), version, per_user, publisher: Some(publisher.to_string()) }
+        ObservedVersion { name: name.to_string(), version, per_user, publisher: Some(publisher.to_string()), running: true }
     }).collect()
 }
 
@@ -2231,7 +2239,7 @@ mod tests {
         }));
         assert_eq!(rows[2].publisher, "Another");
         observations.push(ObservedVersion {
-            name: "reader".into(), version: "1.0".into(), per_user: false, publisher: Some("Conflict".into()),
+            name: "reader".into(), version: "1.0".into(), per_user: false, publisher: Some("Conflict".into()), running: false,
         });
         assert_eq!(application_publishers(&apps, &observations).len(), 2);
         assert!(!serde_json::to_string(&observations).unwrap().contains("publisher"));
@@ -2396,7 +2404,7 @@ mod tests {
         let list = profile_list(&[("A", 1), ("B", 2)]);
         let mut cache = ProfileCache::default();
         let mut rows: Vec<_> = (0..=MAX_CACHED_APPLICATIONS).map(|_| ObservedVersion {
-            name: "Reader".into(), version: "1".into(), per_user: true, publisher: None,
+            name: "Reader".into(), version: "1".into(), per_user: true, publisher: None, running: false,
         }).collect();
         profile_report(&mut cache, &list, &[("A", 0..MAX_CACHED_APPLICATIONS)], &rows, 100);
         assert_eq!(cache.profiles["A"].applications.len(), MAX_CACHED_APPLICATIONS);
@@ -2472,7 +2480,7 @@ mod tests {
         observed.push(running_browser_observations(vec![(App::Chrome, false, "156.0.8078.80".to_string())]).remove(0));
         // The staged version is the primary row; only the older running one is extra, and only once.
         assert_eq!(serde_json::to_value(additional_versions(&apps, observed)).unwrap(), serde_json::json!([
-            {"name": "Google Chrome", "version": "156.0.8078.80", "perUser": false}
+            {"name": "Google Chrome", "version": "156.0.8078.80", "perUser": false, "running": true}
         ]));
     }
 
