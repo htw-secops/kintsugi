@@ -690,6 +690,19 @@ impl Agent {
         let os_update_status = os_update::check()
             .inspect_err(|err| logging::warn(&format!("could not check for Windows updates: {err}")))
             .ok();
+        // The update card's last word on an install the PC restarted for (IP-1278), from this search: only a search that
+        // worked settles it, and a failed one leaves the card to its two-hour limit.
+        if let Some(status) = &os_update_status {
+            if crate::update_notice::awaiting_check(crate::update_notice::Kind::Updates) {
+                crate::update_notice::settle(
+                    crate::update_notice::Kind::Updates,
+                    crate::update_notice::updates_verdict(os_update::reboot_pending(), status.may_restart()),
+                );
+            }
+        }
+        if crate::update_notice::awaiting_check(crate::update_notice::Kind::FeatureUpgrade) {
+            crate::update_notice::settle_feature_upgrade();
+        }
         self.no_restart_updates = os_update_status.as_ref().map(|status| status.no_restart.clone());
         self.os_update_waiting = os_update_status.as_ref().map(|status| status.available);
         self.offered_upgrades = os_update_status.as_ref().map(|status| status.upgrades.clone()).unwrap_or_default();

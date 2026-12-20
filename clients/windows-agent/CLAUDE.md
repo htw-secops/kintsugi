@@ -604,6 +604,72 @@ with `tray_menu::SHUTDOWN_WARNING` and "Shut down anyway". A sign-out (`ENDSESSI
 service's install carries on with nobody signed in. A failed poll withdraws it, so a stopped service leaves nothing
 behind. It lags the install by up to a poll (30 seconds) at each end, and a held power button or a flat battery still wins.
 
+## The update card: don't restart while Windows updates (IP-1278)
+
+While the service installs a Windows update, a feature upgrade or an in-place repair install, every signed-in person sees a
+small card in the bottom-right corner telling them not to restart or turn off the PC. When the install ends the same card
+says how it came out, and after the restart an install needs it says "finishing" at sign-in until the agent has checked the
+result, then "completed". The shutdown warning above only catches a Start-menu shutdown; this reaches people before they
+reach for the power button or close the lid. It is the permanent version of IP-1273's stop-gap PowerShell popup, which it
+does not touch. Windows only: macOS hands its restarting updates to Apple's own restart screens, and Linux's per-user half has
+no toolkit for a window it can pin (zenity and kdialog only, and Wayland lets no program place a window).
+
+- **Only the three installs a shutdown would break or undo.** `os_update::install` (every prompted, forced, unattended and
+  server-run Windows update), the feature upgrade (`feature_update.rs`) and the repair install and ISO upgrade
+  (`repair_install.rs`, from the moment `Stage::Running` is saved). Not shown, each on purpose: the silent pass's no-restart
+  installs (Defender definitions, several a day, minutes long, harmless to cut; a card for each would break "update often,
+  alert only when needed", IP-1027), driver and firmware updates and the maker's BIOS (staged for the next restart, where the
+  firmware shows its own screen), wusa packages, `feature_repair`'s appraiser repair (it holds the feature worker flag but
+  installs nothing) and application upgrades (the silent pass exists to patch shut apps without telling anyone, the prompted
+  cycle already shows its progress window, and an interrupted app installer does not stop the PC starting).
+- **One mechanism, extended; no new request kind.** The tray's 30-second `RestartPrompt` poll gains one field on the reply,
+  `update: Option<update_notice::Notice>`, filled by `restart_watch::answer` whether or not the restart prompts are on (as
+  `installing` is). An older service sends none, which reads as no card; `installing` and the shutdown warning are unchanged.
+  Rejected: a one-shot "collect once" notice like the restart reminder (with several sessions only one tray would get it, so
+  the card follows state instead), and a scheduled task in the user's session as the stop-gap used.
+- **The service keeps one small file**, `update-notice.json` (`config::update_notice_path`, written only by the service): the
+  last install of the three kinds, its `run` (the epoch it started), its phase and when it was reached. Missing or unreadable
+  is "no record", never an error, and a failed write is logged while the install carries on. `started` writes a fresh record;
+  `finished`, `settle` and `cancel` act only on the right kind and phase, so one install's end cannot touch another's card.
+  The hooks sit inside each install's own running flag, so a poll never sees a gap. `current` is pure: an installing record
+  shows only while the install is live in this service, so a service that stopped mid-install leaves no card. Updates:
+  `os_update::install_running` **and** the run this process itself started (`update_notice::LIVE_RUN`, in memory, set by
+  `started` and cleared by `finished` and `cancel`), because the hourly silent pass and the driver installs set the same flag
+  and never write a record (Roman's review of #470). Feature upgrade: `feature_update::running`. Repair:
+  `repair_install::busy`, which a repair's setup.exe keeps true across a service restart, where its card keeps showing; a record waiting for a restart that has
+  happened since (`repair_install::boot_epoch() > at`) shows as "finishing" for two hours after the boot; every finished phase
+  shows for 30 minutes after it was reached, by `abs_diff` so a clock set back cannot hold it. The record is kept after that,
+  so a later restart still turns a "restart needed" into "finishing".
+- **The check after the restart is the check-in's own search.** Right after the check-in's Windows Update search
+  (`service::Agent::check_in`), a Windows update install that is awaiting its check settles as another restart wanted
+  (`reboot_pending`), updates still pending that may restart (didn't finish), or nothing left (completed)
+  (`update_notice::updates_verdict`); a feature upgrade compares `current_release()` with the release recorded when it started
+  (same release is "undone"; an unreadable one drops the card); the repair install is settled by `repair_install::tick` from
+  `InstallDate`, as it already was. A failed search settles nothing, and the two-hour limit ends the card.
+- **The tray draws it on the notification-area thread** (`update_card.rs`, a thread-local `Modeless` like
+  `progress_window`), never on the restart prompt's modal thread. `restart_prompt::poll` hands the reply's `update` to
+  `tray_menu::set_update_notice`, which posts `WM_UPDATE_NOTICE`; a failed poll hands it `None`, so a stopped service takes the
+  card down. `update_card::decide` is the pure half: an installing or finishing card marks the run as seen; a finished phase
+  shows only for a run this tray saw or one that crossed a restart (so somebody signing in after it is told how it came out,
+  and somebody who never saw it is not), and never once its card was closed; presenting or a full-screen app hides the card
+  and changes nothing else. Several sessions each show their own card, and closing one does not close another.
+- **The window is `popup::Modeless::create_pinned`.** Topmost, in the bottom-right corner of the primary display's work area
+  with a 16 px margin (`corner_origin`, tested with a negative origin), re-anchored whenever its size changes, because
+  `update` keeping the top-left would push a taller card under the taskbar. Shown with `SW_SHOWNOACTIVATE`, never taking
+  focus, so it cannot swallow typing. **While its card has no buttons it cannot be closed**: the close box is greyed and
+  `WM_CLOSE` (Alt+F4 too) is ignored; with an OK button both hide it. A card with no buttons draws no footer band. The OK
+  button has no focus (`NO_FOCUS`), since the card appears unasked and Return must not close it by accident.
+- **Never stuck on screen.** An installing card is up only while each 30-second poll says so, a failed poll takes it down,
+  "finishing" ends two hours after the restart, and a finished card goes on OK, on the close box or 30 minutes after its phase.
+  Accepted lags: up to 30 seconds at each end.
+- **The wording** is in `update_card::card_for`, six cards under the eyebrow "Windows update", with the organisation's name and
+  logo as every popup. No card says "Kintsugi", names the PC or anyone, or offers "Restart now" (restarts stay with the restart
+  prompts and their policy); a test pins it. The prompted cycle's progress window is left alone and both can be up during a
+  prompted cycle's Windows step: suppressing one would couple the two windows for a few minutes a month.
+- `--preview-popups` shows all six, the two without buttons for four seconds each.
+- **Not verified on a real PC**: how the card looks and sits at several DPI settings and with the taskbar on each edge. Run
+  `--preview-popups` from the PR's Windows build artifact (`kintsugi-agent-windows-pr<N>`) before it ships.
+
 ## The in-place repair install (`repair_install.rs`)
 
 The last rung for a PC whose Windows Update cannot repair itself: Windows setup from Microsoft's own ISO, run over the
@@ -1093,6 +1159,9 @@ popup in turn with example content** (`preview.rs`), touching no service, queue 
 runs on any Windows PC whether or not the agent is installed. It exists because the real flow can't
 summon them on demand, and how they look is the one thing the tests can't check. Every pull request's
 Windows build is kept as a CI artifact for exactly this (`kintsugi-agent-windows-pr<N>`).
+
+**The update card is a popup too** (`update_card.rs`, IP-1278): pinned to the bottom-right corner while Windows installs an
+update, with no buttons until it ends. See "The update card" above.
 
 **DPI awareness is per thread, deliberately.** Each thread that owns a popup calls
 `popup::enable_dpi_awareness` before creating a window; the process stays unaware, because the
