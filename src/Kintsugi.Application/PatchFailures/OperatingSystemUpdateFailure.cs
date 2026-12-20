@@ -155,9 +155,13 @@ public static class OperatingSystemUpdateFailure
                 "Windows Update would not offer this PC the target release, and its build is no longer serviced, so Kintsugi ran "
                 + "Windows setup from its own copy of Microsoft's ISO. Setup failed, or Windows rolled the upgrade back at the "
                 + "restart. For a rollback the output below gives setup's result and any driver setup could not copy.",
-                "If the output names a driver, the software it belongs to stopped the upgrade (CrowdStrike\\CSBoot.sys is "
-                + "CrowdStrike Falcon's): ask its vendor how to upgrade Windows in place with it installed. A newer ISO on the "
-                + "Clients screen gets the PC another try. Otherwise reset or reimage the PC.")),
+                // Two cases, split plainly: on 18 Dec 2026 a tech read the CSBoot.sys example on a PC whose output named no driver
+                // and went looking for a CrowdStrike block that did not exist.
+                "Look in the output below for a driver setup could not copy. If it names one, the software that driver belongs to "
+                + "stopped the upgrade: ask its vendor how to upgrade Windows in place with it installed. A newer ISO on the Clients "
+                + "screen gets the PC another try. CrowdStrike\\CSBoot.sys (CrowdStrike Falcon's) is only an example of such a driver. "
+                + "If it names no driver, no software has been shown to have stopped the upgrade, so there is no vendor to ask: "
+                + "reset or reimage the PC.")),
         // "GB free on the system drive" is repair_install.rs waiting for room to download its ISO and run setup.
         new(Windows, ["0x80070070", "not enough space", "not enough storage", "gb free on the system drive"],
             new Cause(DiskSpaceTitle,
@@ -190,10 +194,12 @@ public static class OperatingSystemUpdateFailure
                 + "and neither fixed it: setup failed, or Windows rolled the reinstall back at the restart. For a rollback the output "
                 + "below gives setup's result and any driver setup could not copy into the new Windows.",
                 // CSBoot.sys: the first rollback in the fleet (4 Dec 2026), named by repair_install.rs's rollback_reason.
-                "If the output names a driver, the software it belongs to stopped the reinstall (CrowdStrike\\CSBoot.sys is "
-                + "CrowdStrike Falcon's): ask its vendor how to upgrade Windows in place with it installed, then add a newer Windows "
-                + "ISO on the Clients screen, which gets the PC one more repair install. Otherwise reset or reimage the PC: Kintsugi "
-                + "has nothing left to try.")),
+                "Look in the output below for a driver setup could not copy into the new Windows. If it names one, the software that "
+                + "driver belongs to stopped the reinstall: ask its vendor how to upgrade Windows in place with it installed, then add "
+                + "a newer Windows ISO on the Clients screen, which gets the PC one more repair install. CrowdStrike\\CSBoot.sys "
+                + "(CrowdStrike Falcon's) is only an example of such a driver. If it names no driver, no software has been shown to "
+                + "have stopped the reinstall, so there is no vendor to ask: reset or reimage the PC, because Kintsugi has nothing "
+                + "left to try.")),
         // Between those two ends the repair install is under way, and the failure text leads with its stage:
         // repair_install.rs's notes while it is wanted, and os_update.rs's refusal to install while setup runs or waits for
         // its restart. Before the NEEDS_REPAIR and damaged-store rows, whose codes the same text holds, so the longer grace
