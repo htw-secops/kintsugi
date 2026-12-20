@@ -5,10 +5,6 @@
       "text": "CVE Reporting now checks Microsoft Edge against known-exploited Chromium vulnerabilities using Microsoft's own fixed Edge versions. Before, Edge was never matched to these."
     },
     {
-      "kind": "fixed",
-      "text": "With the next Windows agent, a Chrome or Edge that is still running an older version after an update was downloaded is checked at the version it is running, until the browser restarts."
-    },
-    {
       "kind": "improved",
       "text": "A device on a Windows build below an IIS fix, where IIS is not installed, now shows as \"Build vulnerable, component absent\" in the coverage review instead of an unexplained optional component."
     },

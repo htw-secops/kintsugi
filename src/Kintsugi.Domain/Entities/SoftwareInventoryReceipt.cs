@@ -2,15 +2,10 @@ using System.Text.Json;
 
 namespace Kintsugi.Domain.Entities;
 
-/// <summary>A copy observed beside the primary installation. Never supplies patch instructions.
-/// <see cref="Running"/>: a browser version a running process still holds after a newer one was staged
-/// (the Windows agent's <c>browser_probe::stale_running</c>). Its absence proves a restart only when the
-/// receipt's <see cref="SoftwareInventoryReceipt.RunningBrowsersComplete"/> is true.</summary>
+/// <summary>A copy observed beside the primary installation. Never supplies patch instructions.</summary>
 public sealed record ReportedApplicationVersion(string Name, string Version, bool PerUser = false,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    string? Publisher = null,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
-    bool Running = false);
+    string? Publisher = null);
 
 /// <summary>The observation belongs to this exact per-user copy. Older reports
 /// without an individual timestamp use the oldest time in the batch.</summary>
@@ -73,9 +68,6 @@ public sealed class SoftwareInventoryReceipt
     public bool? ApplicationsComplete { get; private set; }
     public bool? PackagesComplete { get; private set; }
     public bool? AllUserProfilesScanned { get; private set; }
-    /// <summary>The agent listed and read every running browser process for this application report.
-    /// Null (an older agent, a failed read or an incomplete report) is unknown, never "nothing running".</summary>
-    public bool? RunningBrowsersComplete { get; private set; }
     public bool? IisWebServerInstalled { get; private set; }
     // An older server can advance OperatingSystemUtc without knowing any of the new
     // fields. A mismatched timestamp invalidates them even after the server upgrades again.
@@ -129,7 +121,7 @@ public sealed class SoftwareInventoryReceipt
         // Registration and application inventory are separate requests. Never interpret an
         // earlier installation list against the new platform or distribution in between.
         ApplicationsUtc = PackagesUtc = null;
-        ApplicationsComplete = PackagesComplete = AllUserProfilesScanned = RunningBrowsersComplete = null;
+        ApplicationsComplete = PackagesComplete = AllUserProfilesScanned = null;
         AdditionalVersionsJson = null;
         RecentProfilesJson = null;
         WindowsPackagesJson = null;
@@ -139,8 +131,7 @@ public sealed class SoftwareInventoryReceipt
 
     public void Record(DateTimeOffset now, bool applicationsComplete, PackageScan packages = PackageScan.Omitted,
         IReadOnlyList<ReportedApplicationVersion>? additionalVersions = null, bool? allUserProfilesScanned = null,
-        RecentUserProfileInventory? recentProfiles = null, WindowsPackageInventory? windowsPackages = null,
-        bool? runningBrowsersComplete = null)
+        RecentUserProfileInventory? recentProfiles = null, WindowsPackageInventory? windowsPackages = null)
     {
         ApplicationsComplete = applicationsComplete;
         RecentProfilesJson = applicationsComplete && allUserProfilesScanned == false && recentProfiles != null && HasCurrentRegistration()
@@ -152,7 +143,6 @@ public sealed class SoftwareInventoryReceipt
                 ? JsonSerializer.Serialize(new WindowsReceipt(now.UtcTicks / TimeSpan.TicksPerMicrosecond, windowsPackages)) : null;
             AdditionalVersionsJson = additionalVersions is { Count: > 0 } ? JsonSerializer.Serialize(additionalVersions) : null;
             AllUserProfilesScanned = allUserProfilesScanned;
-            RunningBrowsersComplete = runningBrowsersComplete == true ? true : null;
         }
         if (packages == PackageScan.Omitted) return;
         RetainedPackagesUtc = packages == PackageScan.Incomplete && HasCurrentRegistration()

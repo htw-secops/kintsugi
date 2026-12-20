@@ -86,11 +86,6 @@ pub trait Host {
     fn subdirs(&self, path: &Path) -> Vec<String>;
     /// The version folders of the browser's DLL loaded by running processes whose image is under `app_dir`.
     fn running_versions(&self, app: App, app_dir: &Path) -> Vec<String>;
-    /// The same, or `None` when the processes could not be listed or one of the browser's own processes could not
-    /// be read. Reporting needs the difference: an unread process is not evidence that nothing old is running.
-    fn running_versions_checked(&self, app: App, app_dir: &Path) -> Option<Vec<String>> {
-        Some(self.running_versions(app, app_dir))
-    }
 }
 
 fn lower(path: &Path) -> String {
@@ -128,42 +123,6 @@ pub fn find_installs(host: &dyn Host, app: App) -> Vec<Install> {
             Some(Install { app, scope, dir, updater, disk, running })
         })
         .collect()
-}
-
-/// What the running-browser read found, and whether it was complete.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct RunningBrowsers {
-    /// A browser version a running process still holds after a newer one was staged on disk, and whether that
-    /// install is one person's own.
-    pub stale: Vec<(App, bool, String)>,
-    /// Every install's processes were listed and every one of the browser's own processes was read. Only then can
-    /// the server take the absence of an older running version as evidence that it has gone (a restart).
-    pub complete: bool,
-}
-
-/// The uninstall entry already names a staged browser version, so without this the inventory reports the browser
-/// as patched until it restarts (the case the relaunch prompt exists for). `system_info::running_browser_observations`
-/// reports these as additional versions, so the server's known-exploited check sees the code actually running. Only
-/// versions older than the newest on disk count. A process that cannot be read makes the read incomplete; the server
-/// then keeps an earlier running-version finding open rather than reading the gap as a restart.
-pub fn stale_running(host: &dyn Host) -> RunningBrowsers {
-    let mut found = RunningBrowsers { stale: Vec::new(), complete: true };
-    for install in installs_of(host, App::ALL) {
-        let Some(running) = host.running_versions_checked(install.app, &install.dir) else {
-            found.complete = false;
-            continue;
-        };
-        let Some(disk) = core::parse_version(&install.disk) else { continue };
-        let per_user = matches!(install.scope, Scope::User { .. });
-        for version in running {
-            if core::parse_version(&version).is_some_and(|running| core::compare(&running, &disk).is_lt())
-                && !found.stale.contains(&(install.app, per_user, version.clone()))
-            {
-                found.stale.push((install.app, per_user, version));
-            }
-        }
-    }
-    found
 }
 
 /// Every install of every browser in `apps`.
@@ -430,44 +389,22 @@ impl Host for SystemHost {
     }
 
     fn running_versions(&self, app: App, app_dir: &Path) -> Vec<String> {
-        read_running(app, app_dir, false).unwrap_or_default()
-    }
-
-    fn running_versions_checked(&self, app: App, app_dir: &Path) -> Option<Vec<String>> {
-        read_running(app, app_dir, true)
+        let folder = crate::running_apps::normalize(&app_dir.to_string_lossy());
+        let Ok(processes) = crate::running_apps::running_processes() else { return Vec::new() };
+        let mut versions: Vec<String> = processes
+            .iter()
+            .filter(|(_, image)| crate::running_apps::is_under(image, &folder) && image.rsplit('\\').next() == Some(exe_name(app)))
+            .filter_map(|(pid, _)| loaded_version(*pid, dll_name(app)))
+            .collect();
+        versions.sort();
+        versions.dedup();
+        versions
     }
 }
 
-/// The running versions of one install. With `strict`, a failed process list or an unreadable browser process is
-/// `None`; without it they are left out, as the relaunch has always done.
-fn read_running(app: App, app_dir: &Path, strict: bool) -> Option<Vec<String>> {
-    let folder = crate::running_apps::normalize(&app_dir.to_string_lossy());
-    let processes = match crate::running_apps::running_processes() {
-        Ok(processes) => processes,
-        Err(_) if strict => return None,
-        Err(_) => return Some(Vec::new()),
-    };
-    let mut versions = Vec::new();
-    for (pid, image) in &processes {
-        if !crate::running_apps::is_under(image, &folder) || image.rsplit('\\').next() != Some(exe_name(app)) {
-            continue;
-        }
-        match read_loaded_version(*pid, dll_name(app)) {
-            Ok(Some(version)) => versions.push(version),
-            // Helper processes (crashpad, for one) never load the browser DLL: read, nothing to report.
-            Ok(None) => {}
-            Err(()) if strict => return None,
-            Err(()) => {}
-        }
-    }
-    versions.sort();
-    versions.dedup();
-    Some(versions)
-}
-
-/// The version folder of `dll` as loaded by process `pid` (`...\Application\<version>\chrome.dll`), `Ok(None)` when the
-/// process was read and has not loaded it, `Err` when it could not be opened or its modules listed (it may have exited).
-fn read_loaded_version(pid: u32, dll: &str) -> Result<Option<String>, ()> {
+/// The version folder of `dll` as loaded by process `pid` (`...\Application\<version>\chrome.dll`), or `None` when the
+/// process cannot be read or has not loaded it.
+fn loaded_version(pid: u32, dll: &str) -> Option<String> {
     use windows_sys::Win32::Foundation::{CloseHandle, HMODULE};
     use windows_sys::Win32::System::ProcessStatus::{K32EnumProcessModulesEx, K32GetModuleFileNameExW, LIST_MODULES_ALL};
     use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ};
@@ -475,7 +412,7 @@ fn read_loaded_version(pid: u32, dll: &str) -> Result<Option<String>, ()> {
     // SAFETY: plain call; a null handle is checked.
     let process = unsafe { OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, 0, pid) };
     if process.is_null() {
-        return Err(());
+        return None;
     }
     let mut modules: Vec<HMODULE> = vec![std::ptr::null_mut(); 4096];
     let mut needed = 0u32;
@@ -499,7 +436,7 @@ fn read_loaded_version(pid: u32, dll: &str) -> Result<Option<String>, ()> {
     }
     // SAFETY: opened above and not used again.
     unsafe { CloseHandle(process) };
-    if listed == 0 { Err(()) } else { Ok(found) }
+    found
 }
 
 #[cfg(test)]
@@ -527,8 +464,6 @@ mod tests {
         files: HashSet<String>,
         dirs: HashMap<String, Vec<String>>,
         running: HashMap<String, Vec<String>>,
-        /// Install folders whose browser processes could not be read.
-        unreadable: HashSet<String>,
     }
 
     impl FakeHost {
@@ -567,9 +502,6 @@ mod tests {
         fn running_versions(&self, _app: App, app_dir: &Path) -> Vec<String> {
             self.running.get(&lower(app_dir)).cloned().unwrap_or_default()
         }
-        fn running_versions_checked(&self, app: App, app_dir: &Path) -> Option<Vec<String>> {
-            (!self.unreadable.contains(&lower(app_dir))).then(|| self.running_versions(app, app_dir))
-        }
     }
 
     fn plan(app: App, fixed: &str) -> Vec<core::Entry> {
@@ -578,52 +510,6 @@ mod tests {
 
     fn scan(host: &FakeHost, app: App, fixed: &str) -> Scan {
         evaluate(&find_installs(host, app), &plan(app, fixed))
-    }
-
-    #[test]
-    fn a_running_version_older_than_the_staged_one_is_reported_once_per_install_scope() {
-        let mut host = FakeHost::pc();
-        host.install(App::Chrome, PF, &["156.0.8078.80", "159.0.8154.108"], PF86);
-        host.run(App::Chrome, PF, &["156.0.8078.80", "156.0.8078.80", "159.0.8154.108"]);
-        host.install(App::Edge, PF86, &["159.0.4402.55"], PF86);
-        host.run(App::Edge, PF86, &["159.0.4402.55"]);
-        let profile = PathBuf::from(r"C:\Users\person");
-        host.profiles.push(profile.clone());
-        let user = profile.join(r"AppData\Local");
-        host.install(App::Chrome, &user.to_string_lossy(), &["155.0.1.1", "159.0.8154.108"], &user.to_string_lossy());
-        host.run(App::Chrome, &user.to_string_lossy(), &["155.0.1.1"]);
-
-        assert_eq!(stale_running(&host), RunningBrowsers {
-            stale: vec![
-                (App::Chrome, false, "156.0.8078.80".to_string()),
-                (App::Chrome, true, "155.0.1.1".to_string()),
-            ],
-            complete: true,
-        });
-    }
-
-    #[test]
-    fn nothing_running_or_an_unparseable_version_is_a_complete_read_with_nothing_stale() {
-        let mut host = FakeHost::pc();
-        host.install(App::Chrome, PF, &["156.0.8078.80", "159.0.8154.108"], PF86);
-        assert_eq!(stale_running(&host), RunningBrowsers { stale: vec![], complete: true });
-        host.run(App::Chrome, PF, &["not-a-version"]);
-        assert_eq!(stale_running(&host), RunningBrowsers { stale: vec![], complete: true });
-    }
-
-    /// An unread process is not a restart: the server must not close a running-version finding on it.
-    #[test]
-    fn an_unreadable_browser_process_makes_the_read_incomplete_but_keeps_what_was_read() {
-        let mut host = FakeHost::pc();
-        host.install(App::Chrome, PF, &["156.0.8078.80", "159.0.8154.108"], PF86);
-        host.run(App::Chrome, PF, &["156.0.8078.80"]);
-        host.install(App::Edge, PF86, &["150.0.1.1", "159.0.4402.55"], PF86);
-        host.run(App::Edge, PF86, &["150.0.1.1"]);
-        host.unreadable.insert(lower(&PathBuf::from(PF86).join(rel_app_dir(App::Edge))));
-        assert_eq!(stale_running(&host), RunningBrowsers {
-            stale: vec![(App::Chrome, false, "156.0.8078.80".to_string())],
-            complete: false,
-        });
     }
 
     #[test]

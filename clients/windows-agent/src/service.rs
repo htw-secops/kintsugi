@@ -518,10 +518,6 @@ struct RegisterApplicationsRequest {
     inventory_complete: bool,
     #[serde(rename = "allUserProfilesScanned")]
     all_profiles_scanned: bool,
-    /// The running-browser read (`browser_probe::stale_running`) listed and read every browser process. Only then may
-    /// the server treat a missing running version as gone; an older agent sends nothing and is read as unknown.
-    #[serde(rename = "runningBrowsersComplete")]
-    running_browsers_complete: bool,
     #[serde(rename = "recentUserProfileInventory", skip_serializing_if = "Option::is_none")]
     recent_profiles: Option<system_info::RecentUserProfileInventory>,
 }
@@ -1520,22 +1516,18 @@ fn report_inventory(
     logging::info(&format!("reporting {} installed application(s)", applications.len()));
 
     let mut windows_packages = report.windows_packages;
-    let mut observations = report.observations;
-    let running = crate::browser_probe::stale_running(&crate::browser_probe::SystemHost);
-    observations.extend(system_info::running_browser_observations(running.stale));
     let mut publishers = Vec::new();
     if report.complete {
-        publishers = system_info::application_publishers(&applications, &observations);
+        publishers = system_info::application_publishers(&applications, &report.observations);
         windows_packages.installer_codes = system_info::verified_installer_codes(&applications, &publishers);
     }
     let applications_request = RegisterApplicationsRequest {
         serial_number: serial_number.to_string(),
         publishers,
-        additional_versions: system_info::additional_versions(&applications, observations),
+        additional_versions: system_info::additional_versions(&applications, report.observations),
         windows_packages: report.complete.then_some(windows_packages),
         inventory_complete: report.complete,
         all_profiles_scanned: report.all_profiles_scanned,
-        running_browsers_complete: report.complete && running.complete,
         recent_profiles: report.recent_profiles,
         applications,
     };
@@ -2069,12 +2061,11 @@ mod tests {
             windows_packages: None,
             inventory_complete: true,
             all_profiles_scanned: false,
-            running_browsers_complete: false,
             recent_profiles: None,
         };
         assert_eq!(serde_json::to_value(request).unwrap(), serde_json::json!({
             "serialNumber": "test-host", "applications": [], "additionalApplicationVersions": [],
-            "applicationInventoryComplete": true, "allUserProfilesScanned": false, "runningBrowsersComplete": false
+            "applicationInventoryComplete": true, "allUserProfilesScanned": false
         }));
     }
 

@@ -11,10 +11,7 @@ public sealed record KevProductEvidence(string Product, string Version, string? 
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     bool SignedUserCopy = false,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    FrameworkUpdate? FrameworkOffer = null,
-    // A browser version a running process held after a newer one was staged. Closed only by a complete read.
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
-    bool RunningBrowser = false)
+    FrameworkUpdate? FrameworkOffer = null)
 {
     public static bool IsPackageSource(string? source) => source is "osv" or "osv-observed";
 }

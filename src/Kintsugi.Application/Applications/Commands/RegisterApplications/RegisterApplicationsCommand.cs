@@ -19,8 +19,6 @@ namespace Kintsugi.Application.Applications.Commands.RegisterApplications;
 /// <param name="AdditionalApplicationVersions">Reporting evidence only, including per-user versions hidden by a machine install.</param>
 /// <param name="ApplicationInventoryComplete">A failed inventory must not replace applications or reconcile patch failures.</param>
 /// <param name="AllUserProfilesScanned">Whether the Windows agent could inspect all local user profiles.</param>
-/// <param name="RunningBrowsersComplete">The Windows agent read every running browser process, so a running
-/// browser version missing from <paramref name="AdditionalApplicationVersions"/> is not running. Absent on older agents.</param>
 /// <remarks>
 /// <b><paramref name="Packages"/> is inventory for vulnerability assessment and nothing else.</b>
 /// It lands in its own table and is invisible to the Applications screen, to
@@ -43,8 +41,7 @@ public record RegisterApplicationsCommand(
     bool? AllUserProfilesScanned = null,
     RecentUserProfileInventory? RecentUserProfileInventory = null,
     IReadOnlyList<ApplicationPublisher>? ApplicationPublishers = null,
-    WindowsPackageInventory? WindowsPackageInventory = null,
-    bool? RunningBrowsersComplete = null)
+    WindowsPackageInventory? WindowsPackageInventory = null)
     : IRequest<RegisterApplicationsResult>, IAgentScopedRequest;
 
 public sealed record ApplicationPublisher(string Name, string Version, bool? PerUser, string Publisher);

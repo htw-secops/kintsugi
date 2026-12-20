@@ -1014,7 +1014,9 @@ advisories need the agent's `IIS-WebServer` reading, so a scanner that reads onl
 an IIS CVE that stays a component gap here. When the agent reports IIS as not installed the gap is
 `component_absent` ("build vulnerable, component absent"), never a negative: it cannot close a
 finding. CVE-2026-105519 is the case: Microsoft's FAQ needs "an affected IIS application" using ASP.NET
-Forms authentication, and its only fix outside IIS is Visual Studio's IIS Express.
+Forms authentication, and its only fix outside IIS is Visual Studio's IIS Express. Linux distributions use the
+os-release ID and version. A package finding still requires the exact distribution, source
+package and installed version.
 
 **Vendor evidence where NVD cannot match.** NVD lists Chromium CVEs against Google Chrome only, so
 Edge never matched one. Microsoft's monthly CVRF lists each Chromium CVE it ships under "Microsoft
@@ -1029,18 +1031,6 @@ every Receiver 4.x line before 4.9 is decided from Citrix's bulletin instead (so
 For a later Receiver the bulletin answers "undecided", which replaces NVD's literal "not affected":
 upgrading to 4.9 holds a finding made on 4.8 with its clock, never closes it. Neither path supplies
 a patch target or a mapping.
-
-**A browser still running an old version after an update.** Chrome and Edge stage an update on
-disk and keep running the old build until they restart; the uninstall entry already shows the new
-version. The Windows agent reports each older version a running process still holds
-(`browser_probe::stale_running`) as an additional version marked `running`, so the check sees the
-running code. Falcon reads the files and flags these; before this, Kintsugi showed the browser as fixed.
-Its absence proves a restart only when the same report says the read was complete
-(`runningBrowsersComplete`, kept on the receipt as `RunningBrowsersComplete`): a process that could
-not be read, an older agent or an incomplete inventory is unknown, so an earlier running-version
-finding stays held with its clock (gap `running_browser`). Linux distributions use the
-os-release ID and version. A package finding still requires the exact distribution, source
-package and installed version.
 
 **A run reports what it is doing, and a run can be stopped — neither of which the Vanta
 coordinator this one was modelled on needs.** A sync there is one call over in seconds; a run here
