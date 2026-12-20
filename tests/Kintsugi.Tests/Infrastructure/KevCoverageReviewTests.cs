@@ -318,7 +318,11 @@ public partial class KevExposureRepositoryTests
         Assert.Equal(1, reading.Refresh.Coverage!.AssessedOperatingSystems);
         Assert.Equal(0, reading.Refresh.Coverage.UnresolvedAdvisories);
         var review = await Review(db, clock);
-        Assert.Equal(2, review.Items.Count(g => g.Reasons.Contains("windows_component")));
+        // An unknown IIS state stays an optional-component question. A definite "not installed"
+        // is shown as a vulnerable build without the component, never as a clean host.
+        Assert.Equal(1, review.Items.Count(g => g.Reasons.Contains("windows_component")));
+        var absent = Assert.Single(review.Items, g => g.Reasons.Contains("component_absent"));
+        Assert.Contains(v.CveId, absent.CandidateCves);
 
         store = WindowsStore(clock, v, new(v.CveId,
             [new("windows_11_24h2", "x64", new Version(10, 0, 26100, 1300), "KB1122334"),

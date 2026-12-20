@@ -11,7 +11,9 @@ public interface IWindowsKevClient
         IReadOnlyDictionary<string, DateTimeOffset> publishedByCve, CancellationToken cancellationToken);
 }
 
-public enum WindowsKevGap { None, Advisory, Release, Build, Component, FrameworkOffer, Channel }
+/// <summary><see cref="ComponentAbsent"/>: the build is below the fix, but the device reports the only affected
+/// component (IIS) as not installed. It is never a negative: it cannot close a finding or prove a fix.</summary>
+public enum WindowsKevGap { None, Advisory, Release, Build, Component, FrameworkOffer, Channel, ComponentAbsent }
 
 public sealed record WindowsKevDecision(
     string Cve, bool? Affected, string? FixedVersion = null, string? Kb = null, string? Reason = null,
@@ -22,6 +24,10 @@ public sealed record WindowsKevProduct(
     string SubjectKey, string Variant, Version? FixedVersion, string? Kb,
     bool Hotpatch = false, bool KnownUnaffected = false);
 
+/// <summary>Microsoft's fixed Edge version for a Chromium CVE, per release channel ("stable" or
+/// "extended"). Edge is identified by its version alone; the channel is not reported.</summary>
+public sealed record WindowsEdgeFix(string Channel, Version FixedVersion);
+
 /// <summary>A Framework KB for one Windows release. Its component builds are not OS revisions.</summary>
 public sealed record WindowsFrameworkFix(string SubjectKey, string Kb, DateOnly ReleaseMonth);
 
@@ -31,6 +37,9 @@ public sealed record WindowsKevAdvisory(
     public bool IisOnly { get; init; }
     public ImmutableArray<WindowsFrameworkFix> FrameworkFixes { get; init; } = [];
     public bool FrameworkIncomplete { get; init; }
+    public ImmutableArray<WindowsEdgeFix> EdgeFixes { get; init; } = [];
+    /// <summary>An affected Edge product without a usable fixed version. No Edge verdict is possible.</summary>
+    public bool EdgeIncomplete { get; init; }
 }
 
 /// <summary>
@@ -41,6 +50,7 @@ public sealed class WindowsKevEvidence
 {
     private readonly ImmutableArray<Entry> _entries;
     private readonly ImmutableArray<FrameworkOffer> _frameworkOffers;
+    private readonly FrozenDictionary<string, (ImmutableArray<WindowsEdgeFix> Fixes, bool Incomplete)> _edge;
 
     public WindowsKevEvidence(IEnumerable<string> requestedCves, IEnumerable<WindowsKevAdvisory> advisories,
         bool moreDocumentsPending = false)
@@ -50,6 +60,7 @@ public sealed class WindowsKevEvidence
         var entries = ImmutableArray.CreateBuilder<Entry>();
         var offers = ImmutableArray.CreateBuilder<FrameworkOffer>();
         var unresolved = 0;
+        var edge = new Dictionary<string, (ImmutableArray<WindowsEdgeFix>, bool)>(StringComparer.OrdinalIgnoreCase);
         foreach (var cve in requestedCves.Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.Ordinal))
         {
             if (!byCve.TryGetValue(cve, out var advisory) || advisory.Products.IsDefault)
@@ -59,6 +70,8 @@ public sealed class WindowsKevEvidence
                 continue;
             }
 
+            if (!advisory.EdgeFixes.IsDefaultOrEmpty || advisory.EdgeIncomplete)
+                edge[cve] = (advisory.EdgeFixes.IsDefault ? [] : advisory.EdgeFixes, advisory.EdgeIncomplete);
             if (advisory.FrameworkIncomplete || advisory.Products.Any(p => p.FixedVersion == null && !p.KnownUnaffected))
                 unresolved++;
             var releases = advisory.Products.GroupBy(p => p.SubjectKey, StringComparer.OrdinalIgnoreCase)
@@ -78,10 +91,45 @@ public sealed class WindowsKevEvidence
         }
         _entries = entries.ToImmutable();
         _frameworkOffers = offers.ToImmutable();
+        _edge = edge.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
         UnresolvedCount = unresolved;
     }
 
     public bool Complete => !_entries.IsEmpty && UnresolvedCount == 0;
+
+    /// <summary>The requested CVEs for which Microsoft lists Microsoft Edge (Chromium-based).</summary>
+    public IReadOnlyCollection<string> EdgeCves => _edge.Keys;
+    // An Edge version below every channel's fix is affected, at or above every channel's fix is not.
+
+    /// <summary>
+    /// Microsoft publishes each Chromium CVE it ships in Edge with the fixed Edge version, per channel.
+    /// NVD lists these CVEs against Google Chrome only. Below every channel's fix is affected, at or
+    /// above every channel's fix is not; in between depends on a channel the device does not report.
+    /// </summary>
+    public IReadOnlyDictionary<string, bool?> EvaluateEdge(string version)
+    {
+        var installed = ParseEdgeVersion(version);
+        var decisions = new Dictionary<string, bool?>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (cve, (fixes, incomplete)) in _edge)
+        {
+            // A listing without a usable fix (Microsoft's 2021 Edge entries carry none) is not
+            // evidence either way. It must not turn every Edge install into an open question.
+            if (installed == null || incomplete || fixes.IsEmpty) continue;
+            var first = fixes.Min(f => f.FixedVersion)!;
+            var last = fixes.Max(f => f.FixedVersion)!;
+            decisions[cve] = installed < first ? true : installed >= last ? false : null;
+        }
+        return decisions;
+    }
+
+    /// <summary>The fix to show for an affected Edge: the Stable channel's, the one Edge updates to.</summary>
+    public string? EdgeFixedVersion(string cve) =>
+        _edge.TryGetValue(cve, out var e) && e.Fixes.FirstOrDefault(f => f.Channel == "stable") is { } stable
+            ? stable.FixedVersion.ToString() : null;
+
+    public static Version? ParseEdgeVersion(string? value) =>
+        value is { Length: <= 31 } && Regex.IsMatch(value, @"\A[1-9][0-9]{0,3}\.0\.[0-9]{1,6}\.[0-9]{1,6}\z")
+            && Version.TryParse(value, out var parsed) ? parsed : null;
     public int UnresolvedCount { get; }
     public bool MoreDocumentsPending { get; }
 
@@ -126,7 +174,7 @@ public sealed class WindowsKevEvidence
             else if (!entry.Releases.TryGetValue(subjectKey, out var release))
                 decisions.Add(new(entry.Cve, null, Reason: "No Microsoft evidence for this Windows release.", Gap: WindowsKevGap.Release));
             else
-                decisions.Add(release.Evaluate(entry.Cve, installed, entry.IisOnly && iisPresent == true));
+                decisions.Add(release.Evaluate(entry.Cve, installed, entry.IisOnly ? iisPresent : null));
         }
         return decisions.MoveToImmutable();
     }
@@ -181,7 +229,7 @@ public sealed class WindowsKevEvidence
             return new(first, last, fix?.ToString(), kb, requiresComponent, products.Any(p => p.KnownUnaffected));
         }
 
-        public WindowsKevDecision Evaluate(string cve, Version installed, bool componentPresent)
+        public WindowsKevDecision Evaluate(string cve, Version installed, bool? component)
         {
             if (Unknown != null) return new(cve, null, Reason: Unknown, Gap: WindowsKevGap.Channel);
             if (First == null) return new(cve, false, Reason: "Microsoft marks this product unaffected.");
@@ -190,7 +238,11 @@ public sealed class WindowsKevEvidence
             if (installed >= Last) return new(cve, false, FixedVersion, Kb);
             if (installed >= First || SomeUnaffected)
                 return new(cve, null, Reason: "Applicability depends on the servicing channel or architecture.", Gap: WindowsKevGap.Channel);
-            if (RequiresComponent && !componentPresent)
+            if (RequiresComponent && component == false)
+                return new(cve, null, FixedVersion, Kb,
+                    "The build is below Microsoft's fix, but the device reports the affected component is not installed.",
+                    WindowsKevGap.ComponentAbsent);
+            if (RequiresComponent && component != true)
                 return new(cve, null, FixedVersion, Kb, "Windows version alone cannot establish the affected component.", WindowsKevGap.Component);
             return new(cve, true, FixedVersion, Kb, ComponentEvidence: RequiresComponent);
         }

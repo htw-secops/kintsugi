@@ -1011,9 +1011,26 @@ Desktop", "MSHTML Framework" or "Desktop Window Manager" (`InboxComponentTags` i
 `WindowsKevClient`). Every tag must be on that list and the title must not name an optional role
 (IIS, Hyper-V, Active Directory, WSUS, DNS Server), so "Microsoft Windows" alone is not enough. IIS
 advisories need the agent's `IIS-WebServer` reading, so a scanner that reads only the build can list
-an IIS CVE that stays a component gap here. Linux distributions use the
+an IIS CVE that stays a component gap here. When the agent reports IIS as not installed the gap is
+`component_absent` ("build vulnerable, component absent"), never a negative: it cannot close a
+finding. CVE-2026-105519 is the case: Microsoft's FAQ needs "an affected IIS application" using ASP.NET
+Forms authentication, and its only fix outside IIS is Visual Studio's IIS Express. Linux distributions use the
 os-release ID and version. A package finding still requires the exact distribution, source
 package and installed version.
+
+**Vendor evidence where NVD cannot match.** NVD lists Chromium CVEs against Google Chrome only, so
+Edge never matched one. Microsoft's monthly CVRF lists each Chromium CVE it ships under "Microsoft
+Edge (Chromium-based)" with the fixed Edge version, Stable and Extended Stable separately, so the
+Windows evidence pass also requests Google's KEVs (the OS path still reads Microsoft's only). An
+installed "Microsoft Edge" is affected below every channel's fix and not affected at or above all
+of them; in between the channel is unknown and the pair stays open, and a listing without a fix
+(Microsoft's 2021 entries) is no evidence at all. WebView2 shares Edge's CPE but never borrows this
+evidence. Source `msrc-edge`. `KevVendorBulletins` holds the rare KEV whose NVD configuration
+contradicts its vendor: CVE-2019-11634 lists only Citrix Receiver 4.9 CU6, the fixed build, so
+every Receiver 4.x line before 4.9 is decided from Citrix's bulletin instead (source `vendor-kev`).
+For a later Receiver the bulletin answers "undecided", which replaces NVD's literal "not affected":
+upgrading to 4.9 holds a finding made on 4.8 with its clock, never closes it. Neither path supplies
+a patch target or a mapping.
 
 **A run reports what it is doing, and a run can be stopped — neither of which the Vanta
 coordinator this one was modelled on needs.** A sync there is one call over in seconds; a run here

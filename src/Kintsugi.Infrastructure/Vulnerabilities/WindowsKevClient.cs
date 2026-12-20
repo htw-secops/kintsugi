@@ -37,6 +37,9 @@ public sealed class WindowsKevClient(
     private static readonly Regex FrameworkProduct = new(
         @"\AMicrosoft \.NET Framework (?:3\.5|(?:3\.5 AND )?4\.[0-9](?:\.[0-9])?(?:/4\.[0-9](?:\.[0-9])?)*)"
         + @" on Windows (?:(10|11) version ([0-9]{2}H[12]|[0-9]{4})|Server (20[0-9]{2}))\z", IgnoreCase);
+    // Microsoft lists each Chromium CVE it ships in Edge under these products, with the Edge version.
+    private static readonly Regex EdgeProduct = new(
+        @"\AMicrosoft Edge \(Chromium-based\)( Extended Stable)?\z", IgnoreCase);
     private static readonly Regex KnowledgeBase = new(@"\A(?:KB)?([0-9]{6,8})\z", IgnoreCase);
 
     // A Windows product ID also appears on advisories for optional roles, e.g. IIS and Hyper-V.
@@ -380,9 +383,24 @@ public sealed class WindowsKevClient(
             return ParseFramework(cve, month, statuses, names, fixes);
 
         var products = ImmutableArray.CreateBuilder<WindowsKevProduct>();
+        var edgeFixes = ImmutableArray.CreateBuilder<WindowsEdgeFix>();
+        var edgeIncomplete = false;
         foreach (var (id, unaffected) in statuses)
         {
             if (!names.TryGetValue(id, out var name) || string.IsNullOrWhiteSpace(name)) return null;
+            if (EdgeProduct.Match(name.Trim()) is { Success: true } edge)
+            {
+                if (unaffected) continue;
+                // One conventional fix with a full four-part version per channel, or no verdict.
+                var channel = edge.Groups[1].Success ? "extended" : "stable";
+                var scopedEdge = fixes.GetValueOrDefault(id) ?? [];
+                if (scopedEdge.Count == 1 && IsSecurityUpdate(scopedEdge[0]) &&
+                    WindowsKevEvidence.ParseEdgeVersion(scopedEdge[0].FixedBuild?.Trim()) is { } fixedEdge &&
+                    edgeFixes.All(f => f.Channel != channel))
+                    edgeFixes.Add(new(channel, fixedEdge));
+                else edgeIncomplete = true;
+                continue;
+            }
             if (Product(name.Trim()) is not { } product) continue;
             if (!fixes.TryGetValue(id, out var scoped))
             {
@@ -401,9 +419,11 @@ public sealed class WindowsKevClient(
             }
         }
 
-        if (products.Count == 0 && statuses.Values.All(excluded => excluded)) return null;
+        if (products.Count == 0 && edgeFixes.Count == 0 && !edgeIncomplete && statuses.Values.All(excluded => excluded)) return null;
         return new(cve, products.ToImmutable(), !MatchesComponent(OperatingSystemComponent) && !InboxTags())
         {
+            EdgeFixes = edgeFixes.ToImmutable(),
+            EdgeIncomplete = edgeIncomplete,
             IisOnly = MatchesComponent(IisComponent) && fixes.Values.All(scoped => scoped.All(f =>
                 IsSecurityUpdate(f) || string.Equals(f.SubType?.Trim(), "Security Hotpatch Update", StringComparison.OrdinalIgnoreCase)))
         };

@@ -187,8 +187,11 @@ public sealed class KevEvidenceBackgroundService(IServiceScopeFactory scopes, Ke
         // Unresolvable or pre-CVRF advisories cannot be repaired by polling every five minutes.
         if (evidence.Windows is { MoreDocumentsPending: false } && KevEvidence.Fresh(evidence.WindowsUtc, now) &&
             now - evidence.WindowsUtc < TimeSpan.FromHours(1)) return;
+        // Google's entries are Chromium CVEs. Microsoft lists the ones it ships in Edge, with the fixed
+        // Edge version, in the same monthly documents. Only the Windows OS path is limited to Microsoft's.
         var microsoft = await db.Vulnerabilities.AsNoTracking()
-            .Where(v => v.KnownExploited && v.KevVendorProject != null && v.KevVendorProject.ToLower() == "microsoft")
+            .Where(v => v.KnownExploited && v.KevVendorProject != null &&
+                (v.KevVendorProject.ToLower() == "microsoft" || v.KevVendorProject.ToLower() == "google"))
             .Select(v => new { v.CveId, v.PublishedUtc, v.KevDateAddedUtc }).ToListAsync(cancellationToken);
         if (microsoft.Count == 0) return;
         var published = microsoft.ToDictionary(v => v.CveId,
