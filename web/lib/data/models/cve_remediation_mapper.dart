@@ -46,6 +46,17 @@ CveRemediation cveRemediationFromJson(Map<String, dynamic> json) => CveRemediati
         _ => null,
       },
       draftExpected: json['draftExpected'] as bool? ?? false,
+      hosts: listFromJson(
+        json['hosts'],
+        (h) => AffectedHost(
+          hostId: h['hostId'] as String? ?? '',
+          hostname: h['hostname'] as String? ?? '',
+          lastLoggedInUser: h['lastLoggedInUser'] as String?,
+          assignedShortName: h['assignedShortName'] as String?,
+          lastSeenUtc: dateTimeFromJson(h['lastSeenUtc']),
+          assetStatus: h['assetStatus'] as String?,
+        ),
+      ),
     );
 
 /// The number of hosts a Patch now raised runs for.

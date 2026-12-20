@@ -54,6 +54,7 @@ class CveRemediation extends Equatable {
     required this.draftExpected,
     this.usesDetectionClock = false,
     this.coverageIncomplete = false,
+    this.hosts = const [],
   });
 
   final String cveId;
@@ -75,6 +76,9 @@ class CveRemediation extends Equatable {
   final ContainmentDraft? draft;
   final bool draftExpected;
 
+  /// The devices this CVE affects, by hostname. Empty from an older server or when none could be listed.
+  final List<AffectedHost> hosts;
+
   @override
   List<Object?> get props => [
         cveId,
@@ -89,7 +93,30 @@ class CveRemediation extends Equatable {
         references,
         draft,
         draftExpected,
+        hosts,
       ];
+}
+
+/// One device a CVE affects. Mirrors `AffectedHostDto`: the assigned person is the server's short form only.
+class AffectedHost extends Equatable {
+  const AffectedHost({
+    required this.hostId,
+    required this.hostname,
+    this.lastLoggedInUser,
+    this.assignedShortName,
+    this.lastSeenUtc,
+    this.assetStatus,
+  });
+
+  final String hostId;
+  final String hostname;
+  final String? lastLoggedInUser;
+  final String? assignedShortName;
+  final DateTime? lastSeenUtc;
+  final String? assetStatus;
+
+  @override
+  List<Object?> get props => [hostId, hostname, lastLoggedInUser, assignedShortName, lastSeenUtc, assetStatus];
 }
 
 class SubjectRemediation extends Equatable {

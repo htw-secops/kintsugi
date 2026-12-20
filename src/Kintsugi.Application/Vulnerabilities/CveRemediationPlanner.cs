@@ -113,6 +113,7 @@ public class CveRemediationPlanner
                 foreach (var item in products.Where(p => !p.Held)
                     .GroupBy(p => (p.OperatingSystem, Package: KevProductEvidence.IsPackageSource(p.Source), Key: p.SubjectKey ?? p.Product, p.Version)))
                 {
+                    plan.Hosts.TryAdd(host.Id, host);
                     var p = item.OrderByDescending(x => x.PerUser).First();
                     var kind = item.Key.Package ? VulnerabilitySubjectKind.OperatingSystemPackage
                         : p.OperatingSystem ? VulnerabilitySubjectKind.OperatingSystem : VulnerabilitySubjectKind.Application;
@@ -196,6 +197,7 @@ public class CveRemediationPlanner
         async Task AddAppAsync(string cve, Host host, SubjectBuilder subject, InstallationPatchStatus row,
             KevProductEvidence? evidence)
         {
+            plans[cve].Hosts.TryAdd(host.Id, host);
             var name = row.ApplicationName;
             var key = (host.Id, name.ToLowerInvariant());
             string? owner = null;
@@ -223,6 +225,7 @@ public class CveRemediationPlanner
 
         async Task AddOsAsync(string cve, Host host, SubjectBuilder subject, KevProductEvidence? evidence)
         {
+            plans[cve].Hosts.TryAdd(host.Id, host);
             var platform = PlatformBucket.From(host.OperatingSystem);
             RemediationStatus status;
             if (host.IsInMaintenance(now)) status = RemediationStatus.InMaintenance;
@@ -259,6 +262,9 @@ public class CveRemediationPlanner
         public List<PatchTarget> Targets { get; } = new();
         public bool Incomplete { get; set; }
 
+        /// <summary>Every host with an affected subject, once, for the panel's device list.</summary>
+        public Dictionary<Guid, Host> Hosts { get; } = new();
+
         public SubjectBuilder Subject(VulnerabilitySubjectKind kind, string key, string displayName, string version)
         {
             if (!_subjects.TryGetValue((kind, key, version), out var builder))
@@ -275,7 +281,7 @@ public class CveRemediationPlanner
                 .ThenBy(s => s.DisplayName, StringComparer.OrdinalIgnoreCase)
                 .ThenBy(s => s.Version, StringComparer.Ordinal)
                 .ToList(),
-            Targets.DistinctBy(t => (t.HostId, t.Name.ToLowerInvariant())).ToList(), partial || Incomplete);
+            Targets.DistinctBy(t => (t.HostId, t.Name.ToLowerInvariant())).ToList(), partial || Incomplete, Hosts.Values.ToList());
     }
 
     private sealed class SubjectBuilder
@@ -310,7 +316,8 @@ public class CveRemediationPlanner
 }
 
 /// <summary>One CVE's plan: its subjects with per-status host counts, and the (host, subject) pairs a Patch now would raise.</summary>
-public record CvePlan(IReadOnlyList<SubjectRemediationDto> Subjects, IReadOnlyList<PatchTarget> Targets, bool CoverageIncomplete = false)
+public record CvePlan(IReadOnlyList<SubjectRemediationDto> Subjects, IReadOnlyList<PatchTarget> Targets, bool CoverageIncomplete = false,
+    IReadOnlyList<Host>? Hosts = null)
 {
     public static readonly CvePlan Empty = new([], []);
     public static readonly CvePlan Incomplete = new([], [], true);

@@ -71,6 +71,7 @@ CveRemediation _remediation({
   List<CveReference> references = const [],
   ContainmentDraft? draft,
   bool draftExpected = false,
+  List<AffectedHost> hosts = const [],
 }) =>
     CveRemediation(
       cveId: _cve,
@@ -91,6 +92,7 @@ CveRemediation _remediation({
       references: references,
       draft: draft,
       draftExpected: draftExpected,
+      hosts: hosts,
     );
 
 void main() {
@@ -180,6 +182,49 @@ void main() {
     expect(r.draft!.model, 'model-x');
     expect(r.draftExpected, isFalse);
     expect(cveRemediationFromJson({}).draft, isNull);
+  });
+
+  test('the mapper reads hosts, and tolerates an older server that sends none', () {
+    final r = cveRemediationFromJson({
+      'cveId': _cve,
+      'hosts': [
+        {
+          'hostId': 'h-1',
+          'hostname': 'pc-one',
+          'lastLoggedInUser': 'DOMAIN\\alex',
+          'assignedShortName': 'Alex M.',
+          'lastSeenUtc': '2026-12-20T01:00:00+00:00',
+          'assetStatus': 'Deployed',
+        },
+        {'hostId': 'h-2', 'hostname': 'pc-two'},
+      ],
+    });
+
+    expect(r.hosts, hasLength(2));
+    expect(r.hosts.first.hostname, 'pc-one');
+    expect(r.hosts.first.assignedShortName, 'Alex M.');
+    expect(r.hosts.first.lastSeenUtc!.toUtc(), DateTime.utc(2026, 12, 20, 1));
+    expect(r.hosts.first.assetStatus, 'Deployed');
+    expect(r.hosts.last.lastLoggedInUser, isNull);
+    expect(r.hosts.last.lastSeenUtc, isNull);
+    expect(cveRemediationFromJson({'cveId': _cve}).hosts, isEmpty);
+    expect(cveRemediationFromJson({'cveId': _cve, 'hosts': null}).hosts, isEmpty);
+  });
+
+  testWidgets('the panel lists the affected devices, and has no Devices heading when there are none', (tester) async {
+    await pump(tester, [
+      _remediation(hosts: const [
+        AffectedHost(hostId: 'h-1', hostname: 'pc-one', assignedShortName: 'Alex M.', assetStatus: 'Deployed'),
+      ]),
+    ]);
+    expect(find.text('DEVICES'), findsOneWidget);
+    expect(find.text('pc-one'), findsOneWidget);
+    expect(find.text('Alex M.'), findsOneWidget);
+    expect(find.text('Deployed'), findsOneWidget);
+    expect(find.text('Distribution packages are counted above, not listed per device.'), findsNothing);
+
+    await pump(tester, [_remediation()]);
+    expect(find.text('DEVICES'), findsNothing);
   });
 
   testWidgets('a CVE that is not automatic says it is patched in each host’s cycle, and still offers Patch now', (tester) async {

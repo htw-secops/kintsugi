@@ -4,12 +4,15 @@ import 'package:intl/intl.dart';
 
 import '../../core/di/locator.dart';
 import '../../core/platform/page_navigator.dart';
+import '../../core/router/app_router.dart';
 import '../../core/theme/kintsugi_palette.dart';
 import '../../core/widgets/alert_box.dart';
 import '../../core/widgets/buttons.dart';
 import '../../core/widgets/form_bits.dart';
+import '../../core/widgets/kintsugi_table.dart';
 import '../../core/widgets/text_bits.dart';
 import '../../domain/entities/cve_remediation.dart';
+import '../../domain/entities/enums.dart';
 import 'vulnerabilities_bloc.dart';
 
 /// What Kintsugi is doing about one CVE, and what to do about what it cannot fix: the detail panel's "Fixing it" and
@@ -185,10 +188,44 @@ class _FixingIt extends StatelessWidget {
               ],
             ),
           ),
+        if (remediation.hosts.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          const SubHeadingTight('Devices'),
+          KintsugiTable(
+            minWidth: 700,
+            columns: const [
+              TableColumnSpec(label: 'Device', width: FlexColumnWidth(2)),
+              TableColumnSpec(label: 'Signed in', width: FlexColumnWidth(1.5)),
+              TableColumnSpec(label: 'Assigned to', width: FlexColumnWidth(1.5)),
+              TableColumnSpec(label: 'Last seen', width: FlexColumnWidth(1.5)),
+              TableColumnSpec(label: 'Asset status', width: FlexColumnWidth(1.2)),
+            ],
+            rows: [
+              for (final h in remediation.hosts)
+                KintsugiTableRow(
+                  key: ValueKey('cve-host-${h.hostId}'),
+                  cells: [
+                    InkWell(
+                      onTap: () => locator<PageNavigator>().openAppRouteInNewTab(Routes.deviceReport(h.hostId)),
+                      child: Text(h.hostname, style: const TextStyle(decoration: TextDecoration.underline)),
+                    ),
+                    _textOrNone(h.lastLoggedInUser),
+                    _textOrNone(h.assignedShortName),
+                    LocalTimestamp(h.lastSeenUtc),
+                    _textOrNone(h.assetStatus),
+                  ],
+                ),
+            ],
+          ),
+          if (remediation.subjects.any((s) => s.subjectKind == VulnerabilitySubjectKind.operatingSystemPackage))
+            const HintText('Distribution packages are counted above, not listed per device.'),
+        ],
       ],
     );
   }
 }
+
+Widget _textOrNone(String? value) => value == null || value.trim().isEmpty ? const NoValue() : Text(value);
 
 class _ContainingIt extends StatelessWidget {
   const _ContainingIt({required this.remediation});

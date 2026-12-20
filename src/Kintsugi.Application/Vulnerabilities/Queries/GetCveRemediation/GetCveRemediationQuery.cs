@@ -2,6 +2,8 @@ using FluentValidation;
 using MediatR;
 using Kintsugi.Application.Common.Exceptions;
 using Kintsugi.Application.Common.Interfaces;
+using Kintsugi.Application.Hosts;
+using Kintsugi.Domain.Entities;
 
 namespace Kintsugi.Application.Vulnerabilities.Queries.GetCveRemediation;
 
@@ -23,13 +25,16 @@ public class GetCveRemediationQueryHandler : IRequestHandler<GetCveRemediationQu
     private readonly IVulnerabilityRepository _vulnerabilities;
     private readonly CveRemediationPlanner _planner;
     private readonly ICveContainmentDraftRepository _drafts;
+    private readonly IAssetRecordRepository _assetRecords;
 
     public GetCveRemediationQueryHandler(
-        IVulnerabilityRepository vulnerabilities, CveRemediationPlanner planner, ICveContainmentDraftRepository drafts)
+        IVulnerabilityRepository vulnerabilities, CveRemediationPlanner planner, ICveContainmentDraftRepository drafts,
+        IAssetRecordRepository assetRecords)
     {
         _vulnerabilities = vulnerabilities;
         _planner = planner;
         _drafts = drafts;
+        _assetRecords = assetRecords;
     }
 
     public async Task<CveRemediationDto> Handle(GetCveRemediationQuery request, CancellationToken cancellationToken)
@@ -57,6 +62,20 @@ public class GetCveRemediationQueryHandler : IRequestHandler<GetCveRemediationQu
             ? new ContainmentDraftDto(draft.Steps, draft.Sources, drafted, draft.Model)
             : null;
 
+        var hosts = new List<AffectedHostDto>();
+        if (plan.Hosts is { Count: > 0 })
+        {
+            // Joined by serial in memory, as the Hosts list does. The assigned person goes out as the short form only.
+            var assets = (await _assetRecords.GetAllAsync(cancellationToken) ?? [])
+                .ToDictionary(r => r.SerialNumber, StringComparer.Ordinal);
+            hosts = plan.Hosts
+                .OrderBy(h => h.Hostname, StringComparer.OrdinalIgnoreCase)
+                .Select(h => new AffectedHostDto(
+                    h.Id, h.Hostname, h.LastLoggedInUser, AssignedPerson.ShortName(h.AssignedName), h.LastSeenUtc,
+                    assets.GetValueOrDefault(AssetRecord.NormalizeSerial(h.SerialNumber))?.Status))
+                .ToList();
+        }
+
         return new CveRemediationDto(
             vulnerability.CveId,
             automatic,
@@ -69,6 +88,7 @@ public class GetCveRemediationQueryHandler : IRequestHandler<GetCveRemediationQu
             shown,
             automatic && needsContainment && shown is null,
             UsesDetectionClock: vulnerability.KnownExploited,
-            CoverageIncomplete: plan.CoverageIncomplete);
+            CoverageIncomplete: plan.CoverageIncomplete,
+            Hosts: hosts);
     }
 }

@@ -63,6 +63,47 @@ public class CveRemediationPlannerTests
     }
 
     [Fact]
+    public async Task APlansHosts_HoldEachAffectedHostOnce_EvenWithTwoAffectedVersions()
+    {
+        var other = new Host("other", "SERIAL-OTHER", "Windows 11");
+        other.RecordHeartbeat(HostStatus.Online);
+        _allHosts.Add(other);
+        _vulnerabilities.Setup(v => v.GetApplicationCveMatchesAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new ApplicationCveMatch("7-zip", "23.01", Cve), new ApplicationCveMatch("7-zip", "22.00", Cve)]);
+        Installed();
+        _statuses.Add(new InstallationPatchStatus(_pc.Id, "7-Zip", "22.00", true, "pm:winget", true, false));
+        Installed(host: other);
+
+        var plan = await Plan();
+
+        Assert.NotNull(plan.Hosts);
+        Assert.Equal(2, plan.Hosts!.Count);
+        Assert.Equal([_pc.Id, other.Id], plan.Hosts.Select(h => h.Id).OrderBy(i => i == _pc.Id ? 0 : 1));
+    }
+
+    [Fact]
+    public async Task AKevReviewFixHost_IsInThePlansHosts()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var stamp = new KevExposureRefresh();
+        stamp.Record(now, now, 1, new KevCoverage
+        {
+            CatalogueUtc = now, AdvisoryUtc = now, ManagedDevices = 1, AssessedDevices = 1, PendingDevices = 0
+        });
+        var product = new KevProductEvidence("7-Zip", "23.01", "nvd-kev", "7-zip", Guid.NewGuid(), false, null, null);
+        var reading = new KevReading(stamp, [new(_pc.Id, _pc.SerialNumber, _pc.Hostname, now, Cve, now.AddHours(-1),
+            "7-Zip", "23.01", Products: [product])]);
+        _exposures.Setup(e => e.ReadAsync(It.IsAny<CancellationToken>())).ReturnsAsync(reading);
+        var vulnerability = Vulnerability.Create(Cve);
+        vulnerability.ApplyKevEntry(now.AddYears(-1), null, false, null, "Patch.");
+
+        var plan = (await Planner().PlanAsync([vulnerability], _now, CancellationToken.None))[Cve];
+
+        Assert.Equal(RemediationStatus.ReviewFix, Only(plan));
+        Assert.Equal(_pc.Id, Assert.Single(plan.Hosts!).Id);
+    }
+
+    [Fact]
     public async Task ASignedUpdateWaiting_OnAHostSeenToday_IsPatchingOnSchedule_AndATargetForPatchNow()
     {
         Installed();

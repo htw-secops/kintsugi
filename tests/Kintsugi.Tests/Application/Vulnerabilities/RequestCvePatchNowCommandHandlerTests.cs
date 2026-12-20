@@ -109,7 +109,7 @@ public class RequestCvePatchNowCommandHandlerTests
 
     // ---- the remediation query ----
 
-    private GetCveRemediationQueryHandler Query() => new(_vulnerabilities.Object, Planner(), _drafts.Object);
+    private GetCveRemediationQueryHandler Query() => new(_vulnerabilities.Object, Planner(), _drafts.Object, Mock.Of<IAssetRecordRepository>());
 
     [Fact]
     public async Task TheRemediationQuery_ForAnUnknownCve_IsNotFound()

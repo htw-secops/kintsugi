@@ -1086,6 +1086,10 @@ to that specific host and installed version. A withheld detection contributes no
 package or another confirmed exposure without a verified fix needs review. Incomplete coverage
 is disclosed. Other CVEs retain the general inventory planner.
 
+The plan also carries the affected hosts (`CvePlan.Hosts`, one entry per host), which `GetCveRemediation` turns into
+`AffectedHostDto` rows for the panel's Devices table, joined to the asset register by serial. Distribution packages are
+counted, not listed per device. The assigned person goes out as `AssignedPerson.ShortName` only, never the full name or email.
+
 **Patch now for a KEV** checks the exact signed application path or eligible OS update, current
 proof and target. The authenticated administrator can act before the deadline. The forced run
 retains the CVE and authorisation mode for pickup. The agent still checks its own work list and
