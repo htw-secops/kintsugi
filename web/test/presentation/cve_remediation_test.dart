@@ -220,7 +220,7 @@ void main() {
     expect(statuses[2].hosts, isEmpty);
   });
 
-  testWidgets('hosts render under their status line; a missing value is a dash; 12 hosts show 10 then all 12', (tester) async {
+  testWidgets('hosts render under their status line; a missing value is a dash; all 12 hosts are listed with no Show all link', (tester) async {
     final hosts = [
       const RemediationHost(
         hostId: 'h-0',
@@ -259,15 +259,11 @@ void main() {
     expect(find.text('Alex E.'), findsOneWidget);
     expect(find.text('In use'), findsOneWidget);
     expect(find.text('—'), findsWidgets); // the nulls on every other row
-    expect(find.text('pc-09'), findsOneWidget);
-    expect(find.text('pc-10'), findsNothing);
-    expect(find.text('Show all 12 hosts'), findsOneWidget);
-
-    await tester.tap(find.text('Show all 12 hosts'));
-    await tester.pumpAndSettle();
-
-    expect(find.text('pc-11'), findsOneWidget);
-    expect(find.text('Show fewer'), findsOneWidget);
+    for (var i = 0; i < 12; i++) {
+      expect(find.text('pc-${i.toString().padLeft(2, '0')}'), findsOneWidget);
+    }
+    expect(find.textContaining('Show all'), findsNothing);
+    expect(find.text('Show fewer'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 

@@ -198,23 +198,11 @@ class _FixingIt extends StatelessWidget {
   }
 }
 
-/// How many hosts a status line shows before "Show all". Acrobat-sized CVEs hit ~280 hosts, and an expanded row that long
-/// would bury the next CVE.
-const _hostsShownFirst = 10;
-
-/// The hosts behind one status line. State is local and this widget sits under one status line, so each line expands on
-/// its own and collapses again when the row closes.
-class _HostList extends StatefulWidget {
+/// The hosts behind one status line, every one of them: Shane wants the whole list, however long an Acrobat-sized CVE's is.
+class _HostList extends StatelessWidget {
   const _HostList({required this.hosts});
 
   final List<RemediationHost> hosts;
-
-  @override
-  State<_HostList> createState() => _HostListState();
-}
-
-class _HostListState extends State<_HostList> {
-  bool _all = false;
 
   // Fixed widths that sum to 890px, inside the ~1,100px panel at the default window: an intrinsic width would size to the
   // cells it holds and put the columns of one status line out of line with the next (see KintsugiTable).
@@ -229,15 +217,13 @@ class _HostListState extends State<_HostList> {
   // "Asset status", never the register's product name: this repository is public and the register is the deployment's choice.
   static const _labels = ['Device', 'Last user', 'Assigned', 'Last online', 'Asset status'];
 
-  Widget _cell(BuildContext context, String? value) => value == null || value.isEmpty
+  static Widget _cell(BuildContext context, String? value) => value == null || value.isEmpty
       ? const NoValue()
       : Text(value, style: Theme.of(context).textTheme.bodySmall, maxLines: 1, overflow: TextOverflow.ellipsis);
 
   @override
   Widget build(BuildContext context) {
     final palette = context.palette;
-    final hosts = widget.hosts;
-    final shown = _all ? hosts : hosts.take(_hostsShownFirst).toList();
     const pad = EdgeInsets.symmetric(vertical: 4, horizontal: 4);
 
     return Padding(
@@ -261,7 +247,7 @@ class _HostListState extends State<_HostList> {
                       ),
                   ],
                 ),
-                for (final host in shown)
+                for (final host in hosts)
                   TableRow(
                     children: [
                       Padding(
@@ -284,14 +270,6 @@ class _HostListState extends State<_HostList> {
               ],
             ),
           ),
-          if (hosts.length > _hostsShownFirst)
-            Padding(
-              padding: const EdgeInsets.only(top: 4),
-              child: LinkText(
-                label: _all ? 'Show fewer' : 'Show all ${hosts.length} hosts',
-                onTap: () => setState(() => _all = !_all),
-              ),
-            ),
         ],
       ),
     );
