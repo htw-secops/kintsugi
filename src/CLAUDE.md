@@ -1026,13 +1026,19 @@ of them; in between the channel is unknown and the pair stays open, and a listin
 evidence. Source `msrc-edge`. `KevVendorBulletins` holds the rare KEV whose NVD configuration
 contradicts its vendor: CVE-2019-11634 lists only Citrix Receiver 4.9 CU6, the fixed build, so
 every Receiver 4.x line before 4.9 is decided from Citrix's bulletin instead (source `vendor-kev`).
-Neither supplies a patch target or a mapping.
+For a later Receiver the bulletin answers "undecided", which replaces NVD's literal "not affected":
+upgrading to 4.9 holds a finding made on 4.8 with its clock, never closes it. Neither path supplies
+a patch target or a mapping.
 
 **A browser still running an old version after an update.** Chrome and Edge stage an update on
 disk and keep running the old build until they restart; the uninstall entry already shows the new
 version. The Windows agent reports each older version a running process still holds
-(`browser_probe::stale_running`) as an additional version, so the check sees the running code.
-Falcon reads the files and flags these; before this, Kintsugi showed the browser as fixed. Linux distributions use the
+(`browser_probe::stale_running`) as an additional version marked `running`, so the check sees the
+running code. Falcon reads the files and flags these; before this, Kintsugi showed the browser as fixed.
+Its absence proves a restart only when the same report says the read was complete
+(`runningBrowsersComplete`, kept on the receipt as `RunningBrowsersComplete`): a process that could
+not be read, an older agent or an incomplete inventory is unknown, so an earlier running-version
+finding stays held with its clock (gap `running_browser`). Linux distributions use the
 os-release ID and version. A package finding still requires the exact distribution, source
 package and installed version.
 

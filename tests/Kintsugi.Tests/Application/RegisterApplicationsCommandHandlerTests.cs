@@ -140,6 +140,32 @@ public class RegisterApplicationsCommandHandlerTests
     }
 
     [Theory]
+    [InlineData(true, true, true)]
+    [InlineData(true, null, null)]
+    [InlineData(false, true, null)]
+    public async Task TheRunningBrowserReadIsKeptOnlyWithACompleteInventoryAndMarksOnlyRunningOnlyCopies(
+        bool inventoryComplete, bool? probeComplete, bool? recorded)
+    {
+        var host = new Host("test", "S", "Windows 11 24H2 (26100)", operatingSystemVersionId: "26100.1200");
+        SetUpHost(host);
+        await CreateHandler().Handle(new("S", [new ApplicationEntry("Google Chrome", "159.0.8154.108")],
+            AdditionalApplicationVersions:
+            [
+                new("Google Chrome", "150.0.1.1", false),
+                new("Google Chrome", "150.0.1.1", false, Running: true),
+                new("Google Chrome", "156.0.8078.80", false, Running: true)
+            ],
+            ApplicationInventoryComplete: inventoryComplete, RunningBrowsersComplete: probeComplete), CancellationToken.None);
+        var call = Assert.Single(_installedPackageRepository.Invocations.Where(i => i.Method.Name == "RecordInventoryAsync"));
+        Assert.Equal(recorded, (bool?)call.Arguments[8]);
+        if (!inventoryComplete) return;
+        // An installed copy of a version is not a running-only one; the newer staged build is the primary.
+        Assert.Equal(
+            [new ReportedApplicationVersion("Google Chrome", "150.0.1.1"), new ReportedApplicationVersion("Google Chrome", "156.0.8078.80", Running: true)],
+            Assert.IsAssignableFrom<IReadOnlyList<ReportedApplicationVersion>>(call.Arguments[4]));
+    }
+
+    [Theory]
     [InlineData("valid")]
     [InlineData("empty")]
     [InlineData("different-build")]
@@ -293,7 +319,7 @@ public class RegisterApplicationsCommandHandlerTests
         _installedPackageRepository.Verify(r => r.ReplaceForHostAsync(It.IsAny<Guid>(),
             It.IsAny<IEnumerable<InstalledPackage>>(), It.IsAny<CancellationToken>()), Times.Never);
         _installedPackageRepository.Verify(r => r.RecordInventoryAsync(_host.Id, It.IsAny<DateTimeOffset>(),
-            true, PackageScan.Incomplete, It.IsAny<IReadOnlyList<ReportedApplicationVersion>>(), null, null, null, It.IsAny<CancellationToken>()), Times.Once);
+            true, PackageScan.Incomplete, It.IsAny<IReadOnlyList<ReportedApplicationVersion>>(), null, null, null, It.IsAny<bool?>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Theory]
@@ -312,7 +338,7 @@ public class RegisterApplicationsCommandHandlerTests
 
         Assert.Equal(expected == PackageScan.Incomplete ? 0 : 1, result.PackageCount);
         _installedPackageRepository.Verify(r => r.RecordInventoryAsync(host.Id, It.IsAny<DateTimeOffset>(),
-            true, expected, It.IsAny<IReadOnlyList<ReportedApplicationVersion>>(), null, null, null, It.IsAny<CancellationToken>()), Times.Once);
+            true, expected, It.IsAny<IReadOnlyList<ReportedApplicationVersion>>(), null, null, null, It.IsAny<bool?>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
@@ -338,7 +364,7 @@ public class RegisterApplicationsCommandHandlerTests
             rows.Where(a => a.Name != "Editor").All(a => a.Publisher == null)), It.IsAny<CancellationToken>()), Times.Once);
         _installedPackageRepository.Verify(r => r.RecordInventoryAsync(host.Id, It.IsAny<DateTimeOffset>(),
             true, PackageScan.Omitted, It.Is<IReadOnlyList<ReportedApplicationVersion>>(rows => rows.Count == 2 &&
-                rows[0].Publisher == "Second" && rows[1].Publisher == null), null, null, null, It.IsAny<CancellationToken>()), Times.Once);
+                rows[0].Publisher == "Second" && rows[1].Publisher == null), null, null, null, It.IsAny<bool?>(), It.IsAny<CancellationToken>()), Times.Once);
         var app = new InstalledApplication(host.Id, "Editor", "2", publisher: "Example");
         app.UpdateVersion("3");
         Assert.Null(app.Publisher);
@@ -655,7 +681,7 @@ public class RegisterApplicationsCommandHandlerTests
         _installedPackageRepository.Verify(r => r.RecordInventoryAsync(_host.Id, It.IsAny<DateTimeOffset>(),
             true, PackageScan.Omitted, It.Is<IReadOnlyList<ReportedApplicationVersion>>(items => items.Count == 2 &&
                 items[0].Name == "Browser" && items[0].Version == "145" && items[0].PerUser &&
-                items[1].Version == "149"), false, null, null, It.IsAny<CancellationToken>()), Times.Once);
+                items[1].Version == "149"), false, null, null, It.IsAny<bool?>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
@@ -670,7 +696,7 @@ public class RegisterApplicationsCommandHandlerTests
         _installedApplicationRepository.Verify(r => r.RemoveRange(It.IsAny<IEnumerable<InstalledApplication>>()), Times.Never);
         _patchFailureRepository.Verify(r => r.GetOutstandingForHostAsync(_host.Id, It.IsAny<CancellationToken>()), Times.Never);
         _installedPackageRepository.Verify(r => r.RecordInventoryAsync(_host.Id, It.IsAny<DateTimeOffset>(),
-            false, PackageScan.Complete, It.IsAny<IReadOnlyList<ReportedApplicationVersion>>(), null, null, null, It.IsAny<CancellationToken>()), Times.Once);
+            false, PackageScan.Complete, It.IsAny<IReadOnlyList<ReportedApplicationVersion>>(), null, null, null, It.IsAny<bool?>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]

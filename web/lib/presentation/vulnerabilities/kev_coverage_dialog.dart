@@ -518,6 +518,10 @@ const _guidance = <String, (String, String)>{
   'pending_advisories': ('Pending advisories', 'Check the advisory source and refresh status.'),
   'windows_release': ('Release evidence missing', 'Check the Windows release against the Microsoft advisory.'),
   'windows_component': ('Optional component', 'Verify whether the affected Windows feature is installed.'),
+  'running_browser': (
+    'Running browser unread',
+    'The agent could not read which browser version is running. The earlier finding stays open until it can.',
+  ),
   'component_absent': (
     'Build vulnerable, component absent',
     'The Windows build is below the fix, but the device reports the affected feature (IIS) is not installed.',

@@ -62,7 +62,8 @@ public class RegisterApplicationsCommandHandler : IRequestHandler<RegisterApplic
         var now = DateTimeOffset.UtcNow;
         await _installedPackageRepository.RecordInventoryAsync(host.Id, now, complete,
             packages, additional, request.ApplicationInventoryComplete == true ? request.AllUserProfilesScanned : null,
-            RecentProfiles(host, request, now), WindowsPackages(host, request, publishers), cancellationToken);
+            RecentProfiles(host, request, now), WindowsPackages(host, request, publishers),
+            request.ApplicationInventoryComplete == true ? request.RunningBrowsersComplete : null, cancellationToken);
 
         await _unitOfWork.SaveChangesAsync(cancellationToken);
         return new RegisterApplicationsResult(host.Id, applicationCount, packageCount);
@@ -330,7 +331,8 @@ public class RegisterApplicationsCommandHandler : IRequestHandler<RegisterApplic
                 (primary.Version == copy.Version && primary.PerUserOnly == copy.PerUser)) continue;
             var observation = copy with { Name = primary.Name,
                 Publisher = publishers.GetValueOrDefault((CpeMapping.Normalize(primary.Name), copy.Version, copy.PerUser)) };
-            if (seen.Add(observation)) additional.Add(observation);
+            // An installed copy of the same version is not a running-only one: keep the first.
+            if (seen.Add(observation with { Running = false })) additional.Add(observation);
         }
 
         // A fresh inventory is the evidence a failure was a false alarm (the application updated

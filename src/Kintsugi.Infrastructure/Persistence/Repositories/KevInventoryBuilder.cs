@@ -153,6 +153,15 @@ internal sealed partial class KevInventoryBuilder
                     _pending.Add(host.Id);
                     Gap(host.Id, "missing_store", priorCopy.Product);
                 }
+            // A running browser version is gone only if the agent read every browser process.
+            // An older agent or a failed read cannot close it; keep the original clock.
+            if (host.Platform == "windows" && (r?.RunningBrowsersComplete != true || !_appsCurrent.Contains(host.Id)))
+                foreach (var priorRunning in _prior[host.Id].Where(p => p.Evidence?.RunningBrowser == true && _catalogue.Contains(p.Cve)))
+                {
+                    _inconclusive.Add(priorRunning);
+                    _pending.Add(host.Id);
+                    Gap(host.Id, "running_browser", $"{priorRunning.Product} {priorRunning.Evidence!.Version}", priorRunning.Cve);
+                }
             // A new OS build does not establish that a Framework fix was installed.
             foreach (var priorOffer in _prior[host.Id].Where(p => p.Source == "msrc-framework" && _catalogue.Contains(p.Cve)))
                 _missingOffers.Add((host.Id, priorOffer.Cve));
@@ -206,7 +215,7 @@ internal sealed partial class KevInventoryBuilder
             WindowsPackageFamily? family = null;
             if (copy.PerUser) signed?.Remove((CpeMapping.Normalize(copy.Name), copy.Version), out family);
             Application(host, copy.Name, copy.Version, copy.PerUser, additional: true, publisher: copy.Publisher,
-                signedFamily: family?.Family);
+                signedFamily: family?.Family, running: copy.Running);
         }
         if (signed != null)
             foreach (var row in signed.Values)
@@ -215,14 +224,14 @@ internal sealed partial class KevInventoryBuilder
 
     public void Application(KevHost host, string name, string version, bool perUser = false, bool additional = false,
         DateTimeOffset? observed = null, string? winget = null, string? publisher = null, string? installer = null,
-        bool managesPackages = false, string? signedFamily = null)
+        bool managesPackages = false, string? signedFamily = null, bool running = false)
     {
         var subject = CpeMapping.Normalize(name);
         if (perUser) _liveUserCopies.Add((host.Id, subject, version));
         _apps++;
         Subject(host, CpeSubjectKind.Application, subject, name, version, perUser, additional, observed,
             winget: winget, publisher: publisher, installer: installer, managesPackages: managesPackages,
-            signedFamily: signedFamily);
+            signedFamily: signedFamily, running: running);
     }
 
     public void OperatingSystem(KevHost host, IEnumerable<HostUpdateHistoryEntry>? history = null)
@@ -245,7 +254,7 @@ internal sealed partial class KevInventoryBuilder
     private void Subject(KevHost host, CpeSubjectKind kind, string subject, string display, string version,
         bool perUser = false, bool additional = false, DateTimeOffset? observed = null, bool historical = false,
         string? winget = null, string? publisher = null, string? installer = null, bool managesPackages = false,
-        string? signedFamily = null)
+        string? signedFamily = null, bool running = false)
     {
         var os = kind == CpeSubjectKind.OperatingSystem;
         var mapping = _mappings.GetValueOrDefault((kind, subject));
@@ -437,7 +446,8 @@ internal sealed partial class KevInventoryBuilder
         var vendor = bulletin ? KevVendorBulletins.Evaluate(subject, version, publisher) : null;
         if (vendor is { Count: > 0 })
         {
-            // The bulletin replaces a rule that lists only the fixed build as vulnerable.
+            // The bulletin replaces a rule that lists only the fixed build as vulnerable, including
+            // its "undecided": NVD's false for a later Receiver line must never close a finding.
             var merged = new Dictionary<string, bool?>(decisions);
             foreach (var (cve, decision) in vendor) merged[cve] = decision;
             decisions = merged;
@@ -544,7 +554,7 @@ internal sealed partial class KevInventoryBuilder
                 hasRule = true;
                 Limit(proof.ProvenAt.Value + (_now - _cutoff));
                 _matches.Add(new(id, proof.Cve, display, version, "nvd-cpe", SubjectKey: subject,
-                    MappingId: patchMappingId, OperatingSystem: os, PerUser: perUser, SignedUserCopy: signedFamily != null));
+                    MappingId: patchMappingId, OperatingSystem: os, PerUser: perUser, SignedUserCopy: signedFamily != null, RunningBrowser: running));
             }
         }
         if (_nvd == null)
@@ -582,7 +592,7 @@ internal sealed partial class KevInventoryBuilder
                     : inferred || automaticOffice ? "nvd-kev-auto" : "nvd-kev",
                 FixedVersion: fromEdge ? _windows!.EdgeFixedVersion(cve) : null,
                 SubjectKey: subject, MappingId: patchMappingId,
-                OperatingSystem: os, PerUser: perUser, SignedUserCopy: signedFamily != null));
+                OperatingSystem: os, PerUser: perUser, SignedUserCopy: signedFamily != null, RunningBrowser: running));
             if (affected == null)
             {
                 _uncertain.Add((id, cve));
@@ -729,6 +739,7 @@ internal sealed partial class KevInventoryBuilder
             KevProductEvidence.IsPackageSource(prior.Source) != KevProductEvidence.IsPackageSource(current.EvidenceSource))
             return false;
         if (prior.SignedUserCopy && (!current.SignedUserCopy || prior.Version != current.Version)) return false;
+        if (prior.RunningBrowser && (!current.RunningBrowser || prior.Version != current.Version)) return false;
         if (prior.Source != "msrc-framework") return current.EvidenceSource != "msrc-framework";
         return current.EvidenceSource == prior.Source && current.Kb == prior.Kb &&
             (prior.FrameworkOffer is not { } old || (current.FrameworkOffer is { } offer &&
