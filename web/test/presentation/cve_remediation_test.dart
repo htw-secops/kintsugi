@@ -182,6 +182,95 @@ void main() {
     expect(cveRemediationFromJson({}).draft, isNull);
   });
 
+  test('the mapper reads each status line\u2019s hosts; a missing or null hosts list is empty', () {
+    final r = cveRemediationFromJson({
+      'subjects': [
+        {
+          'subjectKind': 0,
+          'displayName': 'App',
+          'version': '1',
+          'statuses': [
+            {
+              'status': 'Offline',
+              'hostCount': 1,
+              'owner': null,
+              'hosts': [
+                {
+                  'hostId': 'h-1',
+                  'hostname': 'pc-1',
+                  'lastLoggedInUser': 'test.user',
+                  'assignedShortName': 'Alex E.',
+                  'lastSeenUtc': '2026-12-20T01:00:00+00:00',
+                  'assetStatus': 'In use',
+                },
+              ],
+            },
+            {'status': 'ReviewFix', 'hostCount': 1, 'owner': null},
+            {'status': 'NoFixYet', 'hostCount': 1, 'owner': null, 'hosts': null},
+          ],
+        },
+      ],
+    });
+    final statuses = r.subjects.single.statuses;
+    final host = statuses.first.hosts.single;
+    expect((host.hostId, host.hostname, host.lastLoggedInUser, host.assignedShortName, host.assetStatus),
+        ('h-1', 'pc-1', 'test.user', 'Alex E.', 'In use'));
+    expect(host.lastSeenUtc!.toUtc(), DateTime.utc(2026, 12, 20, 1));
+    expect(statuses[1].hosts, isEmpty);
+    expect(statuses[2].hosts, isEmpty);
+  });
+
+  testWidgets('hosts render under their status line; a missing value is a dash; 12 hosts show 10 then all 12', (tester) async {
+    final hosts = [
+      const RemediationHost(
+        hostId: 'h-0',
+        hostname: 'pc-00',
+        lastLoggedInUser: 'test.user',
+        assignedShortName: 'Alex E.',
+        assetStatus: 'In use',
+      ),
+      for (var i = 1; i < 12; i++) RemediationHost(hostId: 'h-$i', hostname: 'pc-${i.toString().padLeft(2, '0')}'),
+    ];
+    final r = CveRemediation(
+      cveId: _cve,
+      automaticallyForced: false,
+      forcedFromUtc: null,
+      subjects: [
+        SubjectRemediation(
+          subjectKind: VulnerabilitySubjectKind.application,
+          displayName: '7-Zip',
+          version: '23.01',
+          statuses: [RemediationCount(status: RemediationStatus.reviewFix, hostCount: 12, owner: null, hosts: hosts)],
+        ),
+      ],
+      patchNowHostCount: 0,
+      needsContainment: false,
+      steps: const [],
+      references: const [],
+      draft: null,
+      draftExpected: false,
+    );
+    await pump(tester, [r]);
+
+    expect(find.text('DEVICE'), findsOneWidget);
+    expect(find.text('ASSET STATUS'), findsOneWidget);
+    expect(find.text('pc-00'), findsOneWidget);
+    expect(find.text('test.user'), findsOneWidget);
+    expect(find.text('Alex E.'), findsOneWidget);
+    expect(find.text('In use'), findsOneWidget);
+    expect(find.text('—'), findsWidgets); // the nulls on every other row
+    expect(find.text('pc-09'), findsOneWidget);
+    expect(find.text('pc-10'), findsNothing);
+    expect(find.text('Show all 12 hosts'), findsOneWidget);
+
+    await tester.tap(find.text('Show all 12 hosts'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('pc-11'), findsOneWidget);
+    expect(find.text('Show fewer'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('a CVE that is not automatic says it is patched in each host’s cycle, and still offers Patch now', (tester) async {
     await pump(tester, [_remediation()]);
 

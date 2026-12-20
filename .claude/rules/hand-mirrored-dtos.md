@@ -129,6 +129,11 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   update command, replaced the report's `created` with `notInSnipe` (a count) and added `notInSnipeHosts`
   (`SnipeItNotInSnipe`: `hostname`, `serial`, `lastSeenUtc`), all in the same mapper; an older report without them reads as 0
   and empty.
+- **`RemediationCountDto.Hosts` (`RemediationHostDto`: `hostId`, `hostname`, `lastLoggedInUser`, `assignedShortName`, `lastSeenUtc`, `assetStatus`, IP-1287)**
+  is read by `cveRemediationFromJson` in `cve_remediation_mapper.dart`, absent or null reading as empty. `assetStatus` is filled by
+  `GetCveRemediationQueryHandler` from the asset register, never by `CveRemediationPlanner` (its other callers must not pay a
+  register read). `RemediationHostDto.SerialNumber` is `[JsonIgnore]` and cleared by the handler: the serial is not on the wire,
+  and no host or user name goes into an AI prompt, a log line or a Vanta payload.
 - **`HostExploitedDto` (`GET /api/hosts/{id}/exploited`)** is read by `hostExploitedFromJson` in `host_exploited_mapper.dart`, camelCase (`items[]`: `cve`, `vendor`, `product`, `name`, `listedBy`, `listedUtc`); every field defaults to empty or null when absent.
 - **`RegisterApplicationsCommand.Packages` is a second such exception, and it carries a size
   coupling as well as a shape one.** Only the Linux agent sends it (macOS and Windows have no

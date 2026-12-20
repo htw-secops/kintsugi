@@ -22,6 +22,18 @@ CveRemediation cveRemediationFromJson(Map<String, dynamic> json) => CveRemediati
               status: _status(c['status']),
               hostCount: (c['hostCount'] as num?)?.toInt() ?? 0,
               owner: c['owner'] as String?,
+              // Absent or null from a server older than the host list, or for a package count.
+              hosts: listFromJson(
+                c['hosts'],
+                (h) => RemediationHost(
+                  hostId: h['hostId'] as String? ?? '',
+                  hostname: h['hostname'] as String? ?? '',
+                  lastLoggedInUser: h['lastLoggedInUser'] as String?,
+                  assignedShortName: h['assignedShortName'] as String?,
+                  lastSeenUtc: dateTimeFromJson(h['lastSeenUtc']),
+                  assetStatus: h['assetStatus'] as String?,
+                ),
+              ),
             ),
           ),
         ),

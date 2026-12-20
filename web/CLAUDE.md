@@ -964,6 +964,13 @@ verdict out itself, and `cveImpactFromJson` believes a no only with basis `check
 so a test that wants the table's search boxes starts at index 1.
 The third tab, **Recently listed** (`recent_cves_panel.dart`, `GET /api/admin/vulnerabilities/impact`), lists CISA's last 14 days with the same verdict per row, worst first. It is local state in the view, not the bloc's query, and a click on a row calls `CveImpactCardState.openFor` so the card above shows the full explanation.
 
+**An expanded CVE names the hosts behind each "Fixing it" count (IP-1287).** `RemediationCountDto.Hosts` rides the existing
+remediation read, so the list costs nothing until a row opens; `_HostList` in `cve_remediation_panel.dart` shows the first
+10 per status line and "Show all N hosts" for the rest, because an Acrobat-sized CVE hits ~280 hosts and would bury the
+next row. The column is "Asset status", never the register's product name (this repository is public and the register is
+the deployment's choice). The assigned person is the short name only: the full name stays on the recorded Reveal path.
+A distribution-package count has no host rows (it is counted by package triple), so it shows only its sentence.
+
 **The second half of the screen is what it cannot see.** `unmappedSubjectCount` and
 `unassessableHostCount` are headline numbers, `_CoverageNotice` spells them out in words, and an
 empty findings table says which of the *three* empties it is — "nothing installed here is in
