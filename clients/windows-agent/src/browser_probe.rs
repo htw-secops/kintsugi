@@ -125,6 +125,28 @@ pub fn find_installs(host: &dyn Host, app: App) -> Vec<Install> {
         .collect()
 }
 
+/// A browser version a running process still holds after a newer one was staged on disk, and whether that
+/// install is one person's own. The uninstall entry already names the staged version, so without this the
+/// inventory reports the browser as patched until it restarts (the case the relaunch prompt exists for).
+/// `system_info::running_browser_observations` reports these as additional versions, so the server's
+/// known-exploited check sees the code that is actually running. Only versions older than the newest on disk
+/// count; a process that cannot be read is left out, as for the relaunch.
+pub fn stale_running(host: &dyn Host) -> Vec<(App, bool, String)> {
+    let mut stale = Vec::new();
+    for install in installs_of(host, App::ALL) {
+        let Some(disk) = core::parse_version(&install.disk) else { continue };
+        let per_user = matches!(install.scope, Scope::User { .. });
+        for version in &install.running {
+            if core::parse_version(version).is_some_and(|running| core::compare(&running, &disk).is_lt())
+                && !stale.contains(&(install.app, per_user, version.clone()))
+            {
+                stale.push((install.app, per_user, version.clone()));
+            }
+        }
+    }
+    stale
+}
+
 /// Every install of every browser in `apps`.
 fn installs_of(host: &dyn Host, apps: impl IntoIterator<Item = App>) -> Vec<Install> {
     apps.into_iter().flat_map(|app| find_installs(host, app)).collect()
@@ -510,6 +532,34 @@ mod tests {
 
     fn scan(host: &FakeHost, app: App, fixed: &str) -> Scan {
         evaluate(&find_installs(host, app), &plan(app, fixed))
+    }
+
+    #[test]
+    fn a_running_version_older_than_the_staged_one_is_reported_once_per_install_scope() {
+        let mut host = FakeHost::pc();
+        host.install(App::Chrome, PF, &["156.0.8078.80", "159.0.8154.108"], PF86);
+        host.run(App::Chrome, PF, &["156.0.8078.80", "156.0.8078.80", "159.0.8154.108"]);
+        host.install(App::Edge, PF86, &["159.0.4402.55"], PF86);
+        host.run(App::Edge, PF86, &["159.0.4402.55"]);
+        let profile = PathBuf::from(r"C:\Users\person");
+        host.profiles.push(profile.clone());
+        let user = profile.join(r"AppData\Local");
+        host.install(App::Chrome, &user.to_string_lossy(), &["155.0.1.1", "159.0.8154.108"], &user.to_string_lossy());
+        host.run(App::Chrome, &user.to_string_lossy(), &["155.0.1.1"]);
+
+        assert_eq!(stale_running(&host), vec![
+            (App::Chrome, false, "156.0.8078.80".to_string()),
+            (App::Chrome, true, "155.0.1.1".to_string()),
+        ]);
+    }
+
+    #[test]
+    fn nothing_running_or_an_unreadable_version_reports_nothing() {
+        let mut host = FakeHost::pc();
+        host.install(App::Chrome, PF, &["156.0.8078.80", "159.0.8154.108"], PF86);
+        assert!(stale_running(&host).is_empty());
+        host.run(App::Chrome, PF, &["not-a-version"]);
+        assert!(stale_running(&host).is_empty());
     }
 
     #[test]

@@ -948,6 +948,20 @@ fn reduce_programs(entries: Vec<UninstallEntry>, managed: &ManagedKeys) -> (Vec<
     (keep_one_per_name(remaining), observations)
 }
 
+/// Browser versions still running after a newer one was staged (`browser_probe::stale_running`), as
+/// observations under the inventory's own title, so [`additional_versions`] reports each beside the
+/// staged version and the publisher binds to it. A browser without an inventory row is dropped there.
+pub fn running_browser_observations(stale: Vec<(crate::browser_updates::App, bool, String)>) -> Vec<ObservedVersion> {
+    use crate::browser_updates::App;
+    stale.into_iter().map(|(app, per_user, version)| {
+        let (name, publisher) = match app {
+            App::Chrome => ("Google Chrome", "Google LLC"),
+            App::Edge => ("Microsoft Edge", "Microsoft Corporation"),
+        };
+        ObservedVersion { name: name.to_string(), version, per_user, publisher: Some(publisher.to_string()) }
+    }).collect()
+}
+
 pub fn additional_versions(apps: &[InstalledApp], observed: Vec<ObservedVersion>) -> Vec<ObservedVersion> {
     let mut primary = HashMap::new();
     for app in apps {
@@ -2440,6 +2454,26 @@ mod tests {
                 {"name": "google chrome", "version": "147.0", "perUser": true}
             ]));
         }
+    }
+
+    #[test]
+    fn a_running_browser_older_than_its_staged_update_is_an_additional_version() {
+        use crate::browser_updates::App;
+        let apps = vec![app("Google Chrome", "159.0.8154.108", "Google.Chrome"), app("Microsoft Edge", "159.0.4402.55", "Microsoft.Edge")];
+        let mut observed = running_browser_observations(vec![
+            (App::Chrome, false, "156.0.8078.80".to_string()),
+            (App::Edge, false, "159.0.4402.55".to_string()),
+        ]);
+        let publishers = application_publishers(&apps, &observed);
+        assert_eq!(serde_json::to_value(&publishers).unwrap(), serde_json::json!([
+            {"name": "Google Chrome", "version": "156.0.8078.80", "perUser": false, "publisher": "Google LLC"},
+            {"name": "Microsoft Edge", "version": "159.0.4402.55", "perUser": false, "publisher": "Microsoft Corporation"}
+        ]));
+        observed.push(running_browser_observations(vec![(App::Chrome, false, "156.0.8078.80".to_string())]).remove(0));
+        // The staged version is the primary row; only the older running one is extra, and only once.
+        assert_eq!(serde_json::to_value(additional_versions(&apps, observed)).unwrap(), serde_json::json!([
+            {"name": "Google Chrome", "version": "156.0.8078.80", "perUser": false}
+        ]));
     }
 
     #[test]

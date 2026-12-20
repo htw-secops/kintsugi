@@ -1516,15 +1516,18 @@ fn report_inventory(
     logging::info(&format!("reporting {} installed application(s)", applications.len()));
 
     let mut windows_packages = report.windows_packages;
+    let mut observations = report.observations;
+    observations.extend(system_info::running_browser_observations(
+        crate::browser_probe::stale_running(&crate::browser_probe::SystemHost)));
     let mut publishers = Vec::new();
     if report.complete {
-        publishers = system_info::application_publishers(&applications, &report.observations);
+        publishers = system_info::application_publishers(&applications, &observations);
         windows_packages.installer_codes = system_info::verified_installer_codes(&applications, &publishers);
     }
     let applications_request = RegisterApplicationsRequest {
         serial_number: serial_number.to_string(),
         publishers,
-        additional_versions: system_info::additional_versions(&applications, report.observations),
+        additional_versions: system_info::additional_versions(&applications, observations),
         windows_packages: report.complete.then_some(windows_packages),
         inventory_complete: report.complete,
         all_profiles_scanned: report.all_profiles_scanned,
