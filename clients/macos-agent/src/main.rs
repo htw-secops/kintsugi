@@ -45,6 +45,7 @@ mod system_info;
 mod tray_menu;
 mod tray_popup;
 mod upgrade;
+mod wifi;
 
 use std::collections::HashSet;
 use std::sync::mpsc;
@@ -499,6 +500,8 @@ fn register_and_report(config: &Config, checkin_minute: u8) -> Result<CheckInOut
     // behind it. The Windows service and the Linux timer unit tell the two apart with a flag
     // instead; see `upgrade::act_on_assigned`.
     if served.is_empty() && !queue::has_pending_request(&config::queue_dir()) {
+        // Wi-Fi networks from the admin UI (IP-1266): timer firing only, with an identity, before any install can restart us.
+        wifi::run(&client, config, agent_identity.as_ref(), &serial_number);
         if let Some(identity) = agent_identity.as_ref() {
             upgrade::act_on_assigned(&client, config, &serial_number, identity, &config::self_service_path(), &mut || {
                 if let Err(err) = report_inventory(&client, config, &serial_number) {

@@ -2048,3 +2048,37 @@ is easy to break:
   port both reported `Failed` with the port's message, the first not created and the second left exactly as it was. Not
   tested:
   the download from a real server (no server serves printers yet), the 15-minute kill, and ARM64 (no ARM PC).
+
+## Wi-Fi (`wifi.rs`, 0.86)
+
+Wi-Fi networks from the admin UI's Wi-Fi screen (IP-1266, this half IP-1268), replacing the NinjaOne "Deploy Wi-Fi
+Profile" script. What all three agents share, and the server's half, is in `clients/CLAUDE.md` ("Wi-Fi networks: what the
+three agents share") and "Wi-Fi networks" in `src/CLAUDE.md`. What is specific here:
+
+- **The WLAN API, not `netsh` and not PowerShell**, so the passphrase is never in a file or on a command line. `netsh wlan
+  add profile` reads an XML file, and that file holds the key in clear (`protected` false); `WlanSetProfile` takes the
+  same XML from memory. The XML is built in `profile_xml`, converted to UTF-16, handed to the API on every adapter, and the
+  UTF-16 copy is zeroed after. It is never logged: every detail and log line passes through `redact`, and a fetch that
+  will not parse reports a fixed message (serde's own message for a wrong type quotes the value).
+- **Adoption is by name.** `WlanSetProfile(..., all users, overwrite = TRUE)` replaces a profile with the same name, so the
+  profile the NinjaOne script made is taken over the first time (a write where `wifi.json` has no entry but the profile is
+  present: "adopted the existing profile"). A per-user profile is never listed as present, overwritten or removed
+  (`dwFlags & WLAN_PROFILE_USER`). "Present" means present on every adapter.
+- **Joined** is read once per run, before anything is written, from `wlan_intf_opcode_current_connection` on each adapter:
+  connected and the profile name equals the SSID. `ERROR_INVALID_STATE` is "not connected", an answer; only every query
+  failing with something else makes it unknown (null).
+- **WPA2/WPA3 transition mode** is `WPA3SAE` plus a v4 `transitionMode` element. A Windows that refuses it with
+  `ERROR_BAD_PROFILE` (1206) gets the profile again as `WPA2PSK`, and the detail says so. The HP laptop (Windows 11, build
+  26300) accepted it, and `netsh` then showed WPA3 and WPA2 both under Security settings.
+- **MAC randomisation is off** in every profile (`enableRandomization` false, with a seed taken from the network id so a
+  rewrite produces the same XML), because the office usage tracker (IP-1236) matches laptops by MAC address.
+- **No adapter, or `wlansvc` not running** (`ERROR_SERVICE_NOT_ACTIVE`): each verified network is reported
+  `NotApplicable` and nothing is written, removed or saved. The report's `204` answer carries no body, which
+  `post_with_retry` reports as a parse error after a successful POST; `report` treats that one error as accepted.
+- **Tested on the HP test laptop as an administrator** with `live_wifi_profile_round_trip` (`#[ignore]`): a made-up hidden
+  WPA2 network written through the real functions, present, kept when current, rewritten at revision 2 and then kept,
+  rewritten as `Wpa2Wpa3Personal` (accepted), removed, gone, and removed again without error. `netsh wlan show profile`
+  (no `key=clear`) showed an all-user profile, "Connect automatically", "Connect even if this network is not
+  broadcasting" and "MAC Randomization: Disabled". The laptop's other profiles were identical before and after, and the
+  test read the laptop's own connection as joined. Not tested: against a server (IP-1267), the NinjaOne-made profile
+  adopted for real, ARM64, and a Windows without WPA3 (the 1206 fallback is not exercised).

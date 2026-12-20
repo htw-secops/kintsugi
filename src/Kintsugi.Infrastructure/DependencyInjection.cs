@@ -96,6 +96,7 @@ public static class DependencyInjection
         services.AddScoped<ISoftwareTitleRepository, SoftwareTitleRepository>();
         services.AddScoped<IScriptSecretRepository, ScriptSecretRepository>();
         services.AddScoped<IPrinterRepository, PrinterRepository>();
+        services.AddScoped<IWifiNetworkRepository, WifiNetworkRepository>();
         services.AddScoped<IGitHubSettingsRepository, GitHubSettingsRepository>();
         // Scoped, and read per call by every GitHub client — see GitHubSettings for why none of them
         // may capture these values in a constructor any more.
