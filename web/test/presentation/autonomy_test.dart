@@ -298,6 +298,7 @@ String _words(ReportDocument d) => [
             ReportColumns() => b.title,
             ReportBars() => '${b.title} ${b.items.map((i) => '${i.$1} ${i.$2}').join(' ')}',
             ReportLine() => b.title,
+            ReportArea() => '${b.title} ${b.lowerLabel} ${b.upperLabel}',
           },
       ],
     ].join('\n');
@@ -1093,6 +1094,40 @@ void main() {
       await tester.tap(find.text('Download PDF'));
       await tester.pumpAndSettle();
       expect(saver.saved, hasLength(1));
+    });
+
+    testWidgets('the audience choice drops the internal sections and offers no device names for a customer', (tester) async {
+      await pump(tester);
+      await tester.tap(find.text('REPORT'));
+      await tester.pumpAndSettle();
+      expect(find.text('How to be faster'), findsNWidgets(2)); // the box and the section
+
+      await tester.tap(find.byKey(const Key('report-most-exposed')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('report-most-exposed-names')), findsOneWidget);
+
+      await tester.tap(find.descendant(of: find.byKey(const Key('report-audience')), matching: find.text('Customer')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('How to be faster'), findsNothing);
+      expect(find.byKey(const Key('report-most-exposed-names')), findsNothing);
+      expect(find.textContaining('customer'), findsWidgets); // the preview's subtitle
+    });
+
+    testWidgets('the security policy text can be edited and is printed in the report', (tester) async {
+      await pump(tester);
+      await tester.tap(find.text('REPORT'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('report-policy-text')), findsNothing);
+
+      await tester.tap(find.byKey(const Key('report-policy')));
+      await tester.pumpAndSettle();
+      expect(find.text('Security policy and procedures'), findsNWidgets(2)); // the box and the section
+
+      await tester.enterText(find.byKey(const Key('report-policy-text')), 'Who approves?\nOnly an administrator.');
+      await tester.pumpAndSettle();
+
+      expect(find.text('Only an administrator.'), findsWidgets);
     });
 
     testWidgets('what is written as commentary appears in the report', (tester) async {

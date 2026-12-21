@@ -1,0 +1,249 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:kintsugi_web/data/models/autonomy_mapper.dart';
+import 'package:kintsugi_web/domain/entities/autonomy.dart';
+import 'package:kintsugi_web/domain/entities/exposed_application.dart';
+import 'package:kintsugi_web/domain/entities/kev_coverage.dart';
+import 'package:kintsugi_web/presentation/autonomy/autonomy_pdf.dart';
+import 'package:kintsugi_web/presentation/autonomy/autonomy_report.dart';
+import 'package:kintsugi_web/presentation/autonomy/report_preview.dart';
+
+KevCoverage _coverage({bool partial = false}) => KevCoverage(
+      assessmentVersion: 'v1',
+      partial: partial,
+      managedDevices: 10,
+      assessedDevices: 10,
+      missingInventoryDevices: 0,
+      staleDevices: 0,
+      pendingDevices: 0,
+      failedDevices: 0,
+      unsupportedDevices: 0,
+      applications: 0,
+      assessedApplications: 0,
+      operatingSystems: 0,
+      assessedOperatingSystems: 0,
+      packages: 0,
+      assessedPackages: 0,
+      unmappedTitles: 0,
+      suggestedTitles: 0,
+      heldFindings: 0,
+      uncertainFindings: 0,
+      unresolvedAdvisories: 0,
+    );
+
+KevBacklogPoint _day(DateTime d, {int within = 25, int overdue = 15, int due = 6, int notSeen = 9, String? cve = 'CVE-2026-0001', int devices = 31, bool partial = false}) =>
+    KevBacklogPoint(
+      dateUtc: d,
+      devicesOpen: within + overdue,
+      withinTarget: within,
+      overdue: overdue,
+      dueWithin24Hours: due,
+      overdueNotSeen7Days: notSeen,
+      topCveId: cve,
+      topCveDevices: devices,
+      coverage: _coverage(partial: partial),
+    );
+
+final _today = DateTime.utc(2026, 12, 21);
+
+KevBacklog _kev({int recorded = 0, KevBacklogPoint? today, bool partial = false, List<ExposedDevice>? devices}) => KevBacklog(
+      series: [for (var i = recorded; i > 0; i--) _day(_today.subtract(Duration(days: i)), within: 20 + i, overdue: 10 + i, partial: partial)],
+      today: today ?? _day(_today, partial: partial),
+      target: 'x',
+      coverage: _coverage(partial: partial),
+      topDevices: devices,
+    );
+
+ExposedApplication _app(String name, int cves) => ExposedApplication(
+      applicationName: name,
+      route: ExposureRoute.noUpgradePath,
+      owner: null,
+      ownerIsAuto: false,
+      criticality: ExposureCriticality.high,
+      worstCvssScore: 8,
+      worstCveId: 'CVE-2026-1',
+      cveCount: cves,
+      knownExploited: true,
+      knownRansomwareUse: false,
+      hostCount: 3,
+    );
+
+const _devices = [
+  ExposedDevice(hostId: 'h1', hostname: 'HTW-SECRET-01', exploitedCveCount: 37),
+  ExposedDevice(hostId: 'h2', hostname: 'HTW-SECRET-02', exploitedCveCount: 14),
+];
+
+String _words(ReportSection s) => [
+      for (final b in s.blocks)
+        switch (b) {
+          ReportText() => b.text,
+          ReportStats() => b.items.map((i) => '${i.$1} ${i.$2}').join(' | '),
+          ReportArea() => b.title,
+          ReportBars() => '${b.title} ${b.items.map((i) => i.$1).join(' ')}',
+          _ => '',
+        },
+    ].join('\n');
+
+String _all(ReportDocument d) => [d.subtitle, for (final s in d.sections) '${s.title}\n${_words(s)}'].join('\n');
+
+void main() {
+  final data = autonomyFromJson({'period': '30d'});
+  final now = DateTime(2026, 12, 21);
+
+  group('the KEV backlog section', () {
+    test('leads with today\'s split, as four figures', () {
+      final stats = kevSection(_kev()).blocks.whereType<ReportStats>().single;
+
+      expect(stats.items, [
+        ('25', 'within target'),
+        ('15', 'overdue'),
+        ('6', 'due within 24 hours'),
+        ('9', 'overdue, not seen in 7+ days'),
+      ]);
+    });
+
+    test('says recording started today rather than drawing an empty chart', () {
+      final s = kevSection(_kev());
+
+      expect(s.blocks.whereType<ReportArea>(), isEmpty);
+      expect(_words(s), contains('Recording started on 21 Dec 2026'));
+    });
+
+    test('draws the days recorded so far, today last, with overdue below within-target', () {
+      final area = kevSection(_kev(recorded: 3)).blocks.whereType<ReportArea>().single;
+
+      expect(area.labels.length, 4);
+      expect(area.labels.last, '21 Dec');
+      expect(area.lower.last, 15);
+      expect(area.upper.last, 25);
+      expect(area.total.last, 40);
+    });
+
+    test('leaves the chart out when coverage is partial, so a coverage drop never draws as less exposure', () {
+      final s = kevSection(_kev(recorded: 3, partial: true));
+
+      expect(s.blocks.whereType<ReportArea>(), isEmpty);
+      expect(_words(s), contains('cannot be compared'));
+    });
+
+    test('says the counts are a floor when most of the fleet is unassessed, and only then', () {
+      expect(_words(kevSection(_kev(), assessed: 3, notAssessed: 1203)), contains('Only 3 of 1206 applications and operating systems'));
+      expect(_words(kevSection(_kev(), assessed: 900, notAssessed: 100)), isNot(contains('Only')));
+    });
+
+    test('says it could not be read when there is no backlog, and reports no zeros', () {
+      for (final kev in [null, const KevBacklog(series: [], today: null, target: '')]) {
+        final s = kevSection(kev);
+
+        expect(_words(s), contains('could not be read'));
+        expect(s.blocks.whereType<ReportStats>(), isEmpty);
+      }
+    });
+  });
+
+  group('the most exposed section', () {
+    test('names applications, and letters the devices unless names are asked for', () {
+      final s = mostExposedSection([_app('Chrome', 4343)], _devices, names: false);
+
+      expect(_words(s), contains('Chrome'));
+      expect(_words(s), contains('Device A'));
+      expect(_words(s), contains('Device B'));
+      expect(_words(s), isNot(contains('SECRET')));
+      expect(_words(s), contains('Devices are not named'));
+    });
+
+    test('names the devices only when asked', () {
+      expect(_words(mostExposedSection(null, _devices, names: true)), contains('HTW-SECRET-01'));
+    });
+
+    test('says it could not be read when neither list was read', () {
+      expect(_words(mostExposedSection(null, null, names: true)), contains('could not be read'));
+    });
+  });
+
+  group('the audience', () {
+    ReportDocument build(ReportOptions o) => buildAutonomyReport(
+          data,
+          o,
+          now,
+          kev: _kev(devices: _devices),
+          exposedApps: [_app('Chrome', 4343)],
+        );
+    const all = ReportOptions(kev: true, mostExposed: true, mostExposedNames: true, policy: true);
+
+    test('the new sections start off', () {
+      final titles = build(const ReportOptions()).sections.map((s) => s.title);
+
+      expect(titles, isNot(contains('KEV backlog')));
+      expect(titles, isNot(contains('Most exposed')));
+      expect(titles, isNot(contains('Security policy and procedures')));
+    });
+
+    test('an internal copy names the devices when asked and keeps the internal sections', () {
+      final d = build(all);
+
+      expect(d.subtitle, contains('internal'));
+      expect(_all(d), contains('HTW-SECRET-01'));
+      expect(d.sections.map((s) => s.title), contains('How to be faster'));
+    });
+
+    test('a customer copy never names a device, even when the box is ticked, and drops the internal sections', () {
+      final d = build(all.copyWith(audience: ReportAudience.customer));
+
+      expect(d.subtitle, contains('customer'));
+      expect(_all(d), isNot(contains('SECRET')));
+      expect(_all(d), contains('Device A'));
+      final titles = d.sections.map((s) => s.title).toList();
+      expect(titles, isNot(contains('How to be faster')));
+      expect(titles, isNot(contains('Why patching is slow, ranked by what it costs')));
+      expect(titles, containsAll(['KEV backlog', 'Most exposed', 'Security policy and procedures']));
+    });
+  });
+
+  group('the security policy section', () {
+    test('prints a line ending in a question mark in bold, and the answer plain', () {
+      final blocks = policySection('Who approves?\nAn administrator.\n\n').blocks.cast<ReportText>();
+
+      expect([for (final b in blocks) (b.text, b.bold)], [('Who approves?', true), ('An administrator.', false)]);
+    });
+
+    test('is left out when the text is blank', () {
+      final d = buildAutonomyReport(data, const ReportOptions(policy: true, policyText: '  \n '), now);
+
+      expect(d.sections.map((s) => s.title), isNot(contains('Security policy and procedures')));
+    });
+
+    test('the default text makes only claims about what Kintsugi does', () {
+      expect(defaultPolicyText, contains('48 hours'));
+      expect(defaultPolicyText, isNot(contains('ISO')));
+    });
+  });
+
+  test('the PDF is written with the chart in it', () async {
+    final doc = buildAutonomyReport(
+      data,
+      const ReportOptions(kev: true, mostExposed: true, policy: true),
+      now,
+      kev: _kev(recorded: 6, devices: _devices),
+      exposedApps: [_app('Chrome', 4343)],
+    );
+
+    final bytes = await reportToPdf(doc);
+
+    expect(String.fromCharCodes(bytes.take(5)), '%PDF-');
+    expect(bytes.length, greaterThan(2000));
+  });
+
+  testWidgets('the preview draws the chart without throwing', (tester) async {
+    tester.view.physicalSize = const Size(1000, 3000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    final doc = buildAutonomyReport(data, const ReportOptions(kev: true), now, kev: _kev(recorded: 6));
+
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: SingleChildScrollView(child: ReportPreview(document: doc)))));
+    await tester.pump();
+
+    expect(tester.takeException(), isNull);
+    expect(find.text('Devices with an open KEV, per day'), findsOneWidget);
+  });
+}

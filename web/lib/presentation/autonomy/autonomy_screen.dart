@@ -100,6 +100,21 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
   EndOfLifeReport? _endOfLife;
   final _commentary = TextEditingController();
 
+  /// The security policy answers. Held here, not saved: the administrator checks them against their own policy each time.
+  final _policy = TextEditingController(text: defaultPolicyText);
+
+  ReportDocument _buildReport(Autonomy data, DateTime now) => buildAutonomyReport(
+        data,
+        _options.copyWith(commentary: _commentary.text, policyText: _policy.text),
+        now,
+        exposure: _exposure,
+        endOfLife: _endOfLife,
+        kev: _kev,
+        assessed: _assessed,
+        notAssessed: _notAssessed,
+        exposedApps: _exposedApps,
+      );
+
   @override
   void initState() {
     super.initState();
@@ -118,6 +133,7 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
     _kevPoll?.cancel();
     _kevExpiry?.cancel();
     _commentary.dispose();
+    _policy.dispose();
     super.dispose();
   }
 
@@ -308,7 +324,7 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
     });
     try {
       final now = DateTime.now();
-      final bytes = await reportToPdf(buildAutonomyReport(data, _options.copyWith(commentary: _commentary.text), now, exposure: _exposure, endOfLife: _endOfLife));
+      final bytes = await reportToPdf(_buildReport(data, now));
       await locator<FileSaver>().save(
         bytes,
         'kintsugi-patching-report-${DateFormat('yyyy-MM-dd').format(now)}.pdf',
@@ -420,7 +436,8 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
       ];
 
   List<Widget> _report(Autonomy data) {
-    final document = buildAutonomyReport(data, _options.copyWith(commentary: _commentary.text), DateTime.now(), exposure: _exposure, endOfLife: _endOfLife);
+    final document = _buildReport(data, DateTime.now());
+    final internal = _options.audience == ReportAudience.internal;
 
     Widget option(String label, bool value, void Function(bool) onChanged, {Key? key}) => InkWell(
           key: key,
@@ -452,6 +469,28 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
           padding: const EdgeInsets.all(14),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Wrap(
+              spacing: 12,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text('AUDIENCE', style: AppTheme.label(color: context.palette.muted, size: 10.5)),
+                SegmentedButton<ReportAudience>(
+                  key: const Key('report-audience'),
+                  showSelectedIcon: false,
+                  segments: const [
+                    ButtonSegment(value: ReportAudience.internal, label: Text('Internal')),
+                    ButtonSegment(value: ReportAudience.customer, label: Text('Customer')),
+                  ],
+                  selected: {_options.audience},
+                  onSelectionChanged: (v) => setState(() => _options = _options.copyWith(audience: v.first)),
+                ),
+                Text(
+                  internal ? 'Includes why patching is slow and how to be faster.' : 'Leaves those out and never names a device.',
+                  style: AppTheme.label(color: context.palette.muted, size: 10.5),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Wrap(
               spacing: 4,
               runSpacing: 4,
               crossAxisAlignment: WrapCrossAlignment.center,
@@ -460,9 +499,9 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
                 const SizedBox(width: 8),
                 option('Executive summary', _options.summary, (v) => _options = _options.copyWith(summary: v)),
                 option('KPIs and RAG bands', _options.kpis, (v) => _options = _options.copyWith(kpis: v)),
-                option('Why patching is slow', _options.causes, (v) => _options = _options.copyWith(causes: v)),
+                if (internal) option('Why patching is slow', _options.causes, (v) => _options = _options.copyWith(causes: v)),
                 option('Device health', _options.health, (v) => _options = _options.copyWith(health: v)),
-                option('How to be faster', _options.faster, (v) => _options = _options.copyWith(faster: v)),
+                if (internal) option('How to be faster', _options.faster, (v) => _options = _options.copyWith(faster: v)),
                 option('Trends', _options.trends, (v) => _options = _options.copyWith(trends: v)),
                 option('Patches over time', _options.chart, (v) => _options = _options.copyWith(chart: v)),
                 PrimaryButton(label: 'Download PDF', busy: _saving, onPressed: () => _download(data)),
@@ -474,6 +513,12 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
               spacing: 24,
               crossAxisAlignment: WrapCrossAlignment.start,
               children: [
+                group('KEV backlog', _options.kev, (v) => _options = _options.copyWith(kev: v), 'report-kev', const []),
+                group('Most exposed', _options.mostExposed, (v) => _options = _options.copyWith(mostExposed: v), 'report-most-exposed', [
+                  if (internal)
+                    option('Name the devices', _options.mostExposedNames, (v) => _options = _options.copyWith(mostExposedNames: v),
+                        key: const Key('report-most-exposed-names')),
+                ]),
                 group('Outstanding exploited vulnerabilities', _options.exposure, (v) => _options = _options.copyWith(exposure: v), 'report-exposure', [
                   option('List each CVE', _options.exposureCves, (v) => _options = _options.copyWith(exposureCves: v), key: const Key('report-exposure-cves')),
                 ]),
@@ -481,12 +526,28 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
                   option('Owner names, target dates and controls', _options.ownershipDetail, (v) => _options = _options.copyWith(ownershipDetail: v),
                       key: const Key('report-ownership-detail')),
                 ]),
+                group('Security policy and procedures', _options.policy, (v) => _options = _options.copyWith(policy: v), 'report-policy', const []),
                 group('Operating system support', _options.osSupport, (v) => _options = _options.copyWith(osSupport: v), 'report-os', [
                   option('List each operating system', _options.osSupportRows, (v) => _options = _options.copyWith(osSupportRows: v),
                       key: const Key('report-os-rows')),
                 ]),
               ],
             ),
+            if (_options.policy) ...[
+              const SizedBox(height: 12),
+              LabelledField(
+                label: 'Security policy text',
+                hints: const [
+                  HintText('Printed as written. A line ending in ? prints bold. This is your policy, not Kintsugi\'s: check it before you send the report.'),
+                ],
+                child: KintsugiTextField(
+                  key: const Key('report-policy-text'),
+                  controller: _policy,
+                  maxLines: 8,
+                  onChanged: (_) => setState(() {}),
+                ),
+              ),
+            ],
             const SizedBox(height: 12),
             LabelledField(
               label: 'Commentary',
@@ -501,7 +562,7 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
         ),
       ),
       const SizedBox(height: 6),
-      const HintText('Made in your browser. Nothing is sent anywhere. The report names no devices. The sections for a customer show counts only until you tick their detail. The preview is exactly what is downloaded.'),
+      const HintText('Made in your browser. Nothing is sent anywhere. The report names no devices unless you tick Name the devices. The sections for a customer show counts only until you tick their detail. The preview is exactly what is downloaded.'),
       const SizedBox(height: 12),
       ReportPreview(document: document),
     ];

@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import 'autonomy_kev.dart' show kevAxis;
 import 'autonomy_report.dart';
 
 /// The report as it will read, drawn like a page of paper. The same [ReportDocument] is written to the
@@ -85,6 +86,7 @@ class ReportPreview extends StatelessWidget {
         ReportColumns() => _columns(b),
         ReportBars() => _bars(b),
         ReportLine() => _line(b),
+        ReportArea() => _area(b),
       };
 
   Widget _table(ReportTable b) {
@@ -185,6 +187,20 @@ class ReportPreview extends StatelessWidget {
     );
   }
 
+  Widget _area(ReportArea b) => Padding(
+        padding: const EdgeInsets.only(top: 10),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Wrap(spacing: 12, crossAxisAlignment: WrapCrossAlignment.center, children: [
+            Text(b.title, style: s(size: 13, bold: true)),
+            Container(width: 9, height: 9, color: red),
+            Text(b.lowerLabel, style: s(size: 11, color: muted)),
+            Container(width: 9, height: 9, color: admin),
+            Text(b.upperLabel, style: s(size: 11, color: muted)),
+          ]),
+          SizedBox(height: 130, child: CustomPaint(size: Size.infinite, painter: _AreaPainter(b))),
+        ]),
+      );
+
   Widget _line(ReportLine b) => Padding(
         padding: const EdgeInsets.only(top: 10),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -195,6 +211,61 @@ class ReportPreview extends StatelessWidget {
           SizedBox(height: 130, child: CustomPaint(size: Size.infinite, painter: _LinePainter(b))),
         ]),
       );
+}
+
+/// Two stacked areas: the lower series at the bottom and the upper one on top of it.
+class _AreaPainter extends CustomPainter {
+  _AreaPainter(this.area);
+
+  final ReportArea area;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const left = 36.0, bottom = 18.0, top = 8.0;
+    final w = size.width - left - 8, h = size.height - bottom - top;
+    final total = area.total;
+    if (total.length < 2) return;
+    final axis = kevAxis(total.reduce(math.max).ceil());
+    final hi = axis.max;
+    double x(int i) => left + w * i / (total.length - 1);
+    double y(double v) => top + h - h * v / hi;
+
+    void text(String t, Offset at, {TextAlign align = TextAlign.left}) {
+      final p = TextPainter(
+        text: TextSpan(text: t, style: const TextStyle(fontSize: 10, color: ReportPreview.muted)),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      p.paint(canvas, Offset(align == TextAlign.right ? at.dx - p.width : align == TextAlign.center ? at.dx - p.width / 2 : at.dx, at.dy));
+    }
+
+    final grid = Paint()..color = ReportPreview.rule.withValues(alpha: 0.4);
+    for (var n = 0; n <= 3; n++) {
+      final v = axis.step * n;
+      canvas.drawLine(Offset(left, y(v)), Offset(left + w, y(v)), grid);
+      text('${v.round()}', Offset(left - 4, y(v) - 6), align: TextAlign.right);
+    }
+
+    Path fill(List<double> values) {
+      final p = Path()..moveTo(x(0), y(0));
+      for (var i = 0; i < values.length; i++) {
+        p.lineTo(x(i), y(values[i]));
+      }
+      return p
+        ..lineTo(x(values.length - 1), y(0))
+        ..close();
+    }
+
+    canvas.drawPath(fill(total), Paint()..color = ReportPreview.admin.withValues(alpha: 0.25));
+    canvas.drawPath(fill(area.lower), Paint()..color = ReportPreview.red.withValues(alpha: 0.7));
+
+    final last = total.length - 1;
+    for (final i in [0, last ~/ 2, last]) {
+      text(area.labels[i], Offset(x(i), size.height - 13), align: i == 0 ? TextAlign.left : i == last ? TextAlign.right : TextAlign.center);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_AreaPainter old) => old.area != area;
 }
 
 class _LinePainter extends CustomPainter {

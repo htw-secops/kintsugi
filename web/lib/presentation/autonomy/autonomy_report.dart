@@ -1,12 +1,36 @@
 import 'package:intl/intl.dart';
 
 import '../../domain/entities/autonomy.dart';
+import '../../domain/entities/exposed_application.dart';
 import 'autonomy_model.dart';
+
+/// Who reads the report. A customer's copy leaves out the internal sections (why patching is slow, how to be
+/// faster) and never names a device, whatever else is ticked.
+enum ReportAudience { internal, customer }
+
+/// The answers a customer's questionnaire usually asks for. Every line is something Kintsugi does; the
+/// administrator edits the text on the Report tab before sending, because the policy itself is theirs.
+/// A line ending in "?" is a question and is printed bold; the lines after it are its answer.
+const defaultPolicyText = '''
+How quickly are exploited vulnerabilities fixed?
+A device is overdue when an exploited vulnerability (CISA Known Exploited Vulnerabilities) has been open on it for more than 48 hours since Kintsugi first detected it.
+How do you know what is exposed?
+Every managed device reports its installed software to Kintsugi, which matches it to the National Vulnerability Database and to CISA's catalogue of exploited vulnerabilities.
+Who answers for each exploited vulnerability?
+Each one is given an owner, a target date and an interim control that protects devices until it is fixed.
+What happens when no patch exists?
+The interim control is recorded, and the owner and target date show who is accountable until it is fixed.''';
 
 /// What goes into the report. Each section can be left out; the commentary is the one part that is
 /// written by a person rather than worked out.
 class ReportOptions {
   const ReportOptions({
+    this.audience = ReportAudience.internal,
+    this.kev = false,
+    this.mostExposed = false,
+    this.mostExposedNames = false,
+    this.policy = false,
+    this.policyText = defaultPolicyText,
     this.summary = true,
     this.kpis = true,
     this.causes = true,
@@ -22,6 +46,18 @@ class ReportOptions {
     this.osSupportRows = false,
     this.commentary = '',
   });
+
+  final ReportAudience audience;
+
+  /// The KEV backlog section, and the most exposed applications and devices. Device names are a second choice,
+  /// and a customer's copy ignores it.
+  final bool kev;
+  final bool mostExposed;
+  final bool mostExposedNames;
+
+  /// The security policy answers, printed as written in [policyText].
+  final bool policy;
+  final String policyText;
 
   final bool summary;
   final bool kpis;
@@ -42,6 +78,12 @@ class ReportOptions {
   final String commentary;
 
   ReportOptions copyWith({
+    ReportAudience? audience,
+    bool? kev,
+    bool? mostExposed,
+    bool? mostExposedNames,
+    bool? policy,
+    String? policyText,
     bool? summary,
     bool? kpis,
     bool? causes,
@@ -58,6 +100,12 @@ class ReportOptions {
     String? commentary,
   }) =>
       ReportOptions(
+        audience: audience ?? this.audience,
+        kev: kev ?? this.kev,
+        mostExposed: mostExposed ?? this.mostExposed,
+        mostExposedNames: mostExposedNames ?? this.mostExposedNames,
+        policy: policy ?? this.policy,
+        policyText: policyText ?? this.policyText,
         summary: summary ?? this.summary,
         kpis: kpis ?? this.kpis,
         causes: causes ?? this.causes,
@@ -159,6 +207,21 @@ final class ReportLine extends ReportBlock {
   final String suffix;
 }
 
+/// Two series drawn one above the other as areas: [lower] at the bottom and [upper] stacked on it, one value per label.
+/// For the KEV backlog, where the devices within target sit on the overdue ones.
+final class ReportArea extends ReportBlock {
+  const ReportArea(this.title, this.labels, this.lower, this.upper, {required this.lowerLabel, required this.upperLabel});
+
+  final String title;
+  final List<String> labels;
+  final List<double> lower;
+  final List<double> upper;
+  final String lowerLabel;
+  final String upperLabel;
+
+  List<double> get total => [for (var i = 0; i < lower.length; i++) lower[i] + upper[i]];
+}
+
 class ReportSection {
   const ReportSection(this.title, this.blocks);
 
@@ -182,7 +245,12 @@ ReportDocument buildAutonomyReport(
   DateTime now, {
   ExposureReport? exposure,
   EndOfLifeReport? endOfLife,
+  KevBacklog? kev,
+  int? assessed,
+  int? notAssessed,
+  List<ExposedApplication>? exposedApps,
 }) {
+  final internal = options.audience == ReportAudience.internal;
   final period = data.period == AutonomyPeriod.month && data.month != null ? monthLabel(data.month!) : data.period.label;
   final sections = <ReportSection>[];
   final measured = data.causes.where((c) => c.measured && c.devices > 0).toList()
@@ -248,7 +316,7 @@ ReportDocument buildAutonomyReport(
     ]));
   }
 
-  if (options.causes) {
+  if (options.causes && internal) {
     sections.add(ReportSection('Why patching is slow, ranked by what it costs', [
       const ReportText(
         'Cost is device-days of waiting: for each affected device, the days it has been waiting or failing, added '
@@ -283,7 +351,7 @@ ReportDocument buildAutonomyReport(
   }
 
   final ai = data.aiCost;
-  if (options.causes && ai != null) {
+  if (options.causes && internal && ai != null) {
     final perPatch = data.patches.total == 0 ? '-' : 'US\$ ${(ai.totalUsd / data.patches.total).toStringAsFixed(3)}';
     sections.add(ReportSection('What the automation costs', [
       ReportStats([
@@ -319,7 +387,7 @@ ReportDocument buildAutonomyReport(
     ]));
   }
 
-  if (options.faster) {
+  if (options.faster && internal) {
     final actions = speedActions(data);
     sections.add(ReportSection('How to be faster', [
       const ReportText(
@@ -392,9 +460,14 @@ ReportDocument buildAutonomyReport(
     ]));
   }
 
+  if (options.kev) sections.add(kevSection(kev, assessed: assessed, notAssessed: notAssessed));
+  if (options.mostExposed) {
+    sections.add(mostExposedSection(exposedApps, kev?.topDevices, names: internal && options.mostExposedNames));
+  }
   if (options.exposure) sections.add(_exposureSection(exposure, options.exposureCves));
   if (options.ownership) sections.add(_ownershipSection(exposure, options.ownershipDetail));
   if (options.osSupport) sections.add(_osSupportSection(endOfLife, options.osSupportRows));
+  if (options.policy && options.policyText.trim().isNotEmpty) sections.add(policySection(options.policyText));
 
   if (options.commentary.trim().isNotEmpty) {
     sections.add(ReportSection('Commentary', [ReportText(options.commentary.trim())]));
@@ -402,7 +475,7 @@ ReportDocument buildAutonomyReport(
 
   return ReportDocument(
     title: 'Patching report',
-    subtitle: '$period · prepared ${DateFormat('yyyy-MM-dd').format(now)} · general',
+    subtitle: '$period · prepared ${DateFormat('yyyy-MM-dd').format(now)} · ${internal ? 'internal' : 'customer'}',
     sections: sections,
   );
 }
@@ -430,7 +503,7 @@ ReportSection _exposureSection(ExposureReport? r, bool listCves) {
     ReportStats([
       ('${r.cvesOpen}', 'exploited CVEs open'),
       ('${r.devicesOpen}', 'devices affected'),
-      ('${r.devicesPastTarget}', 'devices past the 14-day target'),
+      ('${r.devicesPastTarget}', 'devices past the 48-hour target'),
     ]),
     ReportText(
       'Oldest listed by CISA: ${_day(r.oldestListedUtc, 'none')}. Newest: ${_day(r.newestListedUtc, 'none')}. '
@@ -516,3 +589,86 @@ ReportSection _osSupportSection(EndOfLifeReport? r, bool listRows) {
     if (listRows && r.rows.length > rows.length) ReportText('Showing ${rows.length} of ${r.rows.length} releases.', muted: true),
   ]);
 }
+
+/// The KEV backlog: devices with an exploited (CISA KEV) CVE still open, today's split and the days recorded so far.
+/// Pure, so it is tested without a screen. Null, or a backlog the server could not give, says so and reports nothing.
+ReportSection kevSection(KevBacklog? kev, {int? assessed, int? notAssessed}) {
+  const title = 'KEV backlog';
+  final today = kev?.today;
+  if (kev == null || today == null) return _unavailable(title);
+  // Only days assessed the same way are compared, so a drop in coverage never draws as a drop in exposure.
+  final points = kev.trendPoints;
+  final low = assessed != null && notAssessed != null && notAssessed > assessed;
+  return ReportSection(title, [
+    const ReportText(
+      'Devices with an exploited (CISA Known Exploited Vulnerabilities) CVE still open. A device is overdue when one has '
+      'been open for more than 48 hours since Kintsugi first detected it.',
+      muted: true,
+    ),
+    ReportStats([
+      ('${today.withinTarget}', 'within target'),
+      ('${today.overdue}', 'overdue'),
+      ('${today.dueWithin24Hours}', 'due within 24 hours'),
+      ('${today.overdueNotSeen7Days}', 'overdue, not seen in 7+ days'),
+    ]),
+    if (points.length >= 2)
+      ReportArea(
+        'Devices with an open KEV, per day',
+        [for (final p in points) DateFormat('d MMM').format(p.dateUtc)],
+        [for (final p in points) p.overdue.toDouble()],
+        [for (final p in points) p.withinTarget.toDouble()],
+        lowerLabel: 'overdue',
+        upperLabel: 'within target',
+      )
+    else if (kev.currentCoverage?.partial == true)
+      const ReportText(
+        'The daily chart is left out: not every device could be assessed, so the days cannot be compared.',
+        muted: true,
+      )
+    else
+      ReportText(
+        'Recording started on ${DateFormat('d MMM yyyy').format(today.dateUtc)}. The chart fills in one day at a time, and '
+        'nothing before that is estimated.',
+        muted: true,
+      ),
+    if (today.topCveId != null) ReportText('On the most devices: ${today.topCveId} (${today.topCveDevices} devices).'),
+    if (low)
+      ReportText(
+        'Only $assessed of ${assessed + notAssessed} applications and operating systems have been assessed, so these '
+        'counts are a floor, not the fleet\'s backlog.',
+        bold: true,
+      ),
+  ]);
+}
+
+/// The most exposed applications and devices. Applications are named; a device is named only when [names] is true,
+/// otherwise it is "Device A", "Device B" and so on, so a customer's copy never carries a hostname.
+ReportSection mostExposedSection(List<ExposedApplication>? apps, List<ExposedDevice>? devices, {required bool names}) {
+  const title = 'Most exposed';
+  if (apps == null && devices == null) return _unavailable(title);
+  const shown = 10;
+  final topApps = apps?.take(shown).toList() ?? const <ExposedApplication>[];
+  final topDevices = devices?.take(shown).toList() ?? const <ExposedDevice>[];
+  return ReportSection(title, [
+    const ReportText('The applications and devices with the most open CVEs.', muted: true),
+    if (topApps.isNotEmpty)
+      ReportBars('Applications, open CVEs', [for (final a in topApps) (a.applicationName, a.cveCount.toDouble())], unit: 'CVEs'),
+    if (topDevices.isNotEmpty)
+      ReportBars(
+        'Devices, open exploited CVEs',
+        [
+          for (var i = 0; i < topDevices.length; i++)
+            (names ? topDevices[i].hostname : 'Device ${String.fromCharCode(65 + i)}', topDevices[i].exploitedCveCount.toDouble()),
+        ],
+        unit: 'CVEs',
+      ),
+    if (topDevices.isNotEmpty && !names) const ReportText('Devices are not named in this report.', muted: true),
+    if (topApps.isEmpty && topDevices.isEmpty) const ReportText('Nothing with an open CVE was found among what has been assessed.', muted: true),
+  ]);
+}
+
+/// The security policy answers, from the text on the Report tab: a line ending in "?" is a question, printed bold.
+ReportSection policySection(String text) => ReportSection('Security policy and procedures', [
+      for (final line in text.split('\n').map((l) => l.trim()).where((l) => l.isNotEmpty))
+        ReportText(line, bold: line.endsWith('?')),
+    ]);

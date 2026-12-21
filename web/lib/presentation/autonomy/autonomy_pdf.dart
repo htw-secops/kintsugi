@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
+import 'autonomy_kev.dart' show kevAxis;
 import 'autonomy_report.dart';
 
 /// The colours a report is drawn in. One validated pair for the two series (own schedule, started by an
@@ -200,6 +201,61 @@ Future<Uint8List> reportToPdf(ReportDocument report) async {
     );
   }
 
+  pw.Widget area(ReportArea b) {
+    final last = b.labels.length - 1;
+    final axis = kevAxis(b.total.fold<double>(0, math.max).ceil());
+    pw.Widget key(PdfColor c, String text) => pw.Row(children: [
+          pw.Container(width: 7, height: 7, color: c),
+          pw.Text(' ${pdfSafe(text)}   ', style: style(size: 7.5, color: ReportColors.muted)),
+        ]);
+
+    return pw.Padding(
+      padding: const pw.EdgeInsets.only(top: 8),
+      child: pw.Column(crossAxisAlignment: pw.CrossAxisAlignment.start, children: [
+        pw.Row(children: [
+          pw.Text(pdfSafe(b.title), style: style(size: 9, bold: true)),
+          pw.SizedBox(width: 10),
+          key(ReportColors.red, b.lowerLabel),
+          key(ReportColors.amber, b.upperLabel),
+        ]),
+        pw.SizedBox(
+          height: 120,
+          child: pw.Chart(
+            grid: pw.CartesianGrid(
+              xAxis: pw.FixedAxis<double>(
+                [0, last / 2, last.toDouble()],
+                format: (v) => pdfSafe(b.labels[v.round().clamp(0, last)]),
+                textStyle: style(size: 6.5, color: ReportColors.muted),
+              ),
+              yAxis: pw.FixedAxis<double>(
+                [0, axis.step, axis.step * 2, axis.max],
+                format: (v) => '${v.round()}',
+                divisions: true,
+                textStyle: style(size: 6.5, color: ReportColors.muted),
+              ),
+            ),
+            datasets: [
+              pw.LineDataSet<pw.PointChartValue>(
+                data: [for (var i = 0; i <= last; i++) pw.PointChartValue(i.toDouble(), b.total[i])],
+                color: ReportColors.amber,
+                drawSurface: true,
+                surfaceOpacity: 0.25,
+                drawPoints: false,
+              ),
+              pw.LineDataSet<pw.PointChartValue>(
+                data: [for (var i = 0; i <= last; i++) pw.PointChartValue(i.toDouble(), b.lower[i])],
+                color: ReportColors.red,
+                drawSurface: true,
+                surfaceOpacity: 0.7,
+                drawPoints: false,
+              ),
+            ],
+          ),
+        ),
+      ]),
+    );
+  }
+
   pw.Widget block(ReportBlock b) => switch (b) {
         ReportText() => pw.Padding(
             padding: const pw.EdgeInsets.only(top: 4),
@@ -233,6 +289,7 @@ Future<Uint8List> reportToPdf(ReportDocument report) async {
         ReportColumns() => columns(b),
         ReportBars() => bars(b),
         ReportLine() => line(b),
+        ReportArea() => area(b),
       };
 
   doc.addPage(pw.MultiPage(

@@ -1,0 +1,16 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "The Autonomy report has an Audience choice, Internal or Customer. A customer copy leaves out why patching is slow and how to be faster, and never names a device."
+    },
+    {
+      "kind": "new",
+      "text": "Under For a customer's questions, the report can now include the KEV backlog with its daily chart, the most exposed applications and devices, and a Security policy and procedures section whose text you edit before you download."
+    },
+    {
+      "kind": "fixed",
+      "text": "The outstanding exploited vulnerabilities section now says devices past the 48-hour target, the same target the rest of Kintsugi uses."
+    }
+  ]
+}

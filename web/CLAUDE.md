@@ -1275,3 +1275,12 @@ names with target dates and controls, the operating system list) is a second box
 unticked at first. A detail box does nothing while its section is off. With the data unread, a ticked section says so rather
 than showing zeros. Lists stop at `reportDetailLimit` (100); the CSV downloads in the two dialogs stay complete and are for
 the administrator's own use. A new section that names people or devices follows the same rule.
+
+**Audience, KEV backlog, most exposed and the policy text.** `ReportOptions.audience` is Internal or Customer. A customer copy
+drops "Why patching is slow" and "How to be faster" and **never names a device**, whatever box is ticked: Most exposed shows
+"Device A", "Device B", and the "Name the devices" box is not offered. The KEV section draws only `KevBacklog.trendPoints`, the
+days assessed the same way, so a drop in coverage never draws as a drop in exposure; with partial coverage it leaves the chart
+out and says why. The security policy section prints `policyText`, which the Report tab prefills with `defaultPolicyText` and
+the administrator edits before downloading: it is held in the page, not saved, and a line ending in "?" prints bold. The
+defaults say only what Kintsugi does (the 48-hour clock, the NVD and KEV sources, owner, target date and interim control); the
+policy itself is the administrator's, so do not add a claim about a certification or a process Kintsugi cannot show.

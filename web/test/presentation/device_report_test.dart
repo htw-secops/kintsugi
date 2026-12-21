@@ -658,6 +658,7 @@ void main() {
                 ReportColumns() => '${b.title} ${b.ownLabel} ${b.adminLabel}',
                 ReportBars() => b.title,
                 ReportLine() => b.title,
+                ReportArea() => b.title,
               },
           ],
         ].join('\n');
