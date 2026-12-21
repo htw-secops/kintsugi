@@ -1114,20 +1114,34 @@ void main() {
       expect(find.textContaining('customer'), findsWidgets); // the preview's subtitle
     });
 
-    testWidgets('the security policy text can be edited and is printed in the report', (tester) async {
+    testWidgets('questions can be edited, added and removed, and are numbered in the report', (tester) async {
       await pump(tester);
       await tester.tap(find.text('REPORT'));
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('report-policy-text')), findsNothing);
+      expect(find.byKey(const Key('report-policy-question-0')), findsNothing);
 
       await tester.tap(find.byKey(const Key('report-policy')));
       await tester.pumpAndSettle();
       expect(find.text('Security policy and procedures'), findsNWidgets(2)); // the box and the section
+      expect(find.byKey(const Key('report-policy-question-3')), findsOneWidget);
+      expect(find.byKey(const Key('report-policy-question-4')), findsNothing);
 
-      await tester.enterText(find.byKey(const Key('report-policy-text')), 'Who approves?\nOnly an administrator.');
+      await tester.ensureVisible(find.byKey(const Key('report-policy-add')));
+      await tester.tap(find.byKey(const Key('report-policy-add')));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const Key('report-policy-question-4')), 'Do you test backups?');
+      await tester.enterText(find.byKey(const Key('report-policy-answer-4')), 'Every quarter.');
       await tester.pumpAndSettle();
 
-      expect(find.text('Only an administrator.'), findsWidgets);
+      expect(find.text('5. Do you test backups?'), findsOneWidget);
+      expect(find.text('Every quarter.'), findsWidgets);
+
+      await tester.ensureVisible(find.byKey(const Key('report-policy-remove-0')));
+      await tester.tap(find.byKey(const Key('report-policy-remove-0')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('report-policy-question-4')), findsNothing);
+      expect(find.text('4. Do you test backups?'), findsOneWidget);
     });
 
     testWidgets('what is written as commentary appears in the report', (tester) async {

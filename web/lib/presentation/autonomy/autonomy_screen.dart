@@ -100,12 +100,17 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
   EndOfLifeReport? _endOfLife;
   final _commentary = TextEditingController();
 
-  /// The security policy answers. Held here, not saved: the administrator checks them against their own policy each time.
-  final _policy = TextEditingController(text: defaultPolicyText);
+  /// The customer's questions and our answers, one pair of boxes each. Held here, not saved: the administrator checks them
+  /// against their own policy each time.
+  final _policyRows = <({TextEditingController question, TextEditingController answer})>[
+    for (final i in defaultPolicyItems) (question: TextEditingController(text: i.question), answer: TextEditingController(text: i.answer)),
+  ];
+
+  List<PolicyItem> get _policyItems => [for (final r in _policyRows) PolicyItem(r.question.text, r.answer.text)];
 
   ReportDocument _buildReport(Autonomy data, DateTime now) => buildAutonomyReport(
         data,
-        _options.copyWith(commentary: _commentary.text, policyText: _policy.text),
+        _options.copyWith(commentary: _commentary.text, policyItems: _policyItems),
         now,
         exposure: _exposure,
         endOfLife: _endOfLife,
@@ -133,7 +138,10 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
     _kevPoll?.cancel();
     _kevExpiry?.cancel();
     _commentary.dispose();
-    _policy.dispose();
+    for (final r in _policyRows) {
+      r.question.dispose();
+      r.answer.dispose();
+    }
     super.dispose();
   }
 
@@ -536,16 +544,53 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
             if (_options.policy) ...[
               const SizedBox(height: 12),
               LabelledField(
-                label: 'Security policy text',
+                label: 'Questions and answers for this customer',
                 hints: const [
-                  HintText('Printed as written. A line ending in ? prints bold. This is your policy, not Kintsugi\'s: check it before you send the report.'),
+                  HintText('Numbered in the report in this order. An item with no question is left out. This is your policy, not Kintsugi\'s: check every answer before you send the report.'),
                 ],
-                child: KintsugiTextField(
-                  key: const Key('report-policy-text'),
-                  controller: _policy,
-                  maxLines: 8,
-                  onChanged: (_) => setState(() {}),
-                ),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  for (var i = 0; i < _policyRows.length; i++)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        SizedBox(width: 28, child: Padding(padding: const EdgeInsets.only(top: 10), child: Text('${i + 1}.'))),
+                        Expanded(
+                          child: Column(children: [
+                            KintsugiTextField(
+                              key: Key('report-policy-question-$i'),
+                              controller: _policyRows[i].question,
+                              hintText: 'Question',
+                              onChanged: (_) => setState(() {}),
+                            ),
+                            const SizedBox(height: 6),
+                            KintsugiTextField(
+                              key: Key('report-policy-answer-$i'),
+                              controller: _policyRows[i].answer,
+                              hintText: 'Answer',
+                              minLines: 2,
+                              maxLines: 6,
+                              onChanged: (_) => setState(() {}),
+                            ),
+                          ]),
+                        ),
+                        IconButton(
+                          key: Key('report-policy-remove-$i'),
+                          tooltip: 'Remove this question',
+                          icon: const Icon(Icons.close),
+                          onPressed: () => setState(() {
+                            final r = _policyRows.removeAt(i);
+                            r.question.dispose();
+                            r.answer.dispose();
+                          }),
+                        ),
+                      ]),
+                    ),
+                  SecondaryButton(
+                    key: const Key('report-policy-add'),
+                    label: '+ Add question',
+                    onPressed: () => setState(() => _policyRows.add((question: TextEditingController(), answer: TextEditingController()))),
+                  ),
+                ]),
               ),
             ],
             const SizedBox(height: 12),

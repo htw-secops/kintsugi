@@ -201,21 +201,41 @@ void main() {
   });
 
   group('the security policy section', () {
-    test('prints a line ending in a question mark in bold, and the answer plain', () {
-      final blocks = policySection('Who approves?\nAn administrator.\n\n').blocks.cast<ReportText>();
+    test('numbers each question 1, 2, 3 in bold, with its answer under it', () {
+      final blocks = policySection(const [
+        PolicyItem('Who approves?', 'An administrator.'),
+        PolicyItem('Is data encrypted?', 'Yes, on disk.'),
+      ]).blocks.cast<ReportText>();
 
-      expect([for (final b in blocks) (b.text, b.bold)], [('Who approves?', true), ('An administrator.', false)]);
+      expect([for (final b in blocks) (b.text, b.bold)], [
+        ('1. Who approves?', true),
+        ('An administrator.', false),
+        ('2. Is data encrypted?', true),
+        ('Yes, on disk.', false),
+      ]);
     });
 
-    test('is left out when the text is blank', () {
-      final d = buildAutonomyReport(data, const ReportOptions(policy: true, policyText: '  \n '), now);
+    test('leaves out an item with no question and numbers the rest without a gap', () {
+      final blocks = policySection(const [
+        PolicyItem('First?', 'A.'),
+        PolicyItem('  ', 'An answer with no question.'),
+        PolicyItem('Second?', ''),
+      ]).blocks.cast<ReportText>();
+
+      expect([for (final b in blocks) b.text], ['1. First?', 'A.', '2. Second?']);
+    });
+
+    test('is left out when no item has a question', () {
+      final d = buildAutonomyReport(data, const ReportOptions(policy: true, policyItems: [PolicyItem('', 'x')]), now);
 
       expect(d.sections.map((s) => s.title), isNot(contains('Security policy and procedures')));
     });
 
-    test('the default text makes only claims about what Kintsugi does', () {
-      expect(defaultPolicyText, contains('48 hours'));
-      expect(defaultPolicyText, isNot(contains('ISO')));
+    test('the default questions make only claims about what Kintsugi does', () {
+      final all = defaultPolicyItems.map((i) => '${i.question} ${i.answer}').join(' ');
+
+      expect(all, contains('48 hours'));
+      expect(all, isNot(contains('ISO')));
     });
   });
 

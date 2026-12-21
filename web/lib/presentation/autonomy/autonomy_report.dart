@@ -8,18 +8,36 @@ import 'autonomy_model.dart';
 /// faster) and never names a device, whatever else is ticked.
 enum ReportAudience { internal, customer }
 
-/// The answers a customer's questionnaire usually asks for. Every line is something Kintsugi does; the
-/// administrator edits the text on the Report tab before sending, because the policy itself is theirs.
-/// A line ending in "?" is a question and is printed bold; the lines after it are its answer.
-const defaultPolicyText = '''
-How quickly are exploited vulnerabilities fixed?
-A device is overdue when an exploited vulnerability (CISA Known Exploited Vulnerabilities) has been open on it for more than 48 hours since Kintsugi first detected it.
-How do you know what is exposed?
-Every managed device reports its installed software to Kintsugi, which matches it to the National Vulnerability Database and to CISA's catalogue of exploited vulnerabilities.
-Who answers for each exploited vulnerability?
-Each one is given an owner, a target date and an interim control that protects devices until it is fixed.
-What happens when no patch exists?
-The interim control is recorded, and the owner and target date show who is accountable until it is fixed.''';
+/// One question a customer asks and the answer to print under it.
+class PolicyItem {
+  const PolicyItem(this.question, this.answer);
+
+  final String question;
+  final String answer;
+}
+
+/// The questions a customer's questionnaire usually asks. Every answer is something Kintsugi does; the administrator
+/// edits, removes or adds to them on the Report tab before sending, because the policy itself is theirs.
+const defaultPolicyItems = [
+  PolicyItem(
+    'How quickly are exploited vulnerabilities fixed?',
+    'A device is overdue when an exploited vulnerability (CISA Known Exploited Vulnerabilities) has been open on it for '
+        'more than 48 hours since Kintsugi first detected it.',
+  ),
+  PolicyItem(
+    'How do you know what is exposed?',
+    'Every managed device reports its installed software to Kintsugi, which matches it to the National Vulnerability '
+        'Database and to CISA\'s catalogue of exploited vulnerabilities.',
+  ),
+  PolicyItem(
+    'Who answers for each exploited vulnerability?',
+    'Each one is given an owner, a target date and an interim control that protects devices until it is fixed.',
+  ),
+  PolicyItem(
+    'What happens when no patch exists?',
+    'The interim control is recorded, and the owner and target date show who is accountable until it is fixed.',
+  ),
+];
 
 /// What goes into the report. Each section can be left out; the commentary is the one part that is
 /// written by a person rather than worked out.
@@ -30,7 +48,7 @@ class ReportOptions {
     this.mostExposed = false,
     this.mostExposedNames = false,
     this.policy = false,
-    this.policyText = defaultPolicyText,
+    this.policyItems = defaultPolicyItems,
     this.summary = true,
     this.kpis = true,
     this.causes = true,
@@ -55,9 +73,9 @@ class ReportOptions {
   final bool mostExposed;
   final bool mostExposedNames;
 
-  /// The security policy answers, printed as written in [policyText].
+  /// The security policy section: [policyItems] printed in order, numbered, as written. An item with no question is left out.
   final bool policy;
-  final String policyText;
+  final List<PolicyItem> policyItems;
 
   final bool summary;
   final bool kpis;
@@ -83,7 +101,7 @@ class ReportOptions {
     bool? mostExposed,
     bool? mostExposedNames,
     bool? policy,
-    String? policyText,
+    List<PolicyItem>? policyItems,
     bool? summary,
     bool? kpis,
     bool? causes,
@@ -105,7 +123,7 @@ class ReportOptions {
         mostExposed: mostExposed ?? this.mostExposed,
         mostExposedNames: mostExposedNames ?? this.mostExposedNames,
         policy: policy ?? this.policy,
-        policyText: policyText ?? this.policyText,
+        policyItems: policyItems ?? this.policyItems,
         summary: summary ?? this.summary,
         kpis: kpis ?? this.kpis,
         causes: causes ?? this.causes,
@@ -467,7 +485,7 @@ ReportDocument buildAutonomyReport(
   if (options.exposure) sections.add(_exposureSection(exposure, options.exposureCves));
   if (options.ownership) sections.add(_ownershipSection(exposure, options.ownershipDetail));
   if (options.osSupport) sections.add(_osSupportSection(endOfLife, options.osSupportRows));
-  if (options.policy && options.policyText.trim().isNotEmpty) sections.add(policySection(options.policyText));
+  if (options.policy && options.policyItems.any((i) => i.question.trim().isNotEmpty)) sections.add(policySection(options.policyItems));
 
   if (options.commentary.trim().isNotEmpty) {
     sections.add(ReportSection('Commentary', [ReportText(options.commentary.trim())]));
@@ -667,8 +685,13 @@ ReportSection mostExposedSection(List<ExposedApplication>? apps, List<ExposedDev
   ]);
 }
 
-/// The security policy answers, from the text on the Report tab: a line ending in "?" is a question, printed bold.
-ReportSection policySection(String text) => ReportSection('Security policy and procedures', [
-      for (final line in text.split('\n').map((l) => l.trim()).where((l) => l.isNotEmpty))
-        ReportText(line, bold: line.endsWith('?')),
-    ]);
+/// The security policy section: each item with a question is numbered 1, 2, 3 and printed with its answer under it.
+ReportSection policySection(List<PolicyItem> items) {
+  final used = [for (final i in items) if (i.question.trim().isNotEmpty) i];
+  return ReportSection('Security policy and procedures', [
+    for (var n = 0; n < used.length; n++) ...[
+      ReportText('${n + 1}. ${used[n].question.trim()}', bold: true),
+      if (used[n].answer.trim().isNotEmpty) ReportText(used[n].answer.trim()),
+    ],
+  ]);
+}
