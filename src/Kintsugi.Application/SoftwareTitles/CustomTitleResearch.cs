@@ -1,5 +1,6 @@
 using Kintsugi.Application.Common.Interfaces;
 using Kintsugi.Application.UpgradePaths;
+using Kintsugi.Domain.Enums;
 
 namespace Kintsugi.Application.SoftwareTitles;
 
@@ -53,5 +54,23 @@ public static class CustomTitleResearch
 
         var title = await titles.FindAsync(applicationName, platform, cancellationToken);
         return title is { PackageManager: null } ? title.SecretNames : Array.Empty<string>();
+    }
+
+    /// <summary>Whether a Prohibited custom title is stored under (name, platform), so the AI is asked for a
+    /// removal-only script (IP-1296). Such an app has no update feed worth researching, and the sentinel answer
+    /// it used to get left the title with no script. A package-manager bucket never counts: its script is the
+    /// manager's, written by the server.</summary>
+    // shortcut: reads the end-user title when both roles share the name, as the script lookup does; revisit if a
+    // servers' title ever wants the app installed while the end-user one prohibits it.
+    public static async Task<bool> IsProhibitedAsync(
+        ISoftwareTitleRepository titles, string applicationName, string platform, CancellationToken cancellationToken)
+    {
+        if (PlatformBucket.IsPackageManagerBucket(platform))
+        {
+            return false;
+        }
+
+        var title = await titles.FindAsync(applicationName, platform, cancellationToken);
+        return title is { PackageManager: null, Mode: SoftwareMode.Prohibited };
     }
 }
