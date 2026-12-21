@@ -40,6 +40,20 @@ public class BulkCpeMappingCommandTests
     private ResetCpeMappingsCommandHandler ResetHandler() => new(_repository.Object, _unitOfWork.Object);
 
     [Fact]
+    public async Task Confirm_SkipsAComponentWithoutLosingItsRealParent()
+    {
+        var component = Suggested("Microsoft Teams Meeting Add-in for Microsoft Office", "microsoft", "teams");
+        var parent = Suggested("Microsoft Teams", "microsoft", "teams");
+        Holding(component, parent);
+        var result = await ConfirmHandler().Handle(
+            new ConfirmCpeMappingsCommand([component.Id, parent.Id]), CancellationToken.None);
+        Assert.Equal(1, result.Applied);
+        Assert.Equal(CpeComponentIdentity.ReviewReason, Assert.Single(result.Skipped).Reason);
+        Assert.False(component.IsAssessable);
+        Assert.True(parent.IsAssessable);
+    }
+
+    [Fact]
     public async Task Confirm_AcceptsWhatEachRowAlreadyProposes()
     {
         var firefox = Suggested("Firefox", "mozilla", "firefox");

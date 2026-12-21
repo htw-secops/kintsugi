@@ -605,7 +605,8 @@ sequenceDiagram
     rect rgba(128, 128, 128, 0.12)
     Note over Bg,Kev: Stage 1 — KEV refresh
     Bg->>Kev: fetch the Known Exploited Vulnerabilities catalogue
-    Bg->>Db: ApplyKevEntry on each CVE, withdraw flags CISA no longer lists
+    Bg->>Bg: validate release, count, unique CVEs and allowable withdrawals
+    Bg->>Db: apply only a validated catalogue and commit its freshness marker
     Note over Bg,Db: A failed fetch withdraws nothing —<br/>the download failed is not the same fact as CISA delisted this.
     Bg->>Db: commit
     end
@@ -637,11 +638,11 @@ sequenceDiagram
     Note over Bg,Nvd: Stage 4 — application and OS assessment
     Bg->>Db: take the least recently assessed pairs, up to AssessmentsPerRun
     loop each (confirmed mapping, version)
-        Bg->>Nvd: virtualMatchString = the CPE name carrying that concrete version
-        Note over Nvd: NVD evaluates the version ranges.<br/>Nothing here parses versionStartIncluding.
-        Nvd-->>Bg: the CVEs whose configurations cover it
-        Bg->>Db: upsert vulnerabilities, replace this assessment's matches
-        Bg->>Db: stamp LastAssessedUtc — EVEN ON FAILURE, so a rejected pair<br/>cannot park at the head of the queue
+        Bg->>Nvd: query cpeName with the installed version and isVulnerable
+        Nvd-->>Bg: all pages of candidate CVEs and configurations
+        Bg->>Bg: check product, version bounds and prerequisites
+        Bg->>Db: save candidates and separate proof of applicability
+        Note over Bg,Db: A failed check leaves the preceding matches pending.
         Bg->>Db: commit this pair
     end
     end
@@ -653,8 +654,8 @@ sequenceDiagram
         Bg->>Osv: query by {name, ecosystem}, never by purl
         Note over Osv: An unrecognized ecosystem fails the WHOLE batch with 400,<br/>which is why batches are not mixed.
         Osv-->>Bg: advisories
-        Bg->>Bg: resolve USN-/RLSA- style ids to CVEs, cached forever, the no-CVE answer included
-        Bg->>Db: upsert, replace matches, commit
+        Bg->>Bg: follow continuations and revalidate advisory revisions
+        Bg->>Db: replace complete matches, keep incomplete packages pending
     end
     end
 
@@ -667,8 +668,11 @@ sequenceDiagram
 
 ### The human step in the middle
 
-Nothing is assessed until a person confirms the mapping. The queue lives on the Vulnerabilities
-screen because that is where an empty one gets fixed.
+The general CVE queue needs confirmed CPE mappings. Native KEV reporting also recognises
+a small set of exact product identities and uses Microsoft and distribution advisories.
+A reporting identity cannot confirm a mapping or authorise a patch.
+Known component and parent mismatches remain visible in CVE Mapping for review.
+The assessment queue, stored match queries and patch checks ignore these pairs.
 
 ```mermaid
 sequenceDiagram
@@ -698,28 +702,76 @@ sequenceDiagram
 
 ### Facts the diagrams above depend on
 
-- **NVD evaluates the version ranges.** Handing `virtualMatchString` a CPE name carrying a concrete
-  version returns only the CVEs whose configurations cover it. Re-implementing that matching locally
-  would be a second, divergent opinion about which versions a CVE affects.
-- **Linux distribution packages go to OSV, never to NVD's CPE ranges.** Distributions backport
-  security fixes without changing the upstream version, so a CPE match on a dpkg version reports
-  CVEs fixed months ago. The name queried is the **source** package (`openssl`, not `libssl3`).
-- **A package needs no mapping queue.** "slack" could be Slackware; a distribution's own source
-  package name is unambiguous, so packages produce findings the moment they are reported. A
-  Linux-only fleet therefore has real coverage with zero confirmed mappings.
-- **A KEV entry cannot tell you whether you are affected** — CISA's catalogue has no version ranges
-  at all, so `KnownExploited` is only ever an overlay on a match NVD's ranges already produced.
+- **A CISA listing identifies the CVE.** Kintsugi compares installed versions with NVD
+  configurations, Windows builds with Microsoft's release documents and Linux source packages
+  with the distribution's OSV advisories. Unknown versions, ambiguous prerequisites and
+  incomplete responses contribute to the coverage gap.
+  The [Windows HTTP.sys driver](https://learn.microsoft.com/en-us/troubleshoot/developer/webapps/iis/health-diagnostic-performance/httpsys-registry-windows)
+  is a kernel component on Windows clients and servers. An advisory for IIS still needs
+  evidence that the optional role is installed. A .NET Framework security update is
+  a separate component. An exact, current Windows Update offer must agree with the
+  Microsoft release, month and KB. A conflicting installation needs verification.
+  Neither the OS revision nor an absent offer establishes that the Framework is fixed.
+- **The coverage review is restricted to administrators.** CVE Reporting reads
+  `GET /api/admin/vulnerabilities/kev-coverage-gaps`. The review and detections share a
+  committed timestamp. A missing or expired review reports unavailability. A current
+  partial zero can still show gaps. In-use assets without a matching serial appear only
+  for a fresh, successful, complete register pull. The authenticated integration feed
+  and notifications contain no candidate CVEs or register-only identities.
+- **A candidate is a request for verification.** A prior build with no current receipt
+  can prioritise another check. A recent signed-out Windows application can establish a
+  positive version match for 24 hours from its own observation. The oldest profile
+  limits the overall coverage claim. A prior observation has no patch authority
+  and cannot establish a removal. An older dpkg inventory needs a matching, current
+  distribution report before it can support a positive. It cannot certify closure.
+- **Linux checks follow the source version.** If an Ubuntu notice covers several CVEs,
+  check unresolved IDs against the individual Ubuntu records with Debian version ordering.
+  Pop!_OS stays a distinct distribution. Only matching source versions with trusted local
+  Ubuntu archive evidence use the corresponding Ubuntu release. Other packages stay
+  outside the supported set.
+- **Detection and coverage are recorded together.** A five-minute worker reconciles open
+  detections in one repeatable-read transaction. It keeps an unresolved earlier detection
+  out of current counts while retaining its clock. A re-enrolled serial keeps the earliest
+  open detection per CVE. Only a verified closure or withdrawal ends that episode while managed.
+  At startup it waits for the bounded advisory reads to finish. The previous
+  generation keeps its original expiry during this wait. When a reading is
+  close to expiry the worker starts the next pass up to 30 seconds early.
+  Older Microsoft advisory documents renew in batches before their daily expiry.
+- **Windows can report several signed user versions of one package.** A partial
+  scan can confirm one version while another stays on hold. Each version retains
+  its own evidence under the same device and CVE clock. These observations cannot
+  authorise an update. Deploy the API and its `GuardSignedUserCopies` migration
+  before the agent. While any of these findings are open or held, PostgreSQL
+  rejects refreshes from older servers. Restore a compatible API to resume
+  reporting. See [the rollback procedure](src/CLAUDE.md#signed-windows-user-versions-and-rollback).
+- **Microsoft 365 Apps has channel-specific fixes.** The server reads Microsoft's public
+  [security releases](https://learn.microsoft.com/en-us/officeupdates/microsoft365-apps-security-updates)
+  and [build list](https://config.office.com/releases/v1.0/OfficeReleases). It requires
+  the exact Windows subscription build and evidence of the fix on every possible channel.
+  Microsoft's [cumulative update policy](https://learn.microsoft.com/en-us/microsoft-365-apps/updates/overview-update-channels)
+  applies within a channel. Missing records, previews and conflicting version evidence
+  cannot prove closure. A correction or a repeated advisory withdraws the previous
+  fix evidence even if no usable fixes remain. A failed download keeps the original
+  expiry. These releases cannot start a detection or authorise an update.
+- **A device counts once from its oldest open detection.** It becomes overdue after 48
+  elapsed hours. The integration feed includes its generation, expiry, assessment version
+  and coverage. A partial reading can report positives. A zero requires complete evidence.
+  Subscribers receive only a timestamp and event type, then fetch the authenticated reading.
+- **The release needs fresh inventory.** Inventory timestamps belong to successful reports,
+  separately from heartbeats. The next Windows and Linux agents also describe inventory gaps.
+  Missing profiles, unsupported platforms, unknown versions and unavailable public evidence
+  remain explicit until resolved.
+  Before receipts were available, each full application report recreated the installed rows.
+  An unchanged primary installation observed within 24 hours can support an explicit
+  version check. It cannot clear a detection, supply a platform or establish full inventory.
+
 - **`NvdRateLimiter` is a singleton because the limit belongs to the server**, not to a component.
   NVD counts per source address and answers an overrun with a 403, which reads like an auth failure.
-- **Coverage this feature does not have is a first-class number.** `UnmappedSubjectCount` and
-  `UnassessableHostCount` ride beside the findings, and an empty table distinguishes "nothing found"
-  from "nothing looked at". Windows refuses to assess without the update revision rather than
-  assuming `.0`, because `10.0.22631.4317` answers 1355 CVEs where `.6000` answers 793.
-- **Fixing and containing is computed on read, not by this run.** Opening a CVE row asks
-  `GET /api/admin/vulnerabilities/{cveId}/remediation`, which works out each host's status from current state
-  (`CveRemediationPlanner`); the only stored part is the AI's cited containment draft, written by an hourly pass
-  (`ContainmentAdviceBackgroundService`), and the hourly `PatchKnownExploitedCommand` forces known-exploited and
-  Critical CVEs. See "Fixing and containing a finding" in `src/CLAUDE.md`.
+- **A verified match and a verified fix are separate checks.** The CVE remediation panel
+  and the hourly pass require a current host and version, confirmed product mapping and
+  a known safe target before offering a KEV update. Automatic requests are checked again at
+  agent pickup. Reporting-only matches remain available for investigation. See
+  "Fixing and containing a finding" in `src/CLAUDE.md`.
 
 ---
 

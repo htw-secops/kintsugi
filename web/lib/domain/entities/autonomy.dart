@@ -1,5 +1,7 @@
 import 'package:equatable/equatable.dart';
 
+import 'kev_coverage.dart';
+
 /// Which period the Autonomy page shows. The wire values are `7d`, `30d` and `month`.
 enum AutonomyPeriod {
   days7('7d', 'Last 7 days'),
@@ -366,6 +368,7 @@ class KevBacklogPoint extends Equatable {
     required this.overdueNotSeen7Days,
     required this.topCveId,
     required this.topCveDevices,
+    this.coverage,
   });
 
   final DateTime dateUtc;
@@ -382,9 +385,20 @@ class KevBacklogPoint extends Equatable {
   /// The open exploited CVE on the most devices that day, and how many.
   final String? topCveId;
   final int topCveDevices;
+  final KevCoverage? coverage;
 
   @override
-  List<Object?> get props => [dateUtc, devicesOpen, withinTarget, overdue, dueWithin24Hours, overdueNotSeen7Days, topCveId, topCveDevices];
+  List<Object?> get props => [
+    dateUtc,
+    devicesOpen,
+    withinTarget,
+    overdue,
+    dueWithin24Hours,
+    overdueNotSeen7Days,
+    topCveId,
+    topCveDevices,
+    coverage,
+  ];
 }
 
 /// A device with exploited (KEV) CVEs open. Mirrors `MostExposedDeviceDto`.
@@ -415,7 +429,15 @@ class MostExposedDevices extends Equatable {
 /// The KEV backlog over time. Mirrors `KevBacklogDto`. [series] holds the recorded days before today and is empty on
 /// the day recording starts: nothing before it is invented. [today] is worked out live.
 class KevBacklog extends Equatable {
-  const KevBacklog({required this.series, required this.today, required this.target, this.syncedAtUtc, this.validUntilUtc, this.topDevices});
+  const KevBacklog({
+    required this.series,
+    required this.today,
+    required this.target,
+    this.syncedAtUtc,
+    this.validUntilUtc,
+    this.topDevices,
+    this.coverage,
+  });
 
   final List<KevBacklogPoint> series;
   final KevBacklogPoint? today;
@@ -423,12 +445,35 @@ class KevBacklog extends Equatable {
   final DateTime? syncedAtUtc;
   final DateTime? validUntilUtc;
   final String target;
+  final KevCoverage? coverage;
 
-  /// Every day to draw, oldest first, today last.
+  /// The live reading may carry coverage at either level during a rollout.
+  /// A partial reading always takes precedence over a complete one.
+  KevCoverage? get currentCoverage {
+    final live = today?.coverage;
+    if (live == null || coverage?.partial == true) return coverage;
+    if (coverage == null || live.partial) return live;
+    return coverage == live ? live : null;
+  }
+
+  /// All recorded days, oldest first, today last.
   List<KevBacklogPoint> get points => [...series, ?today];
 
+  /// Only compare like assessments. The chart leaves a gap between
+  /// non-consecutive dates and the daily change requires yesterday's point.
+  List<KevBacklogPoint> get trendPoints {
+    final current = currentCoverage;
+    final live = today;
+    if (live == null || current == null || current.partial) return const [];
+    return [
+      for (final point in series)
+        if (point.coverage?.partial == false && point.coverage?.assessmentVersion == current.assessmentVersion) point,
+      live,
+    ];
+  }
+
   @override
-  List<Object?> get props => [series, today, target, syncedAtUtc, validUntilUtc, topDevices];
+  List<Object?> get props => [series, today, target, syncedAtUtc, validUntilUtc, topDevices, coverage];
 }
 
 /// One operating system release in the end-of-life report. Mirrors `EndOfLifeRowDto`. [status] is `EndOfLife`, `EndsSoon`,
@@ -525,6 +570,7 @@ class ExposureReport extends Equatable {
     required this.zeroByUtc,
     required this.zeroByNote,
     required this.rows,
+    this.coverage,
   });
 
   final DateTime asOfUtc;
@@ -541,10 +587,26 @@ class ExposureReport extends Equatable {
   final DateTime? zeroByUtc;
   final String zeroByNote;
   final List<ExposureRow> rows;
+  final KevCoverage? coverage;
 
   @override
-  List<Object?> get props => [asOfUtc, devicesOpen, devicesPastTarget, cvesOpen, deviceCvePairs, oldestListedUtc, newestListedUtc,
-        oldestFirstSeenUtc, newestFirstSeenUtc, ageBands, severityBands, zeroByUtc, zeroByNote, rows];
+  List<Object?> get props => [
+    asOfUtc,
+    devicesOpen,
+    devicesPastTarget,
+    cvesOpen,
+    deviceCvePairs,
+    oldestListedUtc,
+    newestListedUtc,
+    oldestFirstSeenUtc,
+    newestFirstSeenUtc,
+    ageBands,
+    severityBands,
+    zeroByUtc,
+    zeroByNote,
+    rows,
+    coverage,
+  ];
 }
 
 /// One Windows PC that does not have the newest monthly update. Mirrors `WindowsUpdateDeviceDto`.

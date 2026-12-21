@@ -15,6 +15,7 @@ public class HostUpdateHistoryEntryConfiguration : IEntityTypeConfiguration<Host
         builder.Property(e => e.Operation).HasConversion<string>().HasMaxLength(16).IsRequired();
         builder.Property(e => e.Result).HasConversion<string>().HasMaxLength(32).IsRequired();
         builder.Property(e => e.ErrorCode).HasMaxLength(HostUpdateHistoryEntry.MaxErrorCodeLength);
+        builder.Property(e => e.InstalledOnBuild).HasMaxLength(16);
         // The page reads one host, newest first.
         builder.HasIndex(e => new { e.HostId, e.OccurredUtc });
         builder.HasOne<Host>().WithMany().HasForeignKey(e => e.HostId).OnDelete(DeleteBehavior.Cascade);

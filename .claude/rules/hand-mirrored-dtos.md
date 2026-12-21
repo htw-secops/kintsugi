@@ -129,6 +129,11 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   update command, replaced the report's `created` with `notInSnipe` (a count) and added `notInSnipeHosts`
   (`SnipeItNotInSnipe`: `hostname`, `serial`, `lastSeenUtc`), all in the same mapper; an older report without them reads as 0
   and empty.
+- **`RemediationCountDto.Hosts` (`RemediationHostDto`: `hostId`, `hostname`, `lastLoggedInUser`, `assignedShortName`, `lastSeenUtc`, `assetStatus`, IP-1287)**
+  is read by `cveRemediationFromJson` in `cve_remediation_mapper.dart`, absent or null reading as empty. `assetStatus` is filled by
+  `GetCveRemediationQueryHandler` from the asset register, never by `CveRemediationPlanner` (its other callers must not pay a
+  register read). `RemediationHostDto.SerialNumber` is `[JsonIgnore]` and cleared by the handler: the serial is not on the wire,
+  and no host or user name goes into an AI prompt, a log line or a Vanta payload.
 - **`HostExploitedDto` (`GET /api/hosts/{id}/exploited`)** is read by `hostExploitedFromJson` in `host_exploited_mapper.dart`, camelCase (`items[]`: `cve`, `vendor`, `product`, `name`, `listedBy`, `listedUtc`); every field defaults to empty or null when absent.
 - **`RegisterApplicationsCommand.Packages` is a second such exception, and it carries a size
   coupling as well as a shape one.** Only the Linux agent sends it (macOS and Windows have no
@@ -343,3 +348,11 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   against `bitlocker::parse_data` and `METHODS` in the Windows agent, held by `BitLockerItemTests.TheAgentsCopy_MatchesTheServersRules`,
   and against `BitLockerItemData` in `web/lib/domain/entities/baseline.dart`, which nothing cross-checks. A method the
   server adds is refused by an older agent, which reports the item as an error rather than guessing.
+- **The Wi-Fi DTOs** (IP-1266) are mirrored by hand in `web/lib/data/models/wifi_network_mapper.dart`
+  (`WifiNetworkDto`, `WifiNetworkHostDto`, `HostWifiDto`; pinned by `test/data/wifi_network_mapper_test.dart`) and, for
+  `AgentWifiNetworksDto` and `ReportWifiResultsCommand`, in each agent's `wifi` module. `WifiSecurity` and `WifiInstallState`
+  cross as **names** and `WifiSecurity` is inside the signed text, so a member is added, never renamed. The server holds the
+  field rules (`WifiNetwork.ValidateSsid` and the passphrase rule) and every agent repeats them: SSID 1-32 UTF-8 bytes, no
+  control characters, no leading or trailing space, no leading `-`; passphrase 8-63 printable ASCII; at most 20 replaces and
+  50 results. `ReportWifiResultsCommandValidator.MaxDetailLength` (8000) stays above the agents' 2000. The admin DTOs have no
+  passphrase on purpose: do not add one.

@@ -13,9 +13,9 @@ public class OsvAdvisoryConfiguration : IEntityTypeConfiguration<OsvAdvisory>
         builder.HasKey(a => a.Id);
 
         builder.Property(a => a.OsvId).IsRequired().HasMaxLength(128);
-        // Space-separated CVE ids. An advisory standing for a dozen is unusual but real, so the
-        // column is sized for it rather than for the common one or two.
-        builder.Property(a => a.CveIds).IsRequired().HasMaxLength(1024);
+        // A distribution advisory can cover hundreds of CVEs. Store the complete list so a
+        // large advisory cannot roll back the rest of its package batch or lose later KEVs.
+        builder.Property(a => a.CveIds).IsRequired().HasColumnType("text");
 
         // A v3.1 base vector is 44 characters; temporal and environmental metrics can follow it.
         builder.Property(a => a.CvssVector).HasMaxLength(255);

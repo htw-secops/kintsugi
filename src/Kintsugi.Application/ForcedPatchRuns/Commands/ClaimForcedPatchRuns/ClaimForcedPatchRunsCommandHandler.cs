@@ -10,17 +10,19 @@ public class ClaimForcedPatchRunsCommandHandler : IRequestHandler<ClaimForcedPat
     private readonly IForcedPatchRunRepository _forcedPatchRunRepository;
     private readonly IUnitOfWork _unitOfWork;
     private readonly IHostEventRecorder _events;
+    private readonly IAutomaticPatchGuard? _guard;
 
     public ClaimForcedPatchRunsCommandHandler(
         IHostRepository hostRepository,
         IForcedPatchRunRepository forcedPatchRunRepository,
         IUnitOfWork unitOfWork,
-        IHostEventRecorder events)
+        IHostEventRecorder events, IAutomaticPatchGuard? guard = null)
     {
         _hostRepository = hostRepository;
         _forcedPatchRunRepository = forcedPatchRunRepository;
         _unitOfWork = unitOfWork;
         _events = events;
+        _guard = guard;
     }
 
     public async Task<IReadOnlyList<ForcedPatchRunDto>> Handle(ClaimForcedPatchRunsCommand request, CancellationToken cancellationToken)
@@ -52,16 +54,19 @@ public class ClaimForcedPatchRunsCommandHandler : IRequestHandler<ClaimForcedPat
             return Array.Empty<ForcedPatchRunDto>();
         }
 
+        var approved = new List<ForcedPatchRunDto>();
         foreach (var run in collectable)
         {
+            if (run.AutomaticCve != null && (_guard == null || run.AutomaticRequester == null ||
+                await _guard.ApproveAsync(host, run.ApplicationName, run.Platform, run.AutomaticRequester,
+                    null, run.AutomaticCve, cancellationToken) != run.AutomaticCve)) continue;
+            if (!run.IsCollectableAt(DateTimeOffset.UtcNow)) continue;
+            approved.Add(new(run.Id, run.ApplicationName, run.Platform, run.RequestedUtc));
             run.MarkCollected(asOfUtc);
             await _events.PatchNowPickedUpAsync(host.Id, run.ApplicationName, asOfUtc, cancellationToken);
         }
 
-        await _unitOfWork.SaveChangesAsync(cancellationToken);
-
-        return collectable
-            .Select(run => new ForcedPatchRunDto(run.Id, run.ApplicationName, run.Platform, run.RequestedUtc))
-            .ToList();
+        if (approved.Count > 0) await _unitOfWork.SaveChangesAsync(cancellationToken);
+        return approved;
     }
 }

@@ -24,7 +24,10 @@ public class ApplicationDbContext : DbContext, IUnitOfWork
     public DbSet<BitLockerKeyReveal> BitLockerKeyReveals => Set<BitLockerKeyReveal>();
     public DbSet<HostSecurityAgent> HostSecurityAgents => Set<HostSecurityAgent>();
     public DbSet<HostSecurityAgentDeviceId> HostSecurityAgentDeviceIds => Set<HostSecurityAgentDeviceId>();
+    public DbSet<SoftwareInventoryReceipt> SoftwareInventoryReceipts => Set<SoftwareInventoryReceipt>();
     public DbSet<KevExposureRefresh> KevExposureRefreshes => Set<KevExposureRefresh>();
+    public DbSet<KevCoverageReview> KevCoverageReviews => Set<KevCoverageReview>();
+    public DbSet<KevDeviceClock> KevDeviceClocks => Set<KevDeviceClock>();
     public DbSet<HostKevExposure> HostKevExposures => Set<HostKevExposure>();
     public DbSet<FalconSettings> FalconSettings => Set<FalconSettings>();
     public DbSet<SecurityAgentInstallPolicy> SecurityAgentInstallPolicies => Set<SecurityAgentInstallPolicy>();
@@ -74,6 +77,8 @@ public class ApplicationDbContext : DbContext, IUnitOfWork
     public DbSet<PrinterDriverPackage> PrinterDriverPackages => Set<PrinterDriverPackage>();
     public DbSet<HostPrinterState> HostPrinterStates => Set<HostPrinterState>();
     public DbSet<PrinterSettings> PrinterSettings => Set<PrinterSettings>();
+    public DbSet<WifiNetwork> WifiNetworks => Set<WifiNetwork>();
+    public DbSet<HostWifiState> HostWifiStates => Set<HostWifiState>();
     public DbSet<GitHubSettings> GitHubSettings => Set<GitHubSettings>();
     public DbSet<VantaSettings> VantaSettings => Set<VantaSettings>();
     public DbSet<WarrantySettings> WarrantySettings => Set<WarrantySettings>();

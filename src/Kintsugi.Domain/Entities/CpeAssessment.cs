@@ -79,11 +79,11 @@ public class CpeAssessment : BaseEntity
     /// <summary>Records a successful answer from NVD. The counts are passed in rather than derived
     /// from a navigation property so the caller can write them in the same unit of work that
     /// replaces the match rows.</summary>
-    public void RecordAssessment(int matchCount, int knownExploitedCount)
+    public void RecordAssessment(int matchCount, int knownExploitedCount, DateTimeOffset? assessedAt = null)
     {
         MatchCount = matchCount;
         KnownExploitedCount = knownExploitedCount;
-        LastAssessedUtc = DateTimeOffset.UtcNow;
+        LastAssessedUtc = assessedAt ?? DateTimeOffset.UtcNow;
         ApplicabilityCheckedUtc = LastAssessedUtc;
         LastError = null;
         MarkUpdated();

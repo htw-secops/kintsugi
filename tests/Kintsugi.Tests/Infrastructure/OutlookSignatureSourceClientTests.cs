@@ -137,15 +137,13 @@ public class OutlookSignatureSourceClientTests
         var handler = new Handler(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new StallingStream()) });
         var client = new OutlookSignatureSourceClient(new HttpClient(handler), new Tokens()) { BodyTimeout = TimeSpan.FromMilliseconds(200) };
 
-        var fetch = client.FetchAsync(Url, CancellationToken.None);
-        var finished = await Task.WhenAny(fetch, Task.Delay(TimeSpan.FromSeconds(10)));
-
-        Assert.Same(fetch, finished);
-        var error = await Assert.ThrowsAsync<ExternalServiceException>(() => fetch);
+        var error = await Assert.ThrowsAsync<ExternalServiceException>(() => client.FetchAsync(Url, CancellationToken.None));
+        Assert.IsAssignableFrom<OperationCanceledException>(error.InnerException);
         Assert.Contains("did not finish", error.Message);
     }
 
-    /// <summary>A body that never ends: every read waits until it is cancelled.</summary>
+    /// <summary>Measure cancellation at the read. A busy test runner can resume the
+    /// request much later, even when the deadline cancelled the read on time.</summary>
     private sealed class StallingStream : Stream
     {
         public override bool CanRead => true;
@@ -161,8 +159,8 @@ public class OutlookSignatureSourceClientTests
 
         public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
         {
-            await Task.Delay(Timeout.Infinite, cancellationToken);
-            return 0;
+            await Task.Delay(TimeSpan.FromSeconds(10), cancellationToken);
+            throw new TimeoutException("The body read was never cancelled by the client.");
         }
 
         public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>

@@ -63,6 +63,27 @@ public class OperatingSystemSubjectTests
         Assert.Equal("10.0.22631.4317", subject!.Version);
     }
 
+    [Theory]
+    [InlineData("22631")]
+    [InlineData("22631.beta")]
+    [InlineData("10.0.22631.4317.0")]
+    [InlineData("22621.4317")]
+    [InlineData("10.0.22621.4317")]
+    public void WindowsNeedsARevisionForTheRunningBuild(string invalid)
+    {
+        Assert.False(OperatingSystemSubject.Derive("Windows 11 Pro 23H2 (22631)", null, invalid)!.IsAssessable);
+    }
+
+    [Fact]
+    public void AnUpgradeCannotInheritAnOlderRevisionsEvidence()
+    {
+        var host = new Kintsugi.Domain.Entities.Host("pc", "serial", "Windows 11 Pro 23H2 (22631)",
+            operatingSystemVersionId: "22631.4317");
+        host.Reregister("pc", "Windows 11 Pro 24H2 (26100)", null);
+        Assert.Null(host.OperatingSystemVersionId);
+        Assert.False(OperatingSystemSubject.Derive(host)!.IsAssessable);
+    }
+
     [Fact]
     public void Derive_Windows_DropsTheEdition()
     {

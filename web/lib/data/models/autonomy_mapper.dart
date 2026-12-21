@@ -1,6 +1,7 @@
 import '../../core/network/api_exception.dart';
 import '../../core/network/json_reader.dart';
 import '../../domain/entities/autonomy.dart';
+import 'kev_coverage_mapper.dart';
 
 AutonomyPeriod autonomyPeriodFromJson(Object? raw) => AutonomyPeriod.values.firstWhere(
       (p) => p.wire == raw,
@@ -149,17 +150,29 @@ Autonomy autonomyFromJson(Map<String, dynamic> json) {
   );
 }
 
-KevBacklogPoint _kevPoint(Map<String, dynamic> j) => KevBacklogPoint(
-      // Kept in UTC: it is a calendar day, and `dateTimeFromJson` converts to local time, which would move it a day in some zones.
-      dateUtc: dateTimeFromJson(j['dateUtc'])?.toUtc() ?? DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
-      devicesOpen: _int(j['devicesOpen']),
-      withinTarget: _int(j['withinTarget']),
-      overdue: _int(j['overdue']),
-      dueWithin24Hours: _int(j['dueWithin24Hours']),
-      overdueNotSeen7Days: _int(j['overdueNotSeen7Days']),
-      topCveId: j['topCveId'] as String?,
-      topCveDevices: _int(j['topCveDevices']),
-    );
+KevBacklogPoint? _kevPoint(Object? j) {
+  if (j is! Map<String, dynamic>) return null;
+  final date = _optDate(j['dateUtc']);
+  if (date == null ||
+      j['devicesOpen'] is! int ||
+      j['overdue'] is! int ||
+      j['withinTarget'] is! int ||
+      j['dueWithin24Hours'] is! int) {
+    return null;
+  }
+  return KevBacklogPoint(
+    // Kept in UTC: it is a calendar day, and `dateTimeFromJson` converts to local time, which would move it a day in some zones.
+    dateUtc: date,
+    coverage: kevCoverageFromJson(j['coverage']),
+    devicesOpen: _int(j['devicesOpen']),
+    withinTarget: _int(j['withinTarget']),
+    overdue: _int(j['overdue']),
+    dueWithin24Hours: _int(j['dueWithin24Hours']),
+    overdueNotSeen7Days: _int(j['overdueNotSeen7Days']),
+    topCveId: j['topCveId'] as String?,
+    topCveDevices: _int(j['topCveDevices']),
+  );
+}
 
 List<ExposedDevice>? _exposedDevices(Object? raw, int total) {
   if (raw is! List || raw.length > total || raw.isEmpty != (total == 0)) return null;
@@ -194,16 +207,14 @@ MostExposedDevices exposedDevicesFromJson(Map<String, dynamic> j) {
 /// Reads a `KevBacklogDto`. Never mix two policies in one chart.
 KevBacklog kevBacklogFromJson(Map<String, dynamic> j) {
   if (j['basis'] != _kevBasis) return const KevBacklog(series: [], today: null, target: '');
-  final today = j['today'];
   final synced = _optDate(j['syncedAtUtc']);
   final expiry = _optDate(j['validUntilUtc']);
-  final complete = synced != null && expiry != null && expiry.isAfter(synced) &&
-      today is Map<String, dynamic> && _optDate(today['dateUtc']) != null &&
-      today['devicesOpen'] is int && today['overdue'] is int && today['withinTarget'] is int && today['dueWithin24Hours'] is int;
+  final today = synced != null && expiry != null && expiry.isAfter(synced) ? _kevPoint(j['today']) : null;
   return KevBacklog(
-    series: [for (final p in (j['series'] as List<dynamic>? ?? const [])) _kevPoint(p as Map<String, dynamic>)],
-    today: complete ? _kevPoint(today) : null,
-    topDevices: complete ? _exposedDevices(j['topDevices'], today['devicesOpen'] as int) : null,
+    coverage: kevCoverageFromJson(j['coverage']),
+    series: [for (final p in (j['series'] as List<dynamic>? ?? const [])) ?_kevPoint(p)],
+    today: today,
+    topDevices: today == null ? null : _exposedDevices(j['topDevices'], today.devicesOpen),
     syncedAtUtc: synced,
     validUntilUtc: expiry,
     target: j['target'] as String? ?? '',
@@ -245,6 +256,7 @@ ExposureReport exposureReportFromJson(Map<String, dynamic> j) {
     throw const ApiException('The KEV report is incomplete.');
   }
   return ExposureReport(
+      coverage: kevCoverageFromJson(j['coverage']),
       asOfUtc: asOf,
       devicesOpen: _int(j['devicesOpen']),
       devicesPastTarget: _int(j['devicesPastTarget']),

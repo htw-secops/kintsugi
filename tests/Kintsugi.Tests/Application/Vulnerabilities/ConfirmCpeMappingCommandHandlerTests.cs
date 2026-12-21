@@ -52,6 +52,19 @@ public class ConfirmCpeMappingCommandHandlerTests
     }
 
     [Fact]
+    public async Task AComponentCannotBeConfirmedAsItsParentEvenWhenTheParentExistsInNvd()
+    {
+        var mapping = Holding(Suggested("Mozilla Maintenance Service", "mozilla", "firefox"));
+        await Assert.ThrowsAsync<ConflictException>(() => Handler().Handle(
+            new ConfirmCpeMappingCommand(mapping.Id, "Mozilla", "Firefox"), CancellationToken.None));
+        Assert.False(mapping.IsAssessable);
+        _unitOfWork.Verify(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
+        _nvd.Verify(n => n.CpeExistsAsync(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Never);
+        await Handler().Handle(new ConfirmCpeMappingCommand(mapping.Id, "mozilla", "maintenance_service"), CancellationToken.None);
+        Assert.True(mapping.IsAssessable);
+    }
+
+    [Fact]
     public async Task AcceptingASuggestionUnchanged_KeepsWhereThePairCameFrom()
     {
         // The queue's row tick submits exactly what the row already carries, and the bulk confirm

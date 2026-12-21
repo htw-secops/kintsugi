@@ -20,9 +20,12 @@ public class RequestCvePatchNowCommandHandlerTests
     private readonly Mock<IHostRepository> _hosts = new();
     private readonly Mock<IForcedPatchRunRepository> _runs = new();
     private readonly Mock<IInstalledPackageRepository> _packages = new();
+    private readonly Mock<IKevExposureRepository> _exposures = new();
+    private readonly Mock<IAutomaticPatchGuard> _guard = new();
     private readonly Mock<IHostEventRecorder> _events = new();
     private readonly Mock<IUnitOfWork> _unitOfWork = new();
     private readonly Mock<ICveContainmentDraftRepository> _drafts = new();
+    private readonly Mock<IAssetRecordRepository> _assets = new();
 
     private readonly Host _ready = new("ready", "SERIAL-1", "Windows 11");
     private readonly Host _raised = new("raised", "SERIAL-2", "Windows 11");
@@ -34,6 +37,7 @@ public class RequestCvePatchNowCommandHandlerTests
     public RequestCvePatchNowCommandHandlerTests()
     {
         foreach (var h in new[] { _ready, _raised, _signedOff }) { h.RecordHeartbeat(HostStatus.Online); }
+        _assets.Setup(a => a.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync([]);
         _vulnerabilities.Setup(v => v.GetVulnerabilitiesByCveIdAsync(It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((IReadOnlyCollection<string> ids, CancellationToken _) =>
                 ids.Contains(Cve) ? new Dictionary<string, Vulnerability> { [Cve] = _vulnerability } : new Dictionary<string, Vulnerability>());
@@ -58,7 +62,8 @@ public class RequestCvePatchNowCommandHandlerTests
     }
 
     private CveRemediationPlanner Planner() =>
-        new(_vulnerabilities.Object, _paths.Object, _managed.Object, _failures.Object, _hosts.Object, _runs.Object, _packages.Object);
+        new(_vulnerabilities.Object, _paths.Object, _managed.Object, _failures.Object, _hosts.Object, _runs.Object, _packages.Object,
+            _exposures.Object, _guard.Object, TimeProvider.System);
 
     private Task<CvePatchNowResultDto> PatchNow(string cve = Cve) =>
         new RequestCvePatchNowCommandHandler(_vulnerabilities.Object, Planner(), _runs.Object, _events.Object, _unitOfWork.Object)
@@ -106,7 +111,7 @@ public class RequestCvePatchNowCommandHandlerTests
 
     // ---- the remediation query ----
 
-    private GetCveRemediationQueryHandler Query() => new(_vulnerabilities.Object, Planner(), _drafts.Object);
+    private GetCveRemediationQueryHandler Query() => new(_vulnerabilities.Object, Planner(), _drafts.Object, _assets.Object);
 
     [Fact]
     public async Task TheRemediationQuery_ForAnUnknownCve_IsNotFound()
@@ -131,7 +136,30 @@ public class RequestCvePatchNowCommandHandlerTests
     }
 
     [Fact]
-    public async Task TheRemediationQuery_ForAKev_StartsFromCisasDate_AndShowsAStoredDraft_AndForANonAutomaticCveSaysNeitherForcedNorExpected()
+    public async Task TheRemediationQuery_NamesTheHosts_WithAssetStatusFromTheRegisterBySerial_AndNullForAnUnlistedHost()
+    {
+        _ready.RecordLoggedInUser("test.user");
+        _ready.SetProfile(assignedName: "Alex Example");
+        _assets.Setup(a => a.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync(
+        [
+            AssetRecord.Create(" serial-1 ", new AssetFacts(null, "In use", null, null, null, null, null, null, null, null, null, null, null),
+                DateTimeOffset.UtcNow),
+        ]);
+
+        var dto = await Query().Handle(new GetCveRemediationQuery(Cve), CancellationToken.None);
+
+        var hosts = Assert.Single(dto.Subjects).Statuses.SelectMany(c => c.Hosts!).ToList();
+        Assert.Equal(["raised", "ready", "unsigned"], hosts.Select(h => h.Hostname));
+        var ready = hosts.Single(h => h.Hostname == "ready");
+        Assert.Equal(("In use", "test.user", "Alex E."), (ready.AssetStatus, ready.LastLoggedInUser, ready.AssignedShortName));
+        Assert.All(hosts.Where(h => h.Hostname != "ready"), h => Assert.Null(h.AssetStatus));
+        // The serial rides internally only; it must not be on the wire.
+        Assert.All(hosts, h => Assert.Null(h.SerialNumber));
+        Assert.DoesNotContain("SERIAL", System.Text.Json.JsonSerializer.Serialize(dto));
+    }
+
+    [Fact]
+    public async Task TheRemediationQuery_UsesDeviceDetectionTimeForKev_AndKeepsTheExistingDraft()
     {
         _vulnerability.ApplyKevEntry(new DateTimeOffset(2026, 12, 3, 0, 0, 0, TimeSpan.Zero), null, false, null, "Patch.");
         var draft = CveContainmentDraft.Create(Cve);
@@ -140,7 +168,12 @@ public class RequestCvePatchNowCommandHandlerTests
 
         var dto = await Query().Handle(new GetCveRemediationQuery(Cve), CancellationToken.None);
 
-        Assert.Equal(new DateTimeOffset(2026, 12, 5, 0, 0, 0, TimeSpan.Zero), dto.ForcedFromUtc);
+        Assert.True(dto.UsesDetectionClock);
+        Assert.Null(dto.ForcedFromUtc);
+        Assert.True(dto.CoverageIncomplete);
+        Assert.Empty(dto.Subjects);
+        Assert.Equal(0, dto.PatchNowHostCount);
+        Assert.Equal(0, (await PatchNow()).Raised);
         Assert.Equal(["Block it."], dto.Draft!.Steps);
         Assert.False(dto.DraftExpected);
 
@@ -153,8 +186,70 @@ public class RequestCvePatchNowCommandHandlerTests
         var other = await Query().Handle(new GetCveRemediationQuery(Cve), CancellationToken.None);
 
         Assert.False(other.AutomaticallyForced);
+        Assert.False(other.UsesDetectionClock);
+        Assert.False(other.CoverageIncomplete);
         Assert.Null(other.ForcedFromUtc);
         Assert.False(other.DraftExpected);
+    }
+
+    [Theory]
+    [InlineData("current", 1)]
+    [InlineData("unverified", 0)]
+    [InlineData("expired", 0)]
+    [InlineData("held", 0)]
+    [InlineData("per-user", 0)]
+    [InlineData("different-version", 0)]
+    [InlineData("no-mapping", 0)]
+    [InlineData("package", 0)]
+    [InlineData("different-device", 0)]
+    public async Task KevRemediationOnlyTargetsAnOpenDeviceAndVerifiedFix(string scenario, int targets)
+    {
+        _vulnerability.ApplyKevEntry(DateTimeOffset.UtcNow.AddYears(-6), null, false, null, "Patch.");
+        var now = DateTimeOffset.UtcNow;
+        var sync = scenario == "expired" ? now.AddHours(-1) : now;
+        var stamp = new KevExposureRefresh();
+        stamp.Record(sync, sync, 1, new KevCoverage
+        {
+            CatalogueUtc = sync, AdvisoryUtc = sync, ManagedDevices = 3, AssessedDevices = 3, PendingDevices = 1
+        });
+        var product = new KevProductEvidence("7-Zip", scenario == "different-version" ? "22" : "23.01",
+            scenario == "package" ? "osv" : "nvd-kev", "7-zip", scenario == "no-mapping" ? null : Guid.NewGuid(),
+            false, null, null, PerUser: scenario == "per-user", Held: scenario == "held");
+        var reading = new KevReading(stamp, [new(_ready.Id,
+            scenario == "different-device" ? _raised.SerialNumber : _ready.SerialNumber,
+            _ready.Hostname, sync, Cve, sync.AddHours(-1), "7-Zip", product.Version, Products: [product])]);
+        _exposures.Setup(e => e.ReadAsync(It.IsAny<CancellationToken>())).ReturnsAsync(reading);
+        _guard.Setup(g => g.HasVerifiedFixAsync(_ready, "7-Zip", "pm:winget", It.IsAny<InstallationPatchStatus>(),
+            Cve, reading, It.IsAny<CancellationToken>())).ReturnsAsync(scenario != "unverified");
+
+        var dto = await Query().Handle(new GetCveRemediationQuery(Cve), CancellationToken.None);
+        Assert.True(dto.CoverageIncomplete);
+        Assert.True(dto.UsesDetectionClock);
+        Assert.Null(dto.ForcedFromUtc);
+        Assert.Equal(targets, dto.PatchNowHostCount);
+        if (scenario is "expired" or "held" or "different-device") Assert.Empty(dto.Subjects);
+        else
+        {
+            var status = Assert.Single(Assert.Single(dto.Subjects).Statuses);
+            Assert.Equal(1, status.HostCount);
+            Assert.Equal(scenario switch
+            {
+                "current" => RemediationStatus.PatchingOnSchedule,
+                "per-user" => RemediationStatus.PerUserInstall,
+                _ => RemediationStatus.ReviewFix
+            }, status.Status);
+            Assert.Equal(targets == 0, dto.NeedsContainment);
+        }
+        Assert.Equal(targets, (await PatchNow()).Raised);
+        if (targets > 0)
+        {
+            var run = Assert.Single(_added);
+            Assert.Equal(_ready.Id, run.HostId);
+            Assert.Equal(Cve, run.AutomaticCve);
+            Assert.Equal(IAutomaticPatchGuard.ManualKevRequester, run.AutomaticRequester);
+        }
+        else Assert.Empty(_added);
+        _vulnerabilities.Verify(v => v.GetApplicationCveMatchesAsync(It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]

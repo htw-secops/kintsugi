@@ -325,6 +325,7 @@ pub(crate) fn assert_runs_from_its_own_file(path: &Path, file_name: &str, script
     let others = [
         crate::config::hardware_inventory_script_path(),
         crate::config::hardware_check_script_path(),
+        crate::config::iis_feature_script_path(),
         crate::config::disk_encryption_script_path(),
         crate::config::bitlocker_keys_script_path(),
         crate::config::bitlocker_script_path(),
@@ -772,14 +773,20 @@ pub fn install() -> Result<InstallOutcome> {
         anyhow::bail!("{WUSA_RUNNING}");
     }
     let _running = InstallRunning::start();
+    // The tray's update card (IP-1278), written while the running mark is set so a poll never sees a gap. Only this install
+    // shows one: the silent pass's no-restart installs and the driver and package installs never do.
+    crate::update_notice::started(crate::update_notice::Kind::Updates);
     match install_and_repair() {
         Ok(outcome) => {
+            let phase = if outcome.reboot_required { crate::update_notice::Phase::RestartNeeded } else { crate::update_notice::Phase::Completed };
+            crate::update_notice::finished(crate::update_notice::Kind::Updates, phase);
             crate::repair_install::note_success();
             // A standalone package kept for another attempt is not needed any more (`update_repair::cached_or_fetched`).
             crate::update_repair::discard_packages();
             Ok(outcome)
         }
         Err(failure) => {
+            crate::update_notice::finished(crate::update_notice::Kind::Updates, crate::update_notice::Phase::NotFinished);
             let text = format!("{failure:#}");
             // A reason for the disk clean-up to free space after the next check-in (`disk_cleanup::trigger`).
             if out_of_space(&text) {

@@ -101,6 +101,7 @@ original — then the others for what each platform forced to differ. The differ
 | Remote shell | a third root LaunchDaemon, as **root**, asked by the per-user process through its own queue | the service itself, as **SYSTEM**, over ConPTY — no helper | the resident root unit, as **root** — nothing crosses `remote_ipc` |
 | Reachable with nobody logged in | no — the per-user process holds the identity | yes, for a shell; a screen request answers `Unavailable` | yes, for a shell; a screen request answers `Unavailable` |
 | A click on the tray icon opens | a borderless AppKit panel under the icon, in this process (`tray_popup.rs`) | a GDI panel above the icon (`tray_popup.rs`) | the ksni menu, on either click — no GUI toolkit, and Wayland lets no program place a window by its icon |
+| Wi-Fi networks (IP-1266) | `networksetup` and the System keychain, in the root daemon | the WLAN API (`WlanSetProfile`), in the service | NetworkManager keyfile, in the root unit |
 
 
 **Linux borrows its architecture from Windows, not macOS, and for the same forcing reason.** Every
@@ -933,6 +934,40 @@ therefore offered regardless of status and the *server* answers — with a sessi
 `AgentUnreachable`, which the remote-control screen explains. Disabling the button on a stale status
 would hide working hosts.
 
+
+## Wi-Fi networks: what the three agents share
+
+Networks from the admin UI's Wi-Fi screen (IP-1266: IP-1268 Windows, IP-1269 macOS, IP-1270 Linux), replacing the
+NinjaOne Wi-Fi scripts. The server's half is "Wi-Fi networks" in `src/CLAUDE.md`; each agent's own `CLAUDE.md` says
+what its platform forced.
+
+- **Timer check-in only, in the privileged half** (the Windows service, the macOS root daemon, the Linux root unit), after
+  the printers or beside the software-title pass; never on "Check In Now", never without an identity, never on a server.
+  Best-effort: it never fails the check-in. Reported every run (`POST /api/wifi-results`), even with nothing served; a
+  failed fetch reports nothing and removes nothing.
+- **Everything is checked first.** The server's signature over the canonical text (the fixed vector in
+  `the_signed_text_is_the_servers` and `WifiNetworkTests.TheSignedTextIsFixed`) against the pinned key, then every field
+  rule re-applied by hand. The security type crosses as a word, so one a newer server adds fails that network only. Open
+  networks are refused outright. At most 50 networks are acted on.
+- **`wifi.json` holds no passphrase**: per network id, `{ ssid, revision, everJoined, retired }`. Every detail and log
+  line passes through `redact`, which replaces each served passphrase with `[passphrase]`.
+- **A profile is written only when needed**: no entry, a new revision, a new name, or no profile on the device. Rewriting
+  the network a laptop is joined to can drop the connection, so a current profile is left alone. An existing profile with
+  the same name is adopted (that is how the Ninja-made one is taken over).
+- **Two kinds of removal, nothing else.** (1) A network on `wifi.json` that is no longer served: its profile and entry go.
+  (2) An SSID in a served network's signed `replaces`, or that network's own previous name after a rename, **only once
+  the network has `everJoined`** (seen joined at a check-in since it was written), so a device never loses its old
+  network before it has proved the new one. An SSID still served in any form, a refused one included, is never removed.
+  A retired name is dropped from the list once removed or found gone; `replaces` are not stored and are tried again while
+  present.
+- **`NotApplicable`** is the quiet state: no Wi-Fi hardware, or on Linux no NetworkManager. Nothing is written or removed.
+- **`joined` is reported for managed networks only** (Shane's decision 6): `true` or `false`, `null` when the device could
+  not tell. No agent reads, stores or reports the name of any other network.
+- **The platform-free half is identical in all three `wifi.rs` files**: everything above the `// ---- Windows ----` line
+  (the wire types, `canonical_text`, `check_fields`, `verify`, `screen`, `WifiState`, `plan`, `apply_outcome`,
+  `removals_after`, `cut`, `redact`, and their tests). Change it in all three or in none, and check with
+  `diff <(sed '/^\/\/ ---- /,$d' a/wifi.rs) <(sed '/^\/\/ ---- /,$d' b/wifi.rs)`, which should print nothing. Each file
+  puts its own platform's name on that marker line, so the check stops there.
 
 ## Couplings nothing enforces
 

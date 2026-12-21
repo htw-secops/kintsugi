@@ -78,6 +78,7 @@ jobs:
           pg_virtualenv -t dotnet test tests/Kintsugi.Tests/Kintsugi.Tests.csproj
           --configuration Release --no-build
           --filter Category=KevPostgreSql
+          --logger 'console;verbosity=detailed'
 
   web-tests:
     name: Admin UI tests

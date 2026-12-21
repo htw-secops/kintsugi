@@ -119,6 +119,7 @@ public interface IUpgradePathRepository
 /// <param name="PerUserOnly">Installed for one person only (<c>InstallationRules.IsServedAnUpgrade</c>): still counted as
 /// behind when it is, but no agent is served its upgrade, so nothing forces a run for it.</param>
 public record InstallationPatchStatus(
-    Guid HostId, string ApplicationName, string Version, bool? UpdateAvailable, string? Platform = null, bool Signed = false, bool PerUserOnly = false);
+    Guid HostId, string ApplicationName, string Version, bool? UpdateAvailable, string? Platform = null, bool Signed = false, bool PerUserOnly = false,
+    string? LatestVersion = null);
 
 public record UpgradePathStatusRow(string ApplicationName, string Platform, UpgradePathStatus Status);

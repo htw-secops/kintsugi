@@ -80,12 +80,15 @@ mod status;
 mod system_info;
 mod tray_menu;
 mod tray_popup;
+mod update_card;
 mod update_diagnostics;
 mod update_download;
 mod update_history;
+mod update_notice;
 mod update_repair;
 mod update_state;
 mod upgrade;
+mod wifi;
 mod win32;
 mod windows_update_policy;
 

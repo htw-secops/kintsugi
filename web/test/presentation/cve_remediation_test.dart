@@ -64,6 +64,7 @@ const _patchable = SubjectRemediation(
 
 CveRemediation _remediation({
   bool automatic = false,
+  bool kev = false,
   DateTime? from,
   int patchNow = 4,
   bool containment = false,
@@ -74,6 +75,8 @@ CveRemediation _remediation({
     CveRemediation(
       cveId: _cve,
       automaticallyForced: automatic,
+      usesDetectionClock: kev,
+      coverageIncomplete: kev,
       forcedFromUtc: from,
       subjects: const [_patchable],
       patchNowHostCount: patchNow,
@@ -179,6 +182,91 @@ void main() {
     expect(cveRemediationFromJson({}).draft, isNull);
   });
 
+  test('the mapper reads each status line\u2019s hosts; a missing or null hosts list is empty', () {
+    final r = cveRemediationFromJson({
+      'subjects': [
+        {
+          'subjectKind': 0,
+          'displayName': 'App',
+          'version': '1',
+          'statuses': [
+            {
+              'status': 'Offline',
+              'hostCount': 1,
+              'owner': null,
+              'hosts': [
+                {
+                  'hostId': 'h-1',
+                  'hostname': 'pc-1',
+                  'lastLoggedInUser': 'test.user',
+                  'assignedShortName': 'Alex E.',
+                  'lastSeenUtc': '2026-12-20T01:00:00+00:00',
+                  'assetStatus': 'In use',
+                },
+              ],
+            },
+            {'status': 'ReviewFix', 'hostCount': 1, 'owner': null},
+            {'status': 'NoFixYet', 'hostCount': 1, 'owner': null, 'hosts': null},
+          ],
+        },
+      ],
+    });
+    final statuses = r.subjects.single.statuses;
+    final host = statuses.first.hosts.single;
+    expect((host.hostId, host.hostname, host.lastLoggedInUser, host.assignedShortName, host.assetStatus),
+        ('h-1', 'pc-1', 'test.user', 'Alex E.', 'In use'));
+    expect(host.lastSeenUtc!.toUtc(), DateTime.utc(2026, 12, 20, 1));
+    expect(statuses[1].hosts, isEmpty);
+    expect(statuses[2].hosts, isEmpty);
+  });
+
+  testWidgets('hosts render under their status line; a missing value is a dash; all 12 hosts are listed with no Show all link', (tester) async {
+    final hosts = [
+      const RemediationHost(
+        hostId: 'h-0',
+        hostname: 'pc-00',
+        lastLoggedInUser: 'test.user',
+        assignedShortName: 'Alex E.',
+        assetStatus: 'In use',
+      ),
+      for (var i = 1; i < 12; i++) RemediationHost(hostId: 'h-$i', hostname: 'pc-${i.toString().padLeft(2, '0')}'),
+    ];
+    final r = CveRemediation(
+      cveId: _cve,
+      automaticallyForced: false,
+      forcedFromUtc: null,
+      subjects: [
+        SubjectRemediation(
+          subjectKind: VulnerabilitySubjectKind.application,
+          displayName: '7-Zip',
+          version: '23.01',
+          statuses: [RemediationCount(status: RemediationStatus.reviewFix, hostCount: 12, owner: null, hosts: hosts)],
+        ),
+      ],
+      patchNowHostCount: 0,
+      needsContainment: false,
+      steps: const [],
+      references: const [],
+      draft: null,
+      draftExpected: false,
+    );
+    await pump(tester, [r]);
+
+    expect(find.text('DEVICE'), findsOneWidget);
+    expect(find.text('ASSET STATUS'), findsOneWidget);
+    expect(find.text('pc-00'), findsOneWidget);
+    expect(find.text('test.user'), findsOneWidget);
+    expect(find.text('Alex E.'), findsOneWidget);
+    expect(find.text('In use'), findsOneWidget);
+    expect(find.text('—'), findsWidgets); // the nulls on every other row
+    for (var i = 0; i < 12; i++) {
+      expect(find.text('pc-${i.toString().padLeft(2, '0')}'), findsOneWidget);
+    }
+    expect(find.textContaining('Show all'), findsNothing);
+    expect(find.text('Show fewer'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('a CVE that is not automatic says it is patched in each host’s cycle, and still offers Patch now', (tester) async {
     await pump(tester, [_remediation()]);
 
@@ -191,15 +279,46 @@ void main() {
     expect(find.text('CONTAINING IT'), findsNothing);
   });
 
-  testWidgets('an automatic CVE says when forcing starts, or that it has', (tester) async {
+  testWidgets('a critical CVE shows the earliest eligible date', (tester) async {
     final future = DateTime.now().add(const Duration(days: 2));
     await pump(tester, [_remediation(automatic: true, from: future)]);
-    expect(find.textContaining('Kintsugi forces this one: Patch now is raised on hosts still behind from '), findsOneWidget);
+    expect(find.textContaining('Eligible for automatic patching from '), findsOneWidget);
   });
 
-  testWidgets('an automatic CVE past its date says it has been raised since then', (tester) async {
+  testWidgets('a past eligibility date does not claim a run occurred', (tester) async {
     await pump(tester, [_remediation(automatic: true, from: DateTime.now().subtract(const Duration(days: 2)))]);
-    expect(find.textContaining('Patch now has been raised on hosts still behind since '), findsOneWidget);
+    expect(find.textContaining('if a verified fix is available.'), findsOneWidget);
+    expect(find.textContaining('has been raised'), findsNothing);
+  });
+
+  test('reads a per-device KEV clock and an unverified fix', () {
+    final r = cveRemediationFromJson({
+      'usesDetectionClock': true,
+      'coverageIncomplete': true,
+      'subjects': [
+        {
+          'statuses': [
+            {'status': 'ReviewFix', 'hostCount': 1},
+          ],
+        },
+      ],
+    });
+    expect(r.usesDetectionClock && r.coverageIncomplete, isTrue);
+    expect(r.forcedFromUtc, isNull);
+    expect(r.subjects.single.statuses.single.status, RemediationStatus.reviewFix);
+    expect(r.subjects.single.statuses.single.status.isPatchable, isFalse);
+  });
+
+  testWidgets('a KEV explains device timing and incomplete coverage even if an old fleet date is supplied', (
+    tester,
+  ) async {
+    await pump(tester, [_remediation(automatic: true, kev: true, from: DateTime.utc(2011), patchNow: 0)]);
+    expect(find.textContaining('older than 48 hours on that device'), findsOneWidget);
+    expect(find.textContaining('Coverage is incomplete.'), findsOneWidget);
+    expect(find.textContaining('2011'), findsNothing);
+    final button = tester.widget<SecondaryButton>(find.byType(SecondaryButton));
+    expect(button.onPressed, isNull);
+    expect(button.tooltip, 'No eligible host has a verified fix waiting.');
   });
 
   testWidgets('Patch now is disabled at zero hosts, and says why', (tester) async {

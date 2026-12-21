@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "Kintsugi can now keep Wi-Fi networks on Windows, macOS and Linux devices, in place of the NinjaOne Wi-Fi scripts. You add, edit and delete networks on the new Wi-Fi page, and each device's own page lists the networks it is sent. A new network goes only to a pilot list of devices until you choose Every device. Devices follow from the next agent releases, rolled out from the Clients screen, so nothing reaches a device before then."
+    }
+  ]
+}

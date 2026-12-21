@@ -59,8 +59,13 @@ public class ReportUpdateDownloadsCommandHandler : IRequestHandler<ReportUpdateD
         // Read before the rows below take the new report.
         var wasLowOnDisk = known.Values.Any(d => IsLowOnDisk(d.State, d.Detail));
 
+        // Include offers written by earlier servers before a rename or removal.
+        // Re-reading those offers must not renew their server receipt time.
+        foreach (var prior in known.Values)
+            host.ObserveFrameworkOffer(prior.Title, prior.LastReportedUtc);
         foreach (var update in request.Updates)
         {
+            host.ObserveFrameworkOffer(update.Title, now);
             var state = ReportUpdateDownloadsCommandValidator.WireNames[update.State];
             var detail = string.IsNullOrEmpty(update.Detail) ? null : update.Detail;
             if (known.Remove(update.UpdateId, out var existing))

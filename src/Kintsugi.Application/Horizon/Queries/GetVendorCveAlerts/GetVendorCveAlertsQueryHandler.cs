@@ -1,4 +1,5 @@
 using MediatR;
+using Kintsugi.Application.Vulnerabilities;
 using Kintsugi.Application.Common.Interfaces;
 
 namespace Kintsugi.Application.Horizon.Queries.GetVendorCveAlerts;
@@ -7,12 +8,14 @@ public class GetVendorCveAlertsQueryHandler : IRequestHandler<GetVendorCveAlerts
 {
     private readonly IVulnerabilityRepository _vulnerabilities;
     private readonly TimeProvider _time;
+    private readonly IKevExposureRepository _exposures;
 
     public GetVendorCveAlertsQueryHandler(
-        IVulnerabilityRepository vulnerabilities, TimeProvider time)
+        IVulnerabilityRepository vulnerabilities, TimeProvider time, IKevExposureRepository exposures)
     {
         _vulnerabilities = vulnerabilities;
         _time = time;
+        _exposures = exposures;
     }
 
     public async Task<VendorCveAlertsResponse> Handle(GetVendorCveAlertsQuery request, CancellationToken cancellationToken)
@@ -26,30 +29,13 @@ public class GetVendorCveAlertsQueryHandler : IRequestHandler<GetVendorCveAlerts
             return new VendorCveAlertsResponse(now, since, Array.Empty<VendorCveAlert>());
         }
 
-        // Where each CVE was found on this fleet: one read narrowed to the alerts' own CVE ids (not to CISA's flag, so a CVE only
-        // VulnCheck lists is found too).
-        var sources = new Dictionary<string, SortedSet<string>>(StringComparer.OrdinalIgnoreCase);
-        void Found(string cve, string source)
-        {
-            if (!sources.TryGetValue(cve, out var set))
-            {
-                sources[cve] = set = new SortedSet<string>(StringComparer.Ordinal);
-            }
-
-            set.Add(source);
-        }
-
-        foreach (var match in await _vulnerabilities.GetFleetCveSourcesAsync(rows.Select(r => r.CveId).ToList(), cancellationToken))
-        {
-            Found(match.CveId, match.Source);
-        }
-
+        var fleet = await CurrentFleetMatches.ReadAsync(rows, _vulnerabilities, _exposures, _time, cancellationToken);
         var alerts = rows.Select(row =>
         {
-            var found = sources.TryGetValue(row.CveId, out var set) ? set.ToList() : new List<string>();
+            var found = fleet.Sources[row.CveId].ToList();
             var (priority, reason) = Prioritise(row, found);
             var listedBy = new List<string>();
-            if (row.CisaAddedUtc is not null)
+            if (row.IsCisa)
             {
                 listedBy.Add("cisa");
             }
@@ -67,7 +53,7 @@ public class GetVendorCveAlertsQueryHandler : IRequestHandler<GetVendorCveAlerts
                 listedBy, row.CisaAddedUtc, row.VulnCheckAddedUtc, row.VulnCheckEvidence);
         }).ToList();
 
-        return new VendorCveAlertsResponse(now, since, alerts);
+        return new VendorCveAlertsResponse(now, since, alerts, Partial: !fleet.Complete);
     }
 
     /// <summary>The one rule for how urgent an alert is. Everything here is exploited in the wild already (that is why it is
@@ -82,21 +68,21 @@ public class GetVendorCveAlertsQueryHandler : IRequestHandler<GetVendorCveAlerts
 
         if (row.KnownRansomwareUse)
         {
-            return ("high", $"{Where(row)} and known to be used in ransomware; not found on this fleet.");
+            return ("high", $"{Where(row)} and known to be used in ransomware. No current fleet match.");
         }
 
         if (row.CvssBaseScore is >= 9.0)
         {
-            return ("high", $"{Where(row)} and scored CVSS {row.CvssBaseScore:0.0}; not found on this fleet.");
+            return ("high", $"{Where(row)} and scored CVSS {row.CvssBaseScore:0.0}. No current fleet match.");
         }
 
-        return ("normal", $"{Where(row)}; not found on this fleet.");
+        return ("normal", $"{Where(row)}. No current fleet match.");
     }
 
-    private static string Where(KevAlertRow row) => (row.CisaAddedUtc, row.VulnCheckAddedUtc) switch
+    private static string Where(KevAlertRow row) => (row.IsCisa, row.VulnCheckAddedUtc) switch
     {
-        (not null, not null) => "On CISA's and VulnCheck's exploited lists",
-        (not null, null) => "On CISA's exploited list",
+        (true, not null) => "On CISA's and VulnCheck's exploited lists",
+        (true, null) => "On CISA's exploited list",
         _ => row.VulnCheckEvidence == "canary"
             ? "On VulnCheck's exploited list (seen by its honeypots, not yet on CISA's)"
             : "On VulnCheck's exploited list (reported, not yet on CISA's)",

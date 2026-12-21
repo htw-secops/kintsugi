@@ -23,6 +23,7 @@ import '../entities/bitlocker_key.dart';
 import '../entities/enums.dart';
 import '../entities/cve_impact.dart';
 import '../entities/exposed_application.dart';
+import '../entities/kev_coverage_gaps.dart';
 import '../entities/remediation.dart';
 import '../entities/location.dart';
 import '../entities/hardware_inventory.dart';
@@ -34,6 +35,7 @@ import '../entities/host_activity.dart';
 import '../entities/update_history.dart';
 import '../entities/patch_failure.dart';
 import '../entities/printer.dart';
+import '../entities/wifi_network.dart';
 import '../entities/remote_control_session.dart';
 import '../entities/session.dart';
 import '../entities/settings.dart';
@@ -708,6 +710,11 @@ abstract interface class ExposedApplicationRepository {
   Future<List<ExposedApplication>> read();
 }
 
+/// Evidence for review, separate from mapping decisions and remediation.
+abstract interface class KevCoverageGapsRepository {
+  Future<KevCoverageGaps> read();
+}
+
 /// What Kintsugi is doing about one CVE (fixing it, or how to contain it) and Patch now for that CVE. Its own interface,
 /// not part of [VulnerabilityRepository]: the detail panel needs only these two calls.
 abstract interface class CveRemediationRepository {
@@ -900,4 +907,21 @@ abstract interface class LocationRepository {
 
   /// Null for either field means "use the fleet setting".
   Future<HostLocationSummary> setOverride(String hostId, {bool? enabled, int? intervalMinutes});
+}
+
+/// The Wi-Fi screen (`AdminWifiNetworksController`). Unlike printers a write does not answer with the whole
+/// screen: a save answers with the one network and a delete with nothing, so the bloc re-reads the list.
+abstract interface class WifiRepository {
+  Future<List<WifiNetwork>> read();
+
+  /// Adds a network ([id] null) or changes one. A blank password on an edit keeps the stored one.
+  Future<void> save(String? id, WifiNetworkDraft draft);
+
+  Future<void> delete(String id);
+
+  /// The devices one network is served to, with what each last reported.
+  Future<List<WifiNetworkHost>> hosts(String networkId);
+
+  /// The networks one device gets: the host page's Wi-Fi panel.
+  Future<List<HostWifi>> forHost(String hostId);
 }

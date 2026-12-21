@@ -54,6 +54,13 @@ const WM_POPUP_REFRESH: u32 = WM_APP + 4;
 /// Posted (from any thread) when Kintsugi starts or stops installing Windows updates, so the UI thread registers or
 /// withdraws the shutdown warning: Windows takes it only from the thread that created the window (see `set_installing`).
 const WM_INSTALLING_CHANGED: u32 = WM_APP + 5;
+/// Posted on every restart-prompt poll with the update card's latest word (`set_update_notice`), so the UI thread, which owns
+/// the card's window, draws it (IP-1278).
+const WM_UPDATE_NOTICE: u32 = WM_APP + 6;
+
+/// What the last poll said about the update card, and whether the person was presenting: drained by the UI thread when it
+/// handles `WM_UPDATE_NOTICE`. Only the latest matters, so a slot rather than a queue. The outer `Option` is "nothing new".
+static PENDING_UPDATE_NOTICE: Mutex<Option<(Option<crate::update_notice::Notice>, bool)>> = Mutex::new(None);
 
 /// What Windows shows on its "apps are preventing shutdown" page, beside "Shut down anyway", while Kintsugi installs
 /// Windows updates. Short, because that page cuts a long reason off.
@@ -402,6 +409,16 @@ pub fn set_installing(installing: bool) {
     }
 }
 
+/// Hands the update card the service's latest answer (`restart_prompt::Reply::update`), for the UI thread to draw
+/// (`update_card::apply`): `None` takes the card down. Called from the restart prompt's poll thread on every poll, because
+/// a card is up only while each poll says so, and a failed poll takes it down.
+pub fn set_update_notice(notice: Option<crate::update_notice::Notice>, presenting: bool) {
+    if let Ok(mut pending) = PENDING_UPDATE_NOTICE.lock() {
+        *pending = Some((notice, presenting));
+    }
+    post_to_ui_thread(WM_UPDATE_NOTICE);
+}
+
 /// Registers or withdraws the shutdown warning to match [`INSTALLING`]. UI thread only.
 fn apply_shutdown_warning(hwnd: HWND) {
     let installing = INSTALLING.load(Ordering::SeqCst);
@@ -739,6 +756,13 @@ unsafe extern "system" fn tray_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
             apply_shutdown_warning(hwnd);
             0
         }
+        WM_UPDATE_NOTICE => {
+            let pending = PENDING_UPDATE_NOTICE.lock().ok().and_then(|mut pending| pending.take());
+            if let Some((notice, presenting)) = pending {
+                crate::update_card::apply(notice, presenting);
+            }
+            0
+        }
         // FALSE holds a shutdown or restart on Windows' page, which shows the registered warning. A sign-out alone goes
         // through: the service's install carries on with nobody signed in.
         WM_QUERYENDSESSION if INSTALLING.load(Ordering::SeqCst) && (lparam as u32) & ENDSESSION_LOGOFF == 0 => {
@@ -913,12 +937,13 @@ mod tests {
         assert!(WM_NOTIFY_REQUESTED >= WM_APP);
         assert!(WM_POPUP_REFRESH >= WM_APP);
         assert!(WM_INSTALLING_CHANGED >= WM_APP);
+        assert!(WM_UPDATE_NOTICE >= WM_APP);
         assert!(WM_APP > WM_USER);
     }
 
     #[test]
     fn the_posted_messages_are_distinct() {
-        let messages = [WM_TRAY_ICON, WM_STATUS_CHANGED, WM_NOTIFY_REQUESTED, WM_POPUP_REFRESH, WM_INSTALLING_CHANGED];
+        let messages = [WM_TRAY_ICON, WM_STATUS_CHANGED, WM_NOTIFY_REQUESTED, WM_POPUP_REFRESH, WM_INSTALLING_CHANGED, WM_UPDATE_NOTICE];
         for (index, message) in messages.iter().enumerate() {
             assert!(!messages[index + 1..].contains(message));
         }

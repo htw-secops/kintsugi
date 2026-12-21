@@ -10,12 +10,32 @@ import 'package:kintsugi_web/domain/entities/autonomy.dart';
 import 'package:kintsugi_web/domain/entities/cve_remediation.dart';
 import 'package:kintsugi_web/domain/entities/enums.dart';
 import 'package:kintsugi_web/domain/entities/cve_impact.dart';
+import 'package:kintsugi_web/domain/entities/kev_coverage.dart';
+import 'package:kintsugi_web/domain/entities/kev_coverage_gaps.dart';
 import 'package:kintsugi_web/domain/entities/vulnerability.dart';
 import 'package:kintsugi_web/domain/repositories/repositories.dart';
 import 'package:kintsugi_web/domain/usecases/autonomy_usecases.dart';
 import 'package:kintsugi_web/domain/usecases/vulnerability_usecases.dart';
 import 'package:kintsugi_web/presentation/vulnerabilities/cve_reporting_screen.dart';
 import 'package:kintsugi_web/presentation/vulnerabilities/recent_cves_panel.dart';
+
+import '../support/kev_coverage.dart';
+
+class _CoverageGaps implements KevCoverageGapsRepository {
+  int reads = 0;
+
+  @override
+  Future<KevCoverageGaps> read() async {
+    reads++;
+    return const KevCoverageGaps(
+      available: false,
+      registerCurrent: false,
+      syncedAtUtc: null,
+      validUntilUtc: null,
+      items: [],
+    );
+  }
+}
 
 class _DeviceRanking extends Fake implements AutonomyRepository {
   int reads = 0;
@@ -100,22 +120,39 @@ void main() {
     expect(find.text('CVE-2024-0001'), findsOneWidget);
   });
 
+  testWidgets('the summary opens coverage gaps on demand even when KEV results are unavailable', (tester) async {
+    final gaps = _CoverageGaps();
+    locator.registerSingleton(GetKevCoverageGaps(gaps));
+    repository.kevAvailable = false;
+    await pumpScreen(tester);
+    expect(gaps.reads, 0);
+    final queries = repository.queries.length;
+    await tester.tap(find.text('Review coverage gaps'));
+    await tester.pumpAndSettle();
+    expect(find.text('KEV coverage review'), findsOneWidget);
+    expect(find.textContaining('Enrolment has not been assessed'), findsOneWidget);
+    expect(gaps.reads, 1);
+    await tester.tap(find.byType(CloseButton));
+    await tester.pumpAndSettle();
+    expect(repository.queries, hasLength(queries));
+  });
+
   testWidgets('Devices affected drops an expired ranking and waits for a verified zero', (tester) async {
     final ranking = _DeviceRanking();
     locator.registerSingleton(GetMostExposedDevices(ranking));
     await pumpScreen(tester);
-    await tester.tap(find.text('Devices affected (1)'));
+    await tester.tap(find.text('Devices affected (1 detected)'));
     await tester.pumpAndSettle();
     expect(find.text('workstation'), findsOneWidget);
     await tester.pump(const Duration(seconds: 11));
     await tester.pump();
     expect(find.text('workstation'), findsNothing);
     expect(find.text('Waiting for a current Kintsugi KEV assessment.'), findsOneWidget);
-    expect(find.text('Devices affected (0)'), findsNothing);
+    expect(find.text('Devices affected (0 detected)'), findsNothing);
     await tester.pump(const Duration(minutes: 1));
     await tester.pump();
-    expect(find.text('Devices affected (0)'), findsOneWidget);
-    expect(find.text('No device has an exploited CVE open.'), findsOneWidget);
+    expect(find.text('Devices affected (0 detected)'), findsOneWidget);
+    expect(find.text('No open KEVs detected. KEV coverage unknown.'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(minutes: 1));
     expect(ranking.reads, 3);
@@ -156,6 +193,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Not Affected…'), findsOneWidget);
 
+      await tester.ensureVisible(find.text('Not Affected…'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Not Affected…'));
       await tester.pumpAndSettle();
       // Nothing is sent without a reason.
@@ -189,6 +228,7 @@ void main() {
 
       await pumpScreen(tester);
       expect(find.text('CVE-2011-0609 · Adobe Acrobat (64-bit)'), findsOneWidget);
+      expect(find.textContaining('Needs review.'), findsOneWidget);
 
       await tester.tap(find.text('Undo'));
       await tester.pumpAndSettle();
@@ -261,9 +301,9 @@ void main() {
   });
 
   group('coverage', () {
-    VulnerabilitySummary summaryWith({required int confirmed, required int unmapped, DateTime? kevRefreshed}) =>
+    VulnerabilitySummary summaryWith({required int confirmed, required int unmapped, DateTime? kevRefreshed, int detected = 0}) =>
         VulnerabilitySummary(
-          knownExploitedCount: 0,
+          knownExploitedCount: detected,
           totalCveCount: 10,
           affectedApplicationCount: 1,
           affectedHostCount: 1,
@@ -293,7 +333,7 @@ void main() {
       expect(exploitedNumberColour(tester), KintsugiPalette.light.amber);
     });
 
-    testWidgets('a mostly-assessed fleet with something unassessed still does not claim it is clean, but the number stays green',
+    testWidgets('mostly mapped legacy titles do not certify a zero',
         (tester) async {
       repository.summary = summaryWith(confirmed: 900, unmapped: 100, kevRefreshed: DateTime.utc(2026, 11, 27));
 
@@ -301,26 +341,81 @@ void main() {
 
       expect(find.textContaining('only 900 of 1000 applications and operating systems'), findsOneWidget);
       expect(find.text('Nothing installed on this fleet is in CISA’s exploited catalogue.'), findsNothing);
-      expect(exploitedNumberColour(tester), KintsugiPalette.light.green);
+      expect(exploitedNumberColour(tester), KintsugiPalette.light.amber);
     });
 
-    testWidgets('exactly half assessed is not low: the number stays green, the wording stays hedged', (tester) async {
+    testWidgets('legacy coverage remains unknown when exactly half the titles are mapped', (tester) async {
       repository.summary = summaryWith(confirmed: 50, unmapped: 50, kevRefreshed: DateTime.utc(2026, 11, 27));
 
       await pumpScreen(tester);
 
-      expect(exploitedNumberColour(tester), KintsugiPalette.light.green);
+      expect(exploitedNumberColour(tester), KintsugiPalette.light.amber);
       expect(find.textContaining('only 50 of 100'), findsOneWidget);
     });
 
-    testWidgets('a fully assessed fleet keeps the plain message and a green number', (tester) async {
+    testWidgets('mapping every title on a legacy server still leaves device coverage unknown', (tester) async {
       repository.summary = summaryWith(confirmed: 1000, unmapped: 0, kevRefreshed: DateTime.utc(2026, 11, 27));
 
       await pumpScreen(tester);
 
-      expect(find.text('Nothing installed on this fleet is in CISA’s exploited catalogue.'), findsOneWidget);
-      expect(find.textContaining('does not mean the fleet is clean'), findsNothing);
+      expect(find.text('No open KEVs detected. KEV coverage unknown.'), findsOneWidget);
+      expect(exploitedNumberColour(tester), KintsugiPalette.light.amber);
+    });
+
+    testWidgets('only a certified complete zero is green', (tester) async {
+      repository.summary = summaryWith(confirmed: 1000, unmapped: 0, kevRefreshed: DateTime.utc(2026, 11, 27));
+      repository.coverage = completeCoverage;
+      await pumpScreen(tester);
+      expect(find.textContaining('Complete KEV coverage'), findsOneWidget);
+      expect(find.text('No open KEVs detected on assessed devices.'), findsOneWidget);
       expect(exploitedNumberColour(tester), KintsugiPalette.light.green);
+    });
+
+    testWidgets('partial KEV coverage and held detections stay visible at zero on a narrow screen', (tester) async {
+      repository.summary = summaryWith(confirmed: 1000, unmapped: 0, kevRefreshed: DateTime.utc(2026, 11, 27));
+      repository.coverage = partialCoverage;
+      await pumpScreen(tester, width: 360);
+      expect(tester.takeException(), isNull);
+      expect(find.textContaining('44 of 48 managed devices had at least one check'), findsOneWidget);
+      expect(find.textContaining('7 previous detections held'), findsOneWidget);
+      expect(find.text('Known exploited (0 detected)'), findsOneWidget);
+      expect(find.text('No open KEVs detected. Partial KEV coverage.'), findsOneWidget);
+      expect(exploitedNumberColour(tester), KintsugiPalette.light.amber);
+      expect(tester.widget<Text>(find.text('0').first).semanticsLabel, contains('Partial KEV coverage'));
+    });
+
+    testWidgets('partial coverage never hides a current positive or counts previous detections', (tester) async {
+      repository.summary = summaryWith(confirmed: 1000, unmapped: 0, kevRefreshed: DateTime.utc(2026, 11, 27), detected: 2);
+      repository.findings = [_finding('CVE-2024-0001'), _finding('CVE-2024-0002')];
+      repository.coverage = partialCoverage;
+      await pumpScreen(tester);
+      expect(find.text('Known exploited (2 detected)'), findsOneWidget);
+      expect(tester.widget<Text>(find.text('2').first).style?.color, KintsugiPalette.light.red);
+      expect(find.textContaining('7 previous detections held'), findsOneWidget);
+      expect(find.text('CVE-2024-0001'), findsOneWidget);
+    });
+
+    testWidgets('an unavailable ledger hides KEV totals, rows and device rankings but keeps the other tabs', (tester) async {
+      repository.kevAvailable = false;
+      repository.coverage = partialCoverage;
+      repository.summary = summaryWith(confirmed: 1000, unmapped: 0, kevRefreshed: DateTime.utc(2026, 11, 27));
+      repository.findings = [_finding('CVE-2024-0001')];
+      locator.registerSingleton(GetMostExposedDevices(_DeviceRanking()));
+      await pumpScreen(tester);
+      expect(find.text('Known exploited (unavailable)'), findsOneWidget);
+      expect(find.text('Known exploited (0 detected)'), findsNothing);
+      expect(find.textContaining('KEV results unavailable'), findsOneWidget);
+      expect(find.text('CVE-2024-0001'), findsNothing);
+      expect(find.textContaining('7 previous detections held'), findsOneWidget);
+      expect(find.text('Devices affected (1 detected)'), findsNothing);
+      await tester.tap(find.text('Devices affected'));
+      await tester.pumpAndSettle();
+      expect(find.text('Waiting for a current Kintsugi KEV assessment.'), findsOneWidget);
+      expect(find.text('workstation'), findsNothing);
+      await tester.tap(find.textContaining('All matched CVEs'));
+      await tester.pumpAndSettle();
+      expect(find.text('CVE-2024-0001'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
     });
 
     testWidgets('nothing assessed shows the "not assessed yet" panel and an amber number', (tester) async {
@@ -332,13 +427,13 @@ void main() {
       expect(exploitedNumberColour(tester), KintsugiPalette.light.amber);
     });
 
-    testWidgets('an empty fleet shows the "not assessed yet" panel and a green number', (tester) async {
+    testWidgets('an empty legacy fleet shows the "not assessed yet" panel and an amber number', (tester) async {
       repository.summary = summaryWith(confirmed: 0, unmapped: 0, kevRefreshed: DateTime.utc(2026, 11, 27));
 
       await pumpScreen(tester);
 
       expect(find.textContaining('Nothing has been assessed yet'), findsOneWidget);
-      expect(exploitedNumberColour(tester), KintsugiPalette.light.green);
+      expect(exploitedNumberColour(tester), KintsugiPalette.light.amber);
     });
 
     testWidgets('a catalogue that never loaded is not a clean result: amber number, and the empty row says so', (tester) async {
@@ -724,6 +819,8 @@ class _FakeVulnerabilityRepository implements VulnerabilityRepository {
   int? clampTo;
 
   /// What the header says. Tests that care about coverage replace it.
+  KevCoverage? coverage;
+  bool kevAvailable = true;
   VulnerabilitySummary summary = const VulnerabilitySummary(
     knownExploitedCount: 0,
     totalCveCount: 847,
@@ -749,6 +846,8 @@ class _FakeVulnerabilityRepository implements VulnerabilityRepository {
     queries.add(query);
     return VulnerabilityOverview(
       summary: summary,
+      coverage: coverage,
+      kevAvailable: kevAvailable,
       findings: findings,
       page: clampTo ?? query.page,
       pageSize: pageSize,

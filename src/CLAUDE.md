@@ -739,39 +739,198 @@ Vulnerabilities screen shows the result. It is the first thing here that reads a
 feed; everything the Vanta section above says about *not* having one remains true of that
 integration, which this deliberately does not feed.
 
-**NVD returns candidates.** A concrete `virtualMatchString` can match a product outside the affected
-versions in the same NVD record. For example, CVE-2011-0609 covers Acrobat 9.0–9.4.2, 10.0 and 10.0.1
-and can also be returned for current releases. `NvdClient` excludes a candidate only when every relevant
-vulnerable entry for the same CPE part, vendor and product rules out the installed numeric version.
-It checks exact versions and inclusive and exclusive bounds across alternatives. Environmental requirements
-do not define affected releases. Missing evidence, negations, unknown version syntax and plausible
-alternatives keep the candidate. A partial page fails the assessment and preserves the previous matches.
-The assessment queue prioritises unchecked KEV matches. Match changes, counts and `ApplicabilityCheckedUtc`
-commit together. The check belongs only to the matching `LastAssessedUtc`. If a rolled-back writer replaces
-the matches, the timestamps diverge and the next version-aware run rechecks them before publication.
+**Native KEV reporting and general CVE discovery have different evidence requirements.**
+For the general queue, `NvdClient` asks for a versioned `cpeName` with `isVulnerable`, validates
+every page and checks candidate configurations locally. It excludes provably unaffected versions.
+The general assessment can retain an ambiguous candidate. `VersionProvenUtc` records positive proof
+only for the assessment that produced it. A failed write discards the pending match changes.
 
-**An administrator's "not affected" applies to the whole product.** Only use this for a decision that
-holds across all releases. Version-specific exclusions belong in the assessment. `CveNotAffected`
-(mapping, CVE, reason, who) is a person saying so from the CVE Reporting detail panel, with a reason required. It
-covers every version because the decision is about the product: a per-version one would have to be made again at
-every release. Two places enforce it, and both are needed. `MarkCveNotAffectedCommandHandler` deletes the existing
-`vulnerability_matches` rows and lowers each assessment's counts in the same save, and the assessment stage drops the
-CVE from NVD's answer before `ReplaceMatchesAsync`, so the next run does not bring it back. It reads the decisions per version, after NVD
-has answered, not once per run, so one made during an hour-long run holds for the versions still to come. Two marks at once both pass the
-"already exists" check; the unique index refuses the second, and the handler answers that with the same 409. Every reader downstream
-(the findings, the KEV backlog, `PatchKnownExploitedCommand`, the repair drafter) reads `vulnerability_matches`, so
-none of them needs to know. Undo deletes the decision and puts every version of the product at the head of the queue
-(`CpeAssessment.MarkDue`), because only NVD can put the matches back. Packages have no such override: OSV answers per
-distribution and has not misfired this way. The name on a decision comes from the session, never the body.
+The separate `KevEvidenceBackgroundService` reads NVD's public `hasKev` pages and Microsoft CVRF
+documents outside the inventory transaction. It sends no fleet inventory. An immutable product
+index supports one evaluation per product, version and platform. Affected, excluded and unknown
+are distinct. Unknown versions, negated conditions, ambiguous architectures and missing product
+evidence cannot establish a finding or a safe fix. The Acrobat regression tests keep an affected
+9.4.2 and reject a modern 26.003.22210 for CVE-2011-0609.
 
-**What is left is name → CPE, and it is a human decision.** NVD's own dictionary keyword-search
-ranks Slackware Linux first for "slack" and ZoomText first for "zoom", and the inventory carries a
-display name, not a vendor. So a `CpeMapping` is proposed by machine and **confirmed by a person**,
-and nothing is assessed until it has been. Two things make that safe rather than ceremonial:
-`INvdClient.CpeExistsAsync` discards a proposal NVD's dictionary does not contain (`a:mozilla:firefox`
-answers 1199, the invented `a:mozilla:firefax` answers 0, and so does the plausible `a:slack:slack`),
-and the check runs **again on confirm**, because a reviewer can type a correction by hand and a typo
-attributes another product's CVEs to this one.
+After all pages validate, the worker requests up to 100 CISA IDs missing from
+`hasKev` in one `cveIds` request with a 40-second deadline. Try new IDs first,
+newest first within that group, then retry the least recently attempted IDs.
+The process remembers this order across hourly client scopes even on failure.
+Reject a malformed supplement as a unit. Missing records and absent version
+rules remain unresolved. Only the current generation can supply a rule.
+
+The worker checks every five minutes and normally refreshes hourly. Publisher evidence expires
+after three hours. A failed refresh keeps the original timestamp. At startup the first NVD
+read has a two-minute budget including paging and rate limiting. A timeout still gives Office
+and Microsoft their own attempts. WinGet runs independently in a separate scope and never
+holds up the ledger. Each source updates its part of the latest snapshot under a short lock.
+The first ledger pass waits for the bounded advisory attempts to settle, including failures,
+so it cannot publish a temporary Linux-only total while Microsoft is still loading. A separate
+five-second lookup checks when the next refresh is due. If it fails, advisory reads continue
+and the command enforces its own interval. The prior reading keeps its original deadline.
+Once it expires the live feed is unavailable until a new reading commits.
+
+Microsoft documents are limited to 16 new months per pass, 32 MiB per response,
+20 seconds apiece and two minutes in total. A timeout or deferred month triggers another
+attempt on the next five-minute cycle, even if no download succeeded. A timeout while saving
+a parsed month still leaves it usable in memory. Missing records and pre-CVRF releases
+remain unknown. The server retains parsed public facts only when a document explicitly
+identifies the requested month. It rechecks the
+current CISA selection and inventory on every pass. Neither device data nor earlier decisions
+belong in this cache. The download time governs both memory and disk, with one hour for
+the current month and one day for previous months. Crossing into a new month does not
+extend the deadline.
+
+The worker starts renewing historical months at 21 hours. This gives the hourly
+check and the five-minute follow-up passes time to renew a full archive before
+the one-day cutoff. Missing months and publication-lag lookups take priority.
+Renewals use the same 16 requests and two-minute budget. Restoring a month
+from disk defers its renewal until the next pass. Failed requests move behind
+untried months in memory and never change the original download time. Only
+a validated replacement identifying its month can renew the record. Rebuild
+decisions after renewal so a withdrawn row or a record that expired during
+the read cannot supply evidence. The current month retains its hourly check.
+
+The protected files in `AgentPackages:Directory` under `.kev-msrc` use 132 rotating
+slots and one reusable staging file per slot. Each file is limited to 1 MiB on disk
+and 16 MiB after decompression. Authenticate the month and format with ASP.NET Core
+Data Protection before decompressing. Change the purpose version
+when the interpretation of a stored fact changes. Missing, expired or unreadable entries
+use the normal download budget. A read-only volume still allows in-memory operation.
+
+Under the download lock, move the previous file to its staging name before
+an early renewal. Restore it only if the download or validation fails. After
+a correction validates, use it in memory even when persistence is interrupted
+or exceeds the size limit. A restart ignores the staging file and fetches a
+missing month again. If an existing file cannot be moved, defer that early
+renewal. Its original expiry still applies and the ordinary download can
+proceed once the old record expires.
+
+`OfficeKevClient` reads the production channel list and security release notes on a
+separate hourly refresh. Both documents are bounded to 1 MiB each with a combined
+20-second timeout. The result can corroborate an included fix for an exact Windows
+Microsoft 365 Apps release. When a maintenance build stops being the latest, it can
+still inherit fixes through an earlier security revision of the same release and
+build branch. Both documents must agree on that revision, release label and date
+in every possible production channel. Recompute from the current documents each
+time. A correction or withdrawal must remove support for the affected fix.
+The release service lists only a few recent builds per channel; the notes keep every
+security build. Once a production security build drops out of the service, date it by
+the notes alone: it keeps the fixes published up to its own release, never later ones.
+It needs one date and label per channel and a section with a surviving fix. It never
+becomes a baseline, so no maintenance build can inherit fixes through it.
+This evidence cannot infer installation of an optional component, create a
+finding or authorise an update. A conflicting positive needs review.
+
+For a new subscription title without a mapping, require a current Windows
+machine report, Microsoft Corporation as publisher, the matching Click-to-Run
+product ID and locale, and an exact build with verified release evidence.
+Keep earlier findings held. For pre-receipt observations, require an existing
+assessable identity, matching installer and a same-boot Windows history check.
+Keep the original observation deadline. Neither route can supply a patch ID
+or clear a previous finding.
+
+**Admin coverage review.** The ledger stores the reason codes, candidate CVEs and bounded
+product examples alongside each generation in the same transaction. Host identities
+are resolved only for the session-protected review. Keep held detections out of current
+counts and current serial/CVE pairs out of the candidate list. Both Fleet and the review
+validate a complete, recent register before identifying in-use assets without an agent.
+
+Recent Windows profile observations are positive-only. The oldest scan bounds the
+profile coverage claim. Each distinct version retains its own most recent observation.
+Require a matching Windows build and discard history on scan failure or omission.
+IIS evidence comes from the same registration as the build. A mismatched OS evidence
+timestamp after a server rollback invalidates the IIS and legacy package observations.
+A new registration cannot revive those old package observations. Only an exact
+current Windows Update offer can match a Microsoft Framework security KB. No mapping
+ID is issued for that evidence. Store the offer's update ID, release and original
+report time with its product. A second offer with a different ID cannot replace
+unresolved evidence. A previous Framework finding stays held when the offer
+disappears without conclusive evidence of remediation.
+
+For a confirmed fix, require a unique security KB for that release in a complete
+Microsoft advisory. Match its exact month and title to a successful installation,
+a subsequent boot and a separate positive Windows Update installed-state read on
+that build. A clean update search, OS registration and history delivery must agree
+within five minutes of the registration. Any pending download, partial install,
+later uninstall or conflicting update blocks confirmation. Check the previous
+offer identity and time whenever recorded. Older KB-only observations still
+require an installation after detection and a new scan after the last observation.
+The server remembers the latest Framework security offer receipt on the host,
+including replacements between ledger runs. An installation must follow that
+receipt. Removing a download preserves its last report time.
+
+The device supplies the installed-state evidence. A confirmation therefore
+applies only to the matching committed generation. Keep the offer, its identity
+and the original device clock. If the evidence expires, the finding returns to
+review. If the offer returns without conflicting history, reuse the original
+detection date. With another current product on the same pair, keep unmatched
+offers in the ledger even when the host has complete coverage. A CISA withdrawal
+still retires the pair.
+
+Deploy the migration before publishing the Windows agent. All three additional
+columns are nullable. `host_update_history.InstalledOnBuild` is replaced with the
+report, `hosts.LastFrameworkOfferUtc` records receipt of the latest offer and
+`host_kev_exposures.FrameworkConfirmedUtc` identifies a confirmed generation.
+Older reports cannot certify a fix. No patching decision reads these fields.
+
+Use `OsvEcosystem.ForPackage` for per-version joins. On Pop!_OS the optional
+`ubuntuArchive` must agree with the release and every contributing binary. The native
+dpkg inventory survives missing APT metadata. Ubuntu notice corroboration uses the
+shared advisory budget. The persistent cache cannot establish per-CVE applicability
+for a different source version or release.
+
+**Automatic KEV assessment.** Each five-minute refresh builds `KevApplicationIndex` from
+the current CISA catalogue and NVD's vulnerable application rules. Search every reported
+installation again, including additional copies. The order in which a title and an advisory
+arrive does not matter. A CISA product label alone yields a candidate for review. Require
+an unambiguous vendor and product, a usable version and applicable rule for a detection.
+Bare titles require corroboration from the installer publisher or a matching WinGet
+identifier from the same machine. The Windows agent can include `applicationPublishers`
+on a complete report. Bind each to its exact name, version and per-user scope, omit
+conflicts and discard previous publisher data when a version changes. Ignore installer
+placeholders such as `Unknown` when checking the vendor. Keep this evidence
+out of the integration payload and general suggestion requests.
+
+For Windows, the optional WinGet directory refresh downloads a single public
+source package every twelve hours, with hourly retries. It sends no inventory.
+Verify the Microsoft signer through the pinned Marketplace CA, the signed block
+map, manifest and SQLite bytes before opening a private read-only copy. The
+Marketplace leaf carries a critical Microsoft Application Policies extension
+that the Linux system chain builder cannot process. Validate the signing path
+with the WinGet-specific PKIX checker on all platforms. Both critical purpose
+lists must match the Marketplace code-signing profile. Reject unknown critical
+extensions, mismatched purposes and untrusted issuers. Keep the checks for
+rollback, future dates and directories three days old. Do not run anything from
+the package. Use only unique relationships, with matching title or Windows family.
+An outage never renews an older directory and cannot block the other feeds.
+
+Bind the optional Windows package evidence to the application receipt. A complete
+WinGet MSIX identifier must agree on name and exact version. The agent can also
+report Store or System signed package families and machine MSI codes verified in
+the Windows Installer registry. A manager must have its own identifier and a child
+on the same device. Its CLI version cannot stand in for the installer's build.
+Only an explicit product version rule can make a detection. Independent identities
+with no matching rule stay visible under `applications_without_rule` and keep the
+host pending. A conflicting dotted version in an MSI title cannot establish
+checked coverage. A rejected package family stays disputed for that primary
+title until the next application inventory. Its linked MSIX identifier cannot
+undo the rejection. Other verified package families remain usable.
+
+**Mapping decisions and exceptions have a scope.** General CVE discovery uses confirmed
+mappings. Prioritise untried, widely installed subjects and queue versions after any
+permitted exact confirmations in that pass. The automatic KEV index and the additional
+exact aliases in `KevProductIdentity` operate independently of that queue. Neither
+can create or confirm a mapping, override a reset or authorise a forced run.
+`CpeComponentIdentity` rejects known parent-product mismatches on confirmation and
+filters existing conflicts out of assessment queries, matching and enforcement. Keep
+the original mapping available for review. Unmodified, pre-receipt application rows
+can support explicit NVD decisions under their original 24-hour deadline. They never
+supply a mapping ID for patching or proof of closure. A receipt always takes precedence.
+`CveNotAffected` binds a decision to the reviewed vendor, product, CVE and matched installed
+versions. A new version or a repointed mapping does not inherit it. A legacy unbound decision
+needs review. Undo queues reassessment. A reviewer still supplies a reason and the session
+supplies the reviewer identity.
 
 **The AI is asked for a search term, never for a fact.** `ICpeSuggestionClient` — implemented on
 `AiUpgradePathResearchClient` so it reuses that type's per-provider dispatch rather than growing a
@@ -827,55 +986,51 @@ running assessment; that is why `/api/admin/vulnerabilities/cpe-dictionary` has 
 `location` with a 180s read timeout, since the general `/api` block's 60s would turn a correct
 31-second wait into a 504.
 
-**An hourly pass keeps KEV news fast, and it is not a second assessment.** `KevCheckBackgroundService` sends
-`RunVulnerabilityAssessmentCommand(KevCheckOnly: true)` every hour: it refreshes the catalogue, and for each CVE CISA newly
-lists it puts every version of a confirmed product with the same vendor and product (exact, letters and digits only) at the head of the NVD queue,
-then assesses that slice. It skips while the full run is going, because both write the same CVE rows, and it never moves
-the coordinator's clock, so it cannot push the daily run back. A listing whose product has no confirmed mapping waits for the
-mapping, as before. A finding's "Kintsugi first saw it" is the CVE row's `CreatedAtUtc`.
+**Catalogue integrity and coverage.** The hourly KEV check and full run share the catalogue
+validator. It rejects missing entries, count mismatch, malformed or duplicate CVEs, release
+rollback, release times more than five minutes ahead and a withdrawal of more than 1% of the
+previous catalogue, allowing at least one.
+Investigate a rejected withdrawal against the publisher before accepting a changed baseline.
+A failed validation retains the previous flags and timestamp. The next valid catalogue enables
+the native worker. The hourly check can also prioritise newly listed products in the CPE queue.
 
-**"Are we impacted by this CVE?" answers yes or no, and a no has to be proved.** `GET /api/admin/vulnerabilities/impact/{cveId}`
-(`GetCveImpactQueryHandler`, shown at the top of CVE Reporting) says IMPACTED for a real match (an application, the operating
-system, a package, or an open non-stale CrowdStrike finding) with basis `confirmed`, and for anything it cannot rule out with
-basis `assumed` and one reason per missing condition. It says NOT IMPACTED (`checked`) only when all four hold: the CVE row
-exists and NVD has scored it; CISA names a vendor and product for it; a *confirmed* `CpeMapping` covers that vendor and product
-(same vendor, product equal or one a prefix of the other, at least four characters); and that mapping's last assessment ran
-without error after Kintsugi first saw the CVE (`CreatedAtUtc`). There is deliberately no list of known blind spots: a product
-nobody tracks fails the third condition by itself, so IIS, a .NET runtime or a firmware flaw is a yes until the agent reports
-it. The cost is false alarms for a brand-new CVE until NVD scores it; the panel says "assumed" so they can be told apart. A CVE
-Kintsugi has never seen is a yes too. The web mapper reads any unknown basis as assumed and believes a no only with basis `checked`.
-`ImpactRule` is that rule in one place, used by the single check and by `GET /api/admin/vulnerabilities/impact` (the Recently listed tab: CISA's last 14 days, one read of the matches and mappings for every row, confirmed first), so the two cannot disagree.
+**The impact card requires evidence for a negative.** CISA positives come from the same
+committed detection generation as the backlog. VulnCheck-only positives need current inventory
+and fresh version proof. A checked negative requires complete coverage, a known and scored CVE,
+an exact normalised vendor and product and successful checks of every installed version since
+the CVE was first recorded. A prefix match, one recently assessed version or a historical match
+without an installation cannot establish the verdict. Insufficient evidence stays unverified.
 
-**A KEV entry cannot tell you whether you are affected.** CISA's catalogue is a CVE id, a vendor, a
-product and a due date, with **no version ranges at all**. So `KnownExploited` is only ever an
-overlay on a match NVD's ranges already produced; scanning the inventory for KEV's product names
-instead would flag every host running any version of a named product, patched or not. The two
-sources also write to disjoint halves of `Vulnerability` — `ApplyKevEntry` and `ApplyNvdRecord`
-never touch each other's fields — because a CVE can reach the table from either one first. A failed
-KEV fetch withdraws nothing: "the download failed" and "CISA no longer lists this" are different
-facts and only the second may clear a flag.
+**Operating systems need a specific release.** Windows needs a matching build and update
+revision. A system or release change invalidates previous software receipts until the new
+inventory arrives. Native Windows reporting checks the
+affected Microsoft product and fixed build, retaining the KB when available. Ambiguous product
+editions, optional components and release channels stay unknown. The build alone decides an
+advisory whose title or MSRC component tag names inbox Windows code, e.g. "Windows Remote
+Desktop", "MSHTML Framework" or "Desktop Window Manager" (`InboxComponentTags` in
+`WindowsKevClient`). Every tag must be on that list and the title must not name an optional role
+(IIS, Hyper-V, Active Directory, WSUS, DNS Server), so "Microsoft Windows" alone is not enough. IIS
+advisories need the agent's `IIS-WebServer` reading, so a scanner that reads only the build can list
+an IIS CVE that stays a component gap here. When the agent reports IIS as not installed the gap is
+`component_absent` ("build vulnerable, component absent"), never a negative: it cannot close a
+finding. CVE-2026-105519 is the case: Microsoft's FAQ needs "an affected IIS application" using ASP.NET
+Forms authentication, and its only fix outside IIS is Visual Studio's IIS Express. Linux distributions use the
+os-release ID and version. A package finding still requires the exact distribution, source
+package and installed version.
 
-**Coverage this feature does not have is a first-class number, not an omission.** An application
-with no confirmed CPE has not been assessed at all, and a screen listing only what it matched would
-read as a clean bill of health — the failure the eleven unsynced Vanta resource types exist to
-avoid. So `VulnerabilitySummaryDto` carries `UnmappedSubjectCount` and `UnassessableHostCount`
-beside the findings, and an empty findings table distinguishes "nothing found" from "nothing looked
-at".
-
-**Operating systems go through the same queue, and coverage differs sharply by platform.**
-`OperatingSystemSubject` resolves an identity and a version and deliberately *not* a vendor or
-product — a table of `macOS → apple:macos` guesses here would be the same unchecked second opinion
-the mapping queue exists to prevent. macOS needs nothing from its agent. Windows needs the build's
-update revision, and **refuses to assess without it** rather than assuming `.0`: NVD matches on the
-revision, so `10.0.22631.4317` answers 1355 CVEs where `10.0.22631.6000` answers 793 and `.0` would
-report nearly all of them against a patched machine. Linux needs os-release's `ID` and `VERSION_ID`,
-because `PRETTY_NAME` is prose. One limit no agent release fixes: NVD's coverage of a Linux
-distribution *as an operating system* is thin — `canonical:ubuntu_linux:24.04` answers 25 CVEs
-against macOS 14.5's 1138 — because the real Linux surface is per source package and lives in the
-distributions' own trackers. Those are now reachable — the Linux agent reports its dpkg/rpm
-inventory and the package stage below asks OSV about it — so the *release-level* answer here
-remains thin while the useful one comes from packages.
-
+**Vendor evidence where NVD cannot match.** NVD lists Chromium CVEs against Google Chrome only, so
+Edge never matched one. Microsoft's monthly CVRF lists each Chromium CVE it ships under "Microsoft
+Edge (Chromium-based)" with the fixed Edge version, Stable and Extended Stable separately, so the
+Windows evidence pass also requests Google's KEVs (the OS path still reads Microsoft's only). An
+installed "Microsoft Edge" is affected below every channel's fix and not affected at or above all
+of them; in between the channel is unknown and the pair stays open, and a listing without a fix
+(Microsoft's 2021 entries) is no evidence at all. WebView2 shares Edge's CPE but never borrows this
+evidence. Source `msrc-edge`. `KevVendorBulletins` holds the rare KEV whose NVD configuration
+contradicts its vendor: CVE-2019-11634 lists only Citrix Receiver 4.9 CU6, the fixed build, so
+every Receiver 4.x line before 4.9 is decided from Citrix's bulletin instead (source `vendor-kev`).
+For a later Receiver the bulletin answers "undecided", which replaces NVD's literal "not affected":
+upgrading to 4.9 holds a finding made on 4.8 with its clock, never closes it. Neither path supplies
+a patch target or a mapping.
 
 **A run reports what it is doing, and a run can be stopped — neither of which the Vanta
 coordinator this one was modelled on needs.** A sync there is one call over in seconds; a run here
@@ -911,39 +1066,47 @@ composes its message out of the progress the coordinator was already holding —
 checking Linux packages, after 412 of 4000." The client reads `lastRunCancelled` *first*, because
 null `lastRunSucceeded` is also what "nothing has run since this server started" looks like.
 
+### Signed Windows user versions and rollback
+
+Deploy the API and its `GuardSignedUserCopies` migration before publishing
+the Windows agent. The optional `windowsPackageInventory.signedUserCopies` list describes additional
+installed user versions for existing titles. Only a complete scan with an
+explicit list can confirm that a previously observed version is gone. Preserve
+each missing version as held during a partial read, even when the same title
+and CVE remain current on a different version. These copies have no patch ID.
+
+While any current or held product needs this evidence, the singleton
+`patching.kev_exposure_refresh` row has `SignedUserCopiesUtc` equal to
+`SyncedAtUtc`. Use a rollback image that understands both fields and leave
+the migration in place. An older writer fails the
+`CK_kev_refresh_signed_user_copies` check and rolls back its entire refresh,
+including proposed deletions of findings and clocks. The last valid reading
+expires normally. Restore a compatible API to resume reporting, then check
+the refresh timestamp and the first-seen dates of the retained pairs. Never
+clear the marker by hand. A compatible refresh releases it when the last
+protected finding closes. Only then can the schema be downgraded.
+
 ### Fixing and containing a finding (IP-1263)
 
 The CVE Reporting detail panel answers two questions per CVE: *is Kintsugi fixing this, and if not, what should an
 administrator do?* Everything below is computed on read from current fleet state, never stored, because every input
 (inventory, signatures, forced runs, failures, maintenance) changes under it. The one stored thing is the AI draft.
 
-**Which CVEs are forced automatically: known-exploited or Critical.** `PatchKnownExploitedCommand` (name kept)
-now also forces any CVE with a CVSS base score of `CriticalScore` (9.0) or more, from any CVSS version, derived
-scores included (`GetCriticalAsync`; an unscored CVE is not Critical). The clock is two days (`ScheduleFirst`)
-from NVD's published date, as a KEV's is from CISA's date added; no date means already late. It covers apps **and**
-the OS (Windows PCs and Macs, never Server, never Linux), the same as KEV forcing. That was Shane's call
-(18 Dec 2026), knowing that most Patch Tuesdays will now force an install and restart on PCs still behind two days
-after publication. The timeline names the requester `CriticalRequester` unless a due KEV matches the same
-(subject, version), when `Requester` wins. Every other rule is unchanged; the facts the planner shares with the
-pass (`Passing`, `IsScriptFault`, `IsReachable`, `OperatingSystemRunName`) live in `ForcedRunRules`, so the panel
-cannot promise a fix the pass would not raise.
+**Automatic patch eligibility.** `PatchKnownExploitedCommand` considers a CISA KEV only
+after its current detection on that device is older than 48 hours. Exactly 48 hours remains within
+target. A VulnCheck-only listing or a non-KEV critical CVE needs a known listing or publication
+time respectively. Neither can override the device clock on a CISA KEV. The panel shows the
+per-device rule in place of a fleet-wide date. Eligibility does not mean a patch has run.
 
-**Per host, one status, the first rule that matches** (`CveRemediationPlanner`, `RemediationStatus`). The order is the
-point. Applications: managed elsewhere (Kintsugi must not touch what it does not own) > maintenance > an unexpired
-run (`PatchNowRaised`; after maintenance because a run raised before it began will not be acted on) > per-user
-install (no agent is served its upgrade, whatever research found) > no path (`NoUpgradePath` when research found
-none, else `NotResearched`) > unsigned > the script's own failing > an update waiting (`PatchingOnSchedule`, or
-`Offline` when unseen for a day) > `NoFixYet`. Operating systems: maintenance > raised run > Linux
-(`DistributionUpdates`) > not Windows/macOS (`NoUpgradePath`) > Server (`ServerWindow`) > a full disk > update
-waiting > `NoFixYet`. A Linux package is one `DistributionUpdates` line with its host count. **Patchable** is
-`PatchNowRaised`, `PatchingOnSchedule`, `DistributionUpdates` and `Offline`; every other status needs containment.
-The planner reads each source once and answers for many CVEs (`// shortcut:` fleet-wide rows per call, fine at a few
-thousand hosts); the panel asks for one, the draft pass for all automatic ones.
+**Remediation uses the committed CISA detections.** `CveRemediationPlanner` joins each product
+to that specific host and installed version. A withheld detection contributes no target. A Linux
+package or another confirmed exposure without a verified fix needs review. Incomplete coverage
+is disclosed. Other CVEs retain the general inventory planner.
 
-**Patch now for any CVE** (`POST /api/admin/vulnerabilities/{cveId}/patch-now`, `RequestCvePatchNowCommand`): raises
-a `ForcedPatchRun` for each (host, subject) the planner puts in `PatchingOnSchedule` (so never an unsigned script,
-a host in maintenance, or one that already has a run), on the timeline under the administrator's name from the
-session. The run carries no script, as always.
+**Patch now for a KEV** checks the exact signed application path or eligible OS update, current
+proof and target. The authenticated administrator can act before the deadline. The forced run
+retains the CVE and authorisation mode for pickup. The agent still checks its own work list and
+signature. The separate general Patch now action keeps its existing operator controls.
 
 **Containment steps are rules from facts** (`ContainmentRules`): CISA's required action and due date, then one step
 per non-patchable status present (what to do about *that* reason), then one step chosen from the CVSS vector's
@@ -980,9 +1143,9 @@ the distributions both key on source packages. The agent reads `${source:Package
 parses rpm's from `%{SOURCERPM}`. Reporting binary names would under-report nearly everything
 while looking like it worked.
 
-**A package needs no mapping queue, unlike an application.** A CPE has to be confirmed by a human
-because "slack" could be Slackware; a distribution's own source-package name is unambiguous, so
-packages produce findings the moment they are reported. That also means a Linux-only fleet has
+**A package needs no mapping queue.** OSV uses the distribution, source name and exact
+installed version. An independently supported finding can be reported as soon as the
+assessment succeeds. That also means a Linux-only fleet has
 real coverage with zero confirmed `CpeMapping`s — which is why `VulnerabilitySummaryDto` carries
 `AssessedPackageCount` and the screen's "nothing looked at yet" test reads both.
 
@@ -993,12 +1156,24 @@ which is the good failure: it is how a distribution OSV does not cover (Fedora) 
 stated gap rather than as a clean host. Since that 400 fails the *whole* batch, batches are built
 per ecosystem so one unsupported distribution cannot take every other host's answer with it.
 
-**Most OSV identifiers name their own CVE; the ones that do not are cached forever.**
-`UBUNTU-CVE-2024-2511` needs no lookup (`OsvAdvisory.CveFromIdentifier`), but `USN-7980-1` stands
-for twelve CVEs and `RLSA-2022:7288` for two, and only their records say so. `osv_advisories`
-caches the answer including "no CVE at all", which is a real case for a distribution-only
-advisory and would otherwise be re-fetched every run. The CVE id is read from OSV's `upstream`
-field — `aliases` is read too, but every record checked carried them in `upstream`.
+**Incomplete OSV responses stay pending.** Follow bounded continuations for each package and
+reject malformed or missing results. A directly named CVE can stand on its own. Multi-CVE
+notices require corroboration for individual CVEs. A partial response may add independent
+positive evidence but cannot clear old matches or certify a negative. Batch persistence,
+assessment status and successful counts must agree. A failure detaches pending changes before
+the next batch. Prioritise never-assessed versions and keep failures visible.
+
+The next Linux agent differentiates a successful empty scan from failed, malformed or truncated
+inventory. Failed scans keep the last inventory and invalidate its receipt. Older empty or
+limit-sized reports cannot clear packages. Older nonempty lists can populate ordinary package
+inventory but cannot certify its completeness or a removal. A recent individual dpkg
+version with corroborated release evidence can establish a positive. With no dated receipt
+this requires an original, recent Ubuntu report, three agreeing release markers and
+unchanged rows. The package manager must match the distribution.
+The agent reads installed dpkg source versions,
+RPM source versions with epoch and a read-only Alpine inventory. System Flatpak and Snap
+inventory has a separate completeness flag. Missing managers can yield an empty list, while
+an unreadable installed-app listing cannot erase previously reported software.
 
 **A CVE found only through a package would otherwise have no score, so one is computed.** OSV
 answers "this version is affected" and carries the advisory's CVSS *vector*; the base *score* is
@@ -1023,10 +1198,10 @@ and two analysts can reach different vectors for one CVE. Only v3.0 and v3.1 are
 needs a MacroVector table and v2 is a different formula, and for either the score stays null
 rather than being guessed.
 
-The fetch that supplies the vector is **demand-driven**: an identifier that names its own CVE and
-whose CVE already has a score costs nothing, and every fetch is cached in `osv_advisories`
-permanently, so the expense shrinks each run. `OsvFetchesPerRun` bounds it because these are
-sequential where the batch query is not.
+The advisory lookup limit of 1,500 distinct attempts applies across all batches in a run.
+Validated nonempty cache entries are reusable for up to seven days with a matching revision
+and one day without one. Revalidate changed revisions. A missing optional score cannot
+invalidate an independently established CVE. A failed required lookup leaves the package pending.
 
 **A CVE row is upserted once per OSV batch, because the save is once per batch.** This stage
 commits per batch where the NVD stage commits per pair, and `UpsertCveRowsAsync` finds an existing
@@ -1396,33 +1571,17 @@ work list and `is_patchable` still verifies the signature against the key pinned
 forced run cannot make an unsigned script runnable. Do not add a script, a signature, or a "skip the
 check" flag to this shape; the admin UI disables the button on an unsigned row instead.
 
-**A known-exploited or Critical application is forced without anyone asking** (IP-1120, the "KEVs down" priority;
-Critical added by IP-1263, see "Fixing and containing a finding").
-`KnownExploitedPatchBackgroundService` runs `PatchKnownExploitedCommand` hourly: every installation at a
-version with a due CISA KEV or Critical (CVSS 9.0 or more) match (`GetApplicationCveMatchesAsync` narrowed to the
-due CVEs, so only what NVD's ranges say is affected) whose path is signed and behind (`InstallationPatchStatus.UpdateAvailable == true`, `Signed`, and
-`Platform` for the run) gets a run, on the timeline as `PatchKnownExploitedCommand.Requester` (or `CriticalRequester` when only a Critical CVE
-caused it; KEV wins when both match). Before that, an
-NVD/CISA KEV with a fix waiting sat until the host's own cycle, which the person at the desk can delay; only
-the KEV backlog counted it. Five rules, each in the handler's remarks: only a CVE CISA listed (or, for Critical,
-NVD published) more than `ScheduleFirst` (2 days) ago, so the scheduled cycle and Chrome's own updater get the first go; never unknown or
-current (nothing to run; they stay in the backlog as the "why is it still open" cases); not in maintenance or
-unseen for a day (it gets one within the hour of checking in);
-one run per (host, application) a day, collected or not, which is also the daily retry; and not while an
-AI-written script's own failure is outstanding for that (host, application). That last one hands the problem to
-the repair drafter, which takes KEV applications first, and signing the repair clears the failure, so the next
-pass forces the fixed script. A passing cause and a package manager's failure are still forced.
+**Forced runs require proof at scheduling and pickup.** `AutomaticPatchGuard` checks the
+host, inventory receipt, enabled assessment, current catalogue, confirmed mapping, version
+proof and proposed target. A numeric target must clear a common exclusive upper bound across
+the affected alternatives. CISA also requires that same host, product, version and CVE in
+a current native reading. A held match, a per-user copy or a reporting alias cannot authorise
+a run. Recheck the signed and served path when the agent collects it.
 
-**The operating system too, on Windows PCs and Macs** (Shane, 10 Dec 2026, knowing it restarts them). A host whose
-build matches a due KEV or Critical CVE (`GetOperatingSystemCveMatchesAsync` against `OperatingSystemSubject.Derive`,
-the Hosts list's own pairing) and reports `OperatingSystemUpdateAvailable == true` gets a run named `Windows` or
-`macOS`: the name Patch Health's Patch now sends and each agent's `run_forced` reads as "install the OS update". On
-Windows it installs and the restart follows the restart policy, as that button's does. On a Mac it installs only
-with somebody at the screen (`patch_cycle::forced_work`, macOS agent): on Apple silicon the install waits for the
-volume owner's password, and that prompt has no timeout. An older macOS agent drops the OS from every forced run,
-so there the run does nothing. Never Windows Server (the Windows agent never updates one unattended either), never
-Linux (its root service installs OS updates unattended already), and not while the host's outstanding OS failure
-is a full disk.
+Maintenance, reachability, duplicate suppression, script failures and disk-space rules still
+apply. The automatic pass skips detected servers, including applications on a server. A
+server uses its own mode, maintenance window or an explicit administrator action. Windows
+workstations and Macs need a pending OS update that satisfies the same proof rules.
 
 The agents' half — the third `patch_cycle` entry point, why it keeps the five-minute warning that
 `run_now` skips, and why it does not register a completed cycle — is in `clients/CLAUDE.md`.
@@ -2505,20 +2664,70 @@ are excluded from device totals. `found_at` and `first_seen_at` share the first 
 exposure. The product, installed version, CVSS vector, asset status and last check-in help investigate it.
 CISA's due date is reference information. Reserved scanner fields stay null or false for wire compatibility.
 
-`KevExposureBackgroundService` reconciles current installations against stored assessments every five
-minutes. `RecordKevExposuresCommand` reads the generation marker, coverage, matches and held detections
-in one PostgreSQL repeatable-read transaction. A concurrent mapping reset is visible either to every
-query or to the next refresh. The worker publishes only after committing the rows and marker together.
-Continuous detections keep their clocks. A verified closure ends an episode, so a recurrence starts a new
-one. A missing, failed or stale assessment of a confirmed installed version blocks a closure on that
-host, even when another version has a healthy result. This includes supported OSV package triples.
-Resetting a confirmed mapping keeps installed copies pending through re-suggestion, until a reviewer
-excludes the title or a replacement assessment completes. Never-mapped titles remain outside coverage.
-The worker withholds a zero while an assessment is pending. For a blocking application KEV match,
-the warning gives an assessment ID and reason without device names or raw upstream errors.
-A failed version write discards the tracked
-assessment and its matches together. A successful zero has a marker too. Check `source_ok`, `synced_at` and `valid_until` before
-using a reading. It expires after 15 minutes or when the catalogue reaches three hours, whichever is sooner.
+`KevExposureBackgroundService` reconciles current installations, their coverage,
+detections and device clocks in one PostgreSQL repeatable-read transaction. It commits
+the generation before publishing. The next pass is normally due five minutes after
+the committed timestamp. Allow up to 30 seconds for delivery when expiry is close.
+If the reading lasts less than four minutes and 30 seconds, check again by its expiry.
+Startup, the recurring worker and the transactional write guard use the same schedule.
+Publication and the daily snapshot consume time within the interval.
+
+Keep a still-valid reading when the same CISA catalogue would give its replacement
+the same imminent deadline. A redundant notification can consume the subscriber's
+next permitted read. Within the final 30 seconds retry after 15 seconds or at
+expiry, whichever comes first. A failed attempt with no future schedule waits
+five minutes. No scheduling change extends validity.
+
+`SoftwareInventoryReceipt` records the last application,
+package and OS reports separately. Heartbeats cannot refresh those timestamps. Inventory
+expires after 24 hours. Older agents without profile evidence cannot certify complete Windows
+inventory. Windows agents report additional versions and whether every user profile
+could be inspected. Additional copies are reporting evidence only.
+
+For registrations predating receipts, a successful Windows quality update with the
+same full build, a subsequent boot and a contemporaneous registration can establish
+the observed build. Use the earliest timestamp and reject newer conflicting operations.
+This evidence can support a detection but cannot authorise a patch or verify a closure.
+Expired inventory is checked separately against current advisories. Those candidates
+are visible only for review and cannot change a detection clock.
+
+The normalised serial and CVE identify an open device clock. The database stores a digest
+of the serial on that clock so replacing the host row cannot reset it. A verified closure or
+catalogue withdrawal ends the episode. A new detection after closure starts again. An orphan
+clock survives up to 30 days without a managed host. An incomplete reassessment can hold
+previous evidence for reconciliation without reporting it as a current finding. A current
+match for another product does not silently clear that held product.
+
+**Reading the feed.** Check `source_ok`, `synced_at`, `valid_until`, `partial` and the
+`assessment_version` together. The current method is `native-advisories-v3`. The deadline
+is exclusive and no more than 15 minutes after sync. Earlier catalogue, advisory, assessment
+or inventory expiry takes precedence. An expired or unavailable reading never certifies zero.
+An explicitly partial generation with no current managed detections returns `source_ok=false`
+and coverage where available. A partial positive is useful for investigation but insufficient
+for compliance scoring. A missing coverage block means unknown coverage.
+
+`coverage.assessed_devices` counts devices with at least one successful check. This
+denominator cannot establish full device coverage. Compare applications, operating systems
+and packages with the corresponding assessed installation counts. Device reasons overlap.
+Also review unmapped and suggested titles, explicit exclusions, unresolved advisories,
+unidentified hosts, held findings and uncertain findings. The rows contain the installed
+version and evidence source, plus the vendor's fixed version and KB when available.
+
+In v3, `screened_applications` counts automatic catalogue searches including earlier
+inventory. `unidentified_applications` records unresolved product identities.
+`assessed_applications_without_mapping` and `applications_without_rule` are overlapping
+subsets of current checks. A missing rule cannot prove remediation.
+`history_checked_windows_builds` is part of assessed operating systems.
+`observed_packages` is additional to packages from complete reports.
+`last_known_only_devices` excludes devices with any current check.
+`last_known_applications`, `last_known_operating_systems` and `last_known_packages`
+are separate from the corresponding current checks. Retain the method with every
+historical point so a coverage change cannot appear as remediation.
+Earlier candidates always carry their earlier-inventory label, even with no completed
+version checks. A failed package scan can reuse only the last intact report for
+historical review. A replacement by an older agent breaks that association.
+Pre-receipt Ubuntu rows require matching release evidence even for historical review.
+
 When configured, `KINTSUGI_KEV_TOPIC` names a Pub/Sub topic. The worker publishes a refresh hint after
 commit containing only the event type and timestamp. Subscribers still need authenticated API access
 and periodic reads for recovery.
@@ -2920,11 +3129,20 @@ Each device is ranked by distinct open CISA KEVs. Re-enrolments link to the most
 An unavailable reading returns HTTP 503 for this list. Remediation keeps unrelated tasks available
 and marks its device count unavailable when `devicesValidUntilUtc` is missing or has passed.
 
-The daily record in `native_kev_backlog_snapshots` is unique per policy and UTC date. The worker checks
-the clock after reading the detections, including a second day check if the read crossed midnight.
+The daily record in `native_kev_backlog_snapshots` is unique per policy, assessment method and UTC date.
+The stored series key includes the method from v3 onward. The public `basis` stays the 48-hour policy.
+An upgrade can replace a different method's live marker on its first pass without waiting for the
+five-minute interval. The new timestamp must be strictly later than the old one. Use one active writer
+version during deployment and verify both the live method and the daily point. On rollback a
+compatible server can wait up to one interval after its evidence loads before replacing the marker.
+See [signed Windows user versions and rollback](#signed-windows-user-versions-and-rollback).
+The worker checks the clock after reading the detections, including a second day check if the read crossed midnight.
 The legacy `kev_backlog_snapshots` table is unchanged. An older API can still read its own history
 after a rollback, and both policies can record a point on the day of the switch. There is no backfill.
-Today's point is calculated at read time and is unavailable while the reading is stale or incomplete.
+A partial positive can appear as today's observed count. Withhold the zero when coverage
+is incomplete. Only complete points from the same method can contribute to comparisons and
+a forecast. Do not join a trend across a missing date.
+
 The Autonomy screen refreshes the backlog every minute and hides the point at `validUntilUtc`
 even if a request is in flight or offline.
 `GET /api/admin/autonomy/v2/exposure-report` and its CSV provide CVE detail. Both JSON responses identify
@@ -2932,7 +3150,7 @@ the policy with `basis`. The versioned admin paths keep older dashboards from la
 the former policy. Reload already-open tabs when switching releases. Age bands count serial and
 CVE pairs, severity bands count CVEs and the headline counts unique serials. `ExposureReport.ZeroBy`
 requires at least seven comparable points over the last 30 days and a falling trend. Coverage depends
-on confirmed mappings, identifiable operating system versions and supported package ecosystems.
+on product evidence, identifiable operating system versions and supported package ecosystems.
 
 **KPI band history (change it here, every time).** A snapshot stores only the value, so changing a band recolours all
 of history: the trend charts (`autonomy_screen.dart`, `autonomy_report.dart`) draw today's green as the target line across
@@ -3212,6 +3430,58 @@ hashed before it is stored, must start like a zip, and is refused when its hash 
 library. A package is immutable: a newer driver is a new package, and pointing printers at it re-signs them. One in use
 cannot be deleted, and the foreign key says the same. The upload route raises both `RequestSizeLimit` and the
 multipart body limit (128 MB by default) to just over nginx's 200 MB ceiling.
+
+## Wi-Fi networks: pushed to every platform (IP-1266)
+
+The Wi-Fi screen (`AdminWifiNetworksController`, `Kintsugi.Application/Wifi/`) keeps Wi-Fi networks on Windows, macOS and
+Linux devices, replacing the three NinjaOne Wi-Fi scripts. A `WifiNetwork` is an SSID, its security and passphrase,
+a hidden flag, three platform flags, who gets it (`Everyone`, or the pilot list `AssignedHostIds`) and the SSIDs it
+`Replaces`. Each agent fetches its networks at the hourly timer check-in (`GET /api/wifi-networks`), writes, adopts or
+corrects the profile, and reports (`POST /api/wifi-results`). The agents' halves are in `clients/windows-agent/CLAUDE.md`,
+`clients/macos-agent/CLAUDE.md` and `clients/linux-agent/CLAUDE.md`, and what the three share is in `clients/CLAUDE.md`.
+It is the Printers design again (above), so only what differs is written here. Real SSIDs and keys are entered through the
+screen and live in the database only: this repository is public, so tests use `Example Corp Wi-Fi` and the like.
+
+**What the agent acts on is signed at save, and who gets it is not.** `WifiNetwork.Signature` covers
+`WifiNetwork.CanonicalTextFor` (`kintsugi-wifi-v1`, the id, the revision, SSID, security word, **passphrase**, hidden or
+broadcast, and the sorted replaces), made by `SaveWifiNetworkCommand` on every save and never when served. The agent
+rebuilds the text and checks it with the key it pinned at enrolment, so a database edit cannot plant a rogue SSID or key on
+the fleet. The passphrase is inside the text on purpose: it is what an attacker would most like to change. The id and the
+revision are inside it so a signed network cannot be replayed as another, or rolled back to an older revision.
+`WifiNetworkTests.TheSignedTextIsFixed` and each agent's `the_signed_text_is_the_servers` pin the same two vectors. The
+platform flags, `Everyone` and the pilot list are not signed: the worst an edit there does is put an approved network on
+another device. `Revision` rises by one exactly when the SSID, security, passphrase, hidden flag or replaces set changes,
+because that is what an agent rewrites a profile for; rewriting the network a laptop is joined to can drop it.
+
+**One function says who gets a network, and the report is trusted only for what it says.** `WifiAssignment.ServedTo`
+(not removed, not Windows Server, the platform bucket's flag on, signed, and `Everyone` or on the pilot list) is read by the
+agent's fetch, the screen's counts, the per-network device list and the host panel, so they cannot disagree. Unlike
+printers there is no "kept" rule: taking a device off the list while `Everyone` is off removes the network from it.
+`ReportWifiResultsCommandHandler` records a result only for a network that device is served at that moment, and deletes its
+rows for networks it is not, so an agent cannot record a network onto itself; the agent reports on every run, even with
+nothing served, which is how those rows clear. `joined` is `true`, `false` or `null` (could not tell): only `true` stamps
+`LastJoinedUtc` and `LastJoinedRevision`, and the others leave them, which is what "joined on this version" counts. A device
+reports only whether it is joined to a managed network, never the name of any other network it can see.
+
+**The passphrase is write-only and a plaintext column.** The database is not a secret store here (`ScriptSecret`,
+`GitHubSettings`). No admin DTO has a passphrase property (`NoAdminDto_HasAPassphrase` serialises each); the one DTO that
+carries it, `AgentWifiNetworkDto`, reaches an agent's own fetch over mutual TLS. On an update a blank passphrase keeps the
+stored one, which is why the dialog's password boxes start blank. The command, the request and the agent DTO write their
+own `ToString`, because a record's generated one prints every property. Nothing here logs a request or response body:
+`ExceptionHandlingMiddleware` logs only the method and path, validation messages never quote a value, and nginx's
+`access_log` has no body format. Keep it that way; a new logging middleware must skip `/api/wifi-networks` and
+`/api/admin/wifi-networks`. An agent replaces the passphrase with `[passphrase]` in anything it keeps or reports.
+
+**Open and enterprise networks are not offered, and the security type crosses as a word.** `WifiSecurity` is the PSK
+family only: `Wpa2Personal`, `Wpa3Personal`, `Wpa2Wpa3Personal`. Open is refused outright, because a managed laptop that
+auto-joins an open SSID can be lured onto a lookalike network. 802.1X waits for a design of its own (a per-device EAP-TLS
+certificate and a RADIUS server) and cannot be tested without a RADIUS server to test against. The enum crosses by
+member name, as `PrinterInstallState` does, so an agent that does not know a word fails only that network and a later
+Enterprise member breaks no older agent. A Mac without MDM cannot join a WPA3-only network, which the dialog says.
+
+**An SSID is unique ignoring case, and that is a `lower(ssid)` index.** A Windows profile is named by its SSID and those
+names ignore case. EF's fluent API cannot express an expression index, so the `AddWifiNetworks` migration creates it with
+SQL and the model snapshot does not list it; `FindBySsidAsync` is what turns a clash into a 409 before the index can.
 
 ## Verifying a server-written upgrade script
 
@@ -3522,23 +3792,21 @@ the CrowdStrike page under Vulnerabilities and FALCON_MISMATCH are gone; the mig
 stored findings with it). The Falcon API client, host tagging and the sensor install stay, and so does Settings > CrowdStrike
 (`FalconSettings`; its sync columns and `Enabled`/`GraceHours` are unused and kept only to avoid a second migration).
 
-- **What a device's page shows** (`GET /api/hosts/{id}/exploited`, `GetHostExploitedQuery`, admin session): the CVEs CISA or VulnCheck list
-  that Kintsugi finds open on that device, from the same per-installation read the KEV backlog uses
-  (`HostCveExposure.LoadOpenExploitedAsync(..., includeVulnCheck: true)`: applications and operating system from both lists, Linux
-  packages from CISA's only). Each row names who listed it and the earlier date. **shortcut:** the read loads every host's installation
-  status, so it is not for a hot path.
+- **Device detail.** `GET /api/hosts/{id}/exploited` reads CISA detections from the committed
+  generation for the managed serial. A separate host-scoped query can add VulnCheck-only
+  matches with fresh inventory and positive version evidence. The listing dates remain
+  distinct from `detectedUtc`, the CISA clock. The response includes coverage state and expiry.
+
 - **"Are we impacted?"** and the Horizon alerts no longer have a CrowdStrike source: a CVE is "found on this fleet" only through
   Kintsugi's own matches. `exprt_rating` on a vendor alert is always null.
 - **Priority KBs are gone.** `GET /api/priority-updates` still answers (agents call it) but always with an empty list: the KBs came
   from CrowdStrike's remediation text. An operating system behind on an exploited CVE is still updated first through
   `PatchKnownExploitedCommand`'s forced run.
-- **Browsers** (`POST /api/browser-updates`, agent identity, in nginx's exact-match regex): a Chrome or Edge on the host is listed
-  when (1) an administrator opted in to it (`FalconSettings.BrowserUpdateApps`, off until chosen, still edited in Settings >
-  CrowdStrike), (2) no other tool patches it (the managed applications list, a block list and never an approval), (3) its installed
-  version has a CISA-listed or VulnCheck-listed exploited CVE (an application CVE match on that exact version), and (4) it is behind the
-  newest version its upgrade path knows (`UpgradeStatusDto.LatestVersion`, which must parse as a version). The target is that
-  newest version: neither list names a fixed version. The Windows agent does the rest (see "Applications in known-exploited
-  findings (browsers)" below).
+- **Browser updates.** `POST /api/browser-updates` is an agent-identity route. It requires
+  administrator opt-in for Chrome or Edge, a current served installation, no external owner,
+  a single consistent target and proof that the target clears the affected version range.
+  The same CISA device clock and VulnCheck-only listing rules as automatic runs apply.
+  The browser uses its own updater. No script is served by this route.
 
 ## Installing a missing security agent
 

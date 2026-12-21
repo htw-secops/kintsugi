@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "fixed",
+      "text": "CVE Reporting keeps verified Microsoft 365 Apps fixes when Microsoft publishes a newer build. It can also check a newly reported installation automatically when the publisher, product ID, language and build agree."
+    }
+  ]
+}

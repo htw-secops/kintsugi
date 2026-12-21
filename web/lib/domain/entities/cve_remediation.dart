@@ -18,7 +18,8 @@ enum RemediationStatus {
   perUserInstall,
   serverWindow,
   diskFull,
-  noFixYet;
+  noFixYet,
+  reviewFix;
 
   /// A Kintsugi fix is on its way. Everything else needs containment (`CveRemediationPlanner.IsPatchable`).
   bool get isPatchable =>
@@ -51,13 +52,17 @@ class CveRemediation extends Equatable {
     required this.references,
     required this.draft,
     required this.draftExpected,
+    this.usesDetectionClock = false,
+    this.coverageIncomplete = false,
   });
 
   final String cveId;
 
-  /// Known-exploited or Critical: the hourly pass raises Patch now.
+  /// Eligibility still requires current evidence and a verified fix.
   final bool automaticallyForced;
   final DateTime? forcedFromUtc;
+  final bool usesDetectionClock;
+  final bool coverageIncomplete;
   final List<SubjectRemediation> subjects;
 
   /// Hosts a Patch now would act on.
@@ -75,6 +80,8 @@ class CveRemediation extends Equatable {
         cveId,
         automaticallyForced,
         forcedFromUtc,
+        usesDetectionClock,
+        coverageIncomplete,
         subjects,
         patchNowHostCount,
         needsContainment,
@@ -103,7 +110,7 @@ class SubjectRemediation extends Equatable {
 }
 
 class RemediationCount extends Equatable {
-  const RemediationCount({required this.status, required this.hostCount, required this.owner});
+  const RemediationCount({required this.status, required this.hostCount, required this.owner, this.hosts = const []});
 
   final RemediationStatus status;
   final int hostCount;
@@ -111,8 +118,37 @@ class RemediationCount extends Equatable {
   /// Only for [RemediationStatus.managedElsewhere].
   final String? owner;
 
+  /// The hosts counted, by hostname. Empty for a distribution-package count (counted by package triple, no per-host rows)
+  /// and for a server older than this field.
+  final List<RemediationHost> hosts;
+
   @override
-  List<Object?> get props => [status, hostCount, owner];
+  List<Object?> get props => [status, hostCount, owner, hosts];
+}
+
+/// One host behind a [RemediationCount]. Mirrors `RemediationHostDto`. Only the assigned person's short name is ever sent:
+/// the full name is the audited Reveal path.
+class RemediationHost extends Equatable {
+  const RemediationHost({
+    required this.hostId,
+    required this.hostname,
+    this.lastLoggedInUser,
+    this.assignedShortName,
+    this.lastSeenUtc,
+    this.assetStatus,
+  });
+
+  final String hostId;
+  final String hostname;
+  final String? lastLoggedInUser;
+  final String? assignedShortName;
+  final DateTime? lastSeenUtc;
+
+  /// The asset register's status for the device, null when the register has no record of it.
+  final String? assetStatus;
+
+  @override
+  List<Object?> get props => [hostId, hostname, lastLoggedInUser, assignedShortName, lastSeenUtc, assetStatus];
 }
 
 class ContainmentStep extends Equatable {

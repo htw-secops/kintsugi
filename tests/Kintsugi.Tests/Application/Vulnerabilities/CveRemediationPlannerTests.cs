@@ -17,6 +17,8 @@ public class CveRemediationPlannerTests
     private readonly Mock<IHostRepository> _hosts = new();
     private readonly Mock<IForcedPatchRunRepository> _runs = new();
     private readonly Mock<IInstalledPackageRepository> _packages = new();
+    private readonly Mock<IKevExposureRepository> _exposures = new();
+    private readonly Mock<IAutomaticPatchGuard> _guard = new();
 
     private readonly Host _pc = new("pc", "SERIAL-PC", "Windows 11");
     private readonly List<InstallationPatchStatus> _statuses = [];
@@ -46,9 +48,10 @@ public class CveRemediationPlannerTests
     }
 
     private CveRemediationPlanner Planner() =>
-        new(_vulnerabilities.Object, _paths.Object, _managed.Object, _failures.Object, _hosts.Object, _runs.Object, _packages.Object);
+        new(_vulnerabilities.Object, _paths.Object, _managed.Object, _failures.Object, _hosts.Object, _runs.Object, _packages.Object,
+            _exposures.Object, _guard.Object, TimeProvider.System);
 
-    private async Task<CvePlan> Plan() => (await Planner().PlanAsync([Cve], _now, CancellationToken.None))[Cve];
+    private async Task<CvePlan> Plan() => (await Planner().PlanAsync([Vulnerability.Create(Cve)], _now, CancellationToken.None))[Cve];
 
     private void Installed(string? platform = "pm:winget", bool? update = true, bool signed = true, bool perUser = false, Host? host = null) =>
         _statuses.Add(new InstallationPatchStatus((host ?? _pc).Id, "7-Zip", "23.01", update, platform, signed, perUser));
@@ -70,6 +73,81 @@ public class CveRemediationPlannerTests
         var target = Assert.Single(plan.Targets);
         Assert.Equal((_pc.Id, "7-Zip", "pm:winget"), (target.HostId, target.Name, target.Platform));
         Assert.False(plan.NeedsContainment);
+    }
+
+    [Fact]
+    public async Task EachStatusCount_NamesExactlyTheHostsCounted_ByHostname_WithLastUserAndLastSeen()
+    {
+        var bag = new Host("a-bag", "SERIAL-BAG", "Windows 11");
+        var held = new Host("B-held", "SERIAL-HELD", "Windows 11");
+        held.RecordHeartbeat(HostStatus.Online);
+        held.StartMaintenance(_now, null, null);
+        _pc.RecordLoggedInUser("test.user");
+        _pc.SetProfile(assignedName: "Alex Example");
+        _allHosts.AddRange([bag, held]);
+        Installed();
+        Installed(host: bag);
+        Installed(host: held);
+
+        var counts = Assert.Single((await Plan()).Subjects).Statuses;
+
+        Assert.All(counts, c => Assert.Equal(c.HostCount, c.Hosts!.Count));
+        var offline = Assert.Single(counts, c => c.Status == RemediationStatus.Offline);
+        Assert.Equal("a-bag", Assert.Single(offline.Hosts!).Hostname);
+        var onSchedule = Assert.Single(counts, c => c.Status == RemediationStatus.PatchingOnSchedule).Hosts!.Single();
+        Assert.Equal(("pc", "test.user", "Alex E."), (onSchedule.Hostname, onSchedule.LastLoggedInUser, onSchedule.AssignedShortName));
+        Assert.Equal(_pc.LastSeenUtc, onSchedule.LastSeenUtc);
+        Assert.Null(onSchedule.AssetStatus);
+        Assert.Equal("B-held", Assert.Single(counts, c => c.Status == RemediationStatus.InMaintenance).Hosts!.Single().Hostname);
+    }
+
+    [Fact]
+    public async Task HostsWithinOneStatus_AreSortedByHostname_AndNotRepeated()
+    {
+        var zed = new Host("zed", "SERIAL-ZED", "Windows 11");
+        var abe = new Host("Abe", "SERIAL-ABE", "Windows 11");
+        _allHosts.AddRange([zed, abe]);
+        foreach (var h in new[] { zed, abe, _pc }) Installed(platform: null, host: h);
+        // A second copy of the same application on one host must not list the host twice.
+        _statuses.Add(new InstallationPatchStatus(abe.Id, "7-Zip", "23.01", true, null, true, false));
+
+        var count = Assert.Single(Assert.Single((await Plan()).Subjects).Statuses);
+
+        Assert.Equal(["Abe", "pc", "zed"], count.Hosts!.Select(h => h.Hostname));
+        Assert.Equal(3, count.HostCount);
+    }
+
+    [Fact]
+    public async Task AStatusThatNamesItsHosts_CountsDistinctHosts_SoTheCountEqualsTheRowsListed()
+    {
+        var abe = new Host("Abe", "SERIAL-ABE", "Windows 11");
+        _allHosts.Add(abe);
+        Installed(platform: null, host: abe);
+        Installed(platform: null);
+        // The same match twice (two sources naming one application and version) reaches every host twice; Add() used to
+        // count each arrival, so the line read "4 hosts" above 2 rows.
+        _vulnerabilities.Setup(v => v.GetApplicationCveMatchesAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new ApplicationCveMatch("7-zip", "23.01", Cve), new ApplicationCveMatch("7-zip", "23.01", Cve)]);
+
+        var count = Assert.Single(Assert.Single((await Plan()).Subjects).Statuses);
+
+        Assert.Equal(2, count.Hosts!.Count);
+        Assert.Equal(count.Hosts.Count, count.HostCount);
+    }
+
+    [Fact]
+    public async Task APackageTripleCount_HasNoHostRows()
+    {
+        _vulnerabilities.Setup(v => v.GetApplicationCveMatchesAsync(It.IsAny<CancellationToken>())).ReturnsAsync([]);
+        _vulnerabilities.Setup(v => v.GetPackageCveMatchesAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new PackageCveMatch("Ubuntu:22.04", "openssl", "3.0.2", Cve)]);
+        _packages.Setup(p => p.GetHostCountsByTripleAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Dictionary<PackageTriple, int> { [new PackageTriple("Ubuntu:22.04", "openssl", "3.0.2")] = 4 });
+
+        var count = Assert.Single(Assert.Single((await Plan()).Subjects).Statuses);
+
+        Assert.Equal((RemediationStatus.DistributionUpdates, 4), (count.Status, count.HostCount));
+        Assert.True(count.Hosts is null or { Count: 0 });
     }
 
     [Fact]

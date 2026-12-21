@@ -1,0 +1,16 @@
+{
+  "changes": [
+    {
+      "kind": "fixed",
+      "text": "CVE Reporting now checks Microsoft Edge against known-exploited Chromium vulnerabilities using Microsoft's own fixed Edge versions. Before, Edge was never matched to these."
+    },
+    {
+      "kind": "improved",
+      "text": "A device on a Windows build below an IIS fix, where IIS is not installed, now shows as \"Build vulnerable, component absent\" in the coverage review instead of an unexplained optional component."
+    },
+    {
+      "kind": "fixed",
+      "text": "Old Citrix Receiver versions are now reported for CVE-2019-11634, using Citrix's own bulletin where NVD's rule could never match."
+    }
+  ]
+}

@@ -16,10 +16,8 @@ pub struct OsUpdateStatus {
     /// The *binary* package names (`libssl3`, not `openssl`) this manager's listing says are
     /// pending — `system_info::scan_os_packages` resolves each to the source package it belongs
     /// to before attributing an "update available" verdict to a reported package. `Some` (possibly
-    /// empty) for a manager whose format names individual packages; `None` for one that does not,
-    /// exactly as `latest_version` is already `None` on every manager for a different reason (see
-    /// its own doc comment) — `scan_os_packages` never reports pacman or apk packages at all, so
-    /// there is nothing here for their pending names to be attributed to.
+    /// empty) for managers whose pending names we extract. Alpine's installed inventory is
+    /// independent of the update count, so its per-package verdicts stay unknown.
     pub pending_package_names: Option<Vec<String>>,
 }
 
@@ -210,10 +208,8 @@ fn count_pending_updates(manager: PackageManager, output: &str) -> usize {
 }
 
 /// Extracts the *binary* package names a manager's listing says are pending — the same lines
-/// `count_pending_updates` counts, with one more field pulled out. `None` for pacman and apk:
-/// `system_info::scan_os_packages` never reports a package from either (it only ever reads dpkg
-/// or rpm), so there is no installed-package inventory here for a pending name to be attributed
-/// to, and reporting one anyway would invite a resolution against packages that do not exist.
+/// `count_pending_updates` counts, with one more field pulled out. For pacman and apk we
+/// only count updates. An empty name list would wrongly say every installed package is current.
 fn extract_pending_package_names(manager: PackageManager, output: &str) -> Option<Vec<String>> {
     match manager {
         // "Inst libssl3 [3.0.11-1] (3.0.13-1 Ubuntu:24.04 [amd64])" -> "libssl3"
@@ -831,8 +827,7 @@ mod tests {
 
     #[test]
     fn extract_pending_package_names_is_none_for_pacman_and_apk() {
-        // `scan_os_packages` never reports a package from either manager's distribution, so there
-        // is no installed-package inventory to attribute a pending name to.
+        // Counting updates gives no per-package verdict, including for Alpine's apk inventory.
         assert_eq!(extract_pending_package_names(PackageManager::Pacman, "curl 8.7.1-1 -> 8.8.0-1\n"), None);
         assert_eq!(extract_pending_package_names(PackageManager::Apk, "curl-8.5.0-r0 < 8.6.0-r0\n"), None);
     }

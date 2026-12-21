@@ -42,7 +42,9 @@ mod self_update;
 mod status;
 mod system_info;
 mod tray_menu;
+mod ubuntu_archive;
 mod upgrade;
+mod wifi;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc;
@@ -186,11 +188,26 @@ struct RegisterHostResponse {
     server_patching: Option<server_patch::ServerPatching>,
 }
 
+struct ApplicationInventory {
+    apps: Vec<InstalledApp>,
+    complete: bool,
+}
+
+impl ApplicationInventory {
+    fn combine((flatpak, flatpak_ok): (Vec<InstalledApp>, bool), (snap, snap_ok): (Vec<InstalledApp>, bool)) -> Self {
+        let mut seen = HashSet::new();
+        let apps = flatpak.into_iter().chain(snap).filter(|app| seen.insert(app.clone())).collect();
+        Self { apps, complete: flatpak_ok && snap_ok }
+    }
+}
+
 #[derive(Debug, Serialize)]
 struct RegisterApplicationsRequest {
     #[serde(rename = "serialNumber")]
     serial_number: String,
     applications: Vec<InstalledApp>,
+    #[serde(rename = "applicationInventoryComplete")]
+    applications_complete: bool,
     /// This host's operating-system packages, by **source** package name — mirrors
     /// `RegisterApplicationsCommand.Packages`.
     ///
@@ -203,10 +220,29 @@ struct RegisterApplicationsRequest {
     /// It also does not make apt or dnf a package manager this system patches through — that
     /// decision is unchanged and is about something else entirely (see clients/CLAUDE.md).
     ///
-    /// Omitted (not empty) from the re-report after a software title acts — see
-    /// `report_inventory` — which the server reads as "leave the stored packages as they are".
+    /// Omitted on an incomplete scan and on the applications-only re-report in `report_inventory`.
+    /// Older servers replace all stored packages whenever this array is present, even if empty.
     #[serde(skip_serializing_if = "Option::is_none")]
     packages: Option<Vec<system_info::OsPackage>>,
+    #[serde(rename = "packageInventoryComplete", skip_serializing_if = "Option::is_none")]
+    package_inventory_complete: Option<bool>,
+}
+
+impl RegisterApplicationsRequest {
+    // A post-install application check never attempted package enumeration.
+    fn applications_only(serial_number: &str, applications: ApplicationInventory) -> Self {
+        Self { package_inventory_complete: None, ..Self::new(serial_number, applications, None) }
+    }
+
+    fn new(serial_number: &str, applications: ApplicationInventory, packages: Option<Vec<system_info::OsPackage>>) -> Self {
+        Self {
+            serial_number: serial_number.to_string(),
+            applications: applications.apps,
+            applications_complete: applications.complete,
+            package_inventory_complete: Some(packages.is_some()),
+            packages,
+        }
+    }
 }
 
 fn main() -> Result<()> {
@@ -596,16 +632,19 @@ fn register_and_report(config: &Config, checkin_minute: u8, trigger: CheckInTrig
     }
 
     let applications = collect_installed_applications();
-    logging::info(&format!("reporting {} installed application(s)", applications.len()));
+    logging::info(&format!("reporting {} installed application(s)", applications.apps.len()));
 
-    let packages = system_info::scan_os_packages(pending_packages.as_deref());
-    logging::info(&format!("reporting {} operating-system source package(s)", packages.len()));
-
-    let applications_request = RegisterApplicationsRequest {
-        serial_number: serial_number.clone(),
-        applications,
-        packages: Some(packages),
+    let packages = match system_info::scan_os_packages(host_request.operating_system_id.as_deref(), pending_packages.as_deref()) {
+        Ok(packages) => {
+            logging::info(&format!("reporting {} operating-system source package(s)", packages.len()));
+            Some(packages)
+        }
+        Err(err) => {
+            logging::warn(&format!("omitting incomplete operating-system package inventory: {err:#}"));
+            None
+        }
     };
+    let applications_request = RegisterApplicationsRequest::new(&serial_number, applications, packages);
     let _: serde_json::Value = post_with_retry(&client, &config.register_applications_url(), &applications_request)
         .context("failed to register installed applications")?;
 
@@ -640,6 +679,8 @@ fn register_and_report(config: &Config, checkin_minute: u8, trigger: CheckInTrig
     // check-in that left no policy behind, which is safe only because nothing long runs without one.
     match (trigger, agent_identity.as_ref(), patching_policy.as_ref()) {
         (CheckInTrigger::Timer, Some(identity), Some(_)) => {
+            // Wi-Fi networks from the admin UI (IP-1266), under the same gates as the software-title pass below.
+            wifi::run(&client, config, Some(identity), &serial_number);
             upgrade::act_on_assigned(&client, config, &serial_number, identity, &config::self_service_path(), &mut || {
                 report_inventory(&client, config, &serial_number);
             });
@@ -679,11 +720,7 @@ fn register_and_report(config: &Config, checkin_minute: u8, trigger: CheckInTrig
 /// (`RegisterApplicationsCommandHandler`), because re-scanning them needs the pending-update
 /// listing only a full check-in has. Best-effort — the next check-in reports everything anyway.
 fn report_inventory(client: &reqwest::blocking::Client, config: &Config, serial_number: &str) {
-    let applications_request = RegisterApplicationsRequest {
-        serial_number: serial_number.to_string(),
-        applications: collect_installed_applications(),
-        packages: None,
-    };
+    let applications_request = RegisterApplicationsRequest::applications_only(serial_number, collect_installed_applications());
     let outcome: Result<serde_json::Value> = post_with_retry(client, &config.register_applications_url(), &applications_request);
     if let Err(err) = outcome {
         logging::warn(&format!("could not re-report the inventory after acting on a software title: {err:#}"));
@@ -1675,7 +1712,7 @@ fn run_scheduler(
 /// exact (name, version, ...) duplicates are deduplicated, since the backend rejects duplicate
 /// (host, name, version) rows in a single report.
 ///
-/// **Distribution packages (dpkg/rpm) are deliberately not reported here**, and this is the one
+/// **Distribution packages (dpkg/rpm/apk) are deliberately not reported here**, and this is the one
 /// place the Linux inventory differs in kind from the macOS one rather than merely in tooling.
 /// They aren't unreported, they're reported *as the OS*: `os_update` patches them wholesale, the
 /// same way `softwareupdate` covers everything Apple ships. Listing them individually would mean
@@ -1684,13 +1721,8 @@ fn run_scheduler(
 /// is how `--update-version` works at all), and "the latest version of curl in *this host's*
 /// repositories" is not a question Flathub-style global catalogs can answer. Flatpak and Snap
 /// can, which is exactly why they're the two that are here.
-fn collect_installed_applications() -> Vec<InstalledApp> {
-    let mut seen = HashSet::new();
-    system_info::scan_flatpak()
-        .into_iter()
-        .chain(system_info::scan_snap())
-        .filter(|app| seen.insert(app.clone()))
-        .collect()
+fn collect_installed_applications() -> ApplicationInventory {
+    ApplicationInventory::combine(system_info::flatpak_inventory(), system_info::snap_inventory())
 }
 
 /// Whether this process is attached to a graphical session — see `run_ui_agent`, its only caller.
@@ -1803,10 +1835,74 @@ mod tests {
     use super::*;
 
     #[test]
+    fn applications_request_distinguishes_an_omitted_inventory_from_a_complete_empty_one() {
+        let empty = || ApplicationInventory::combine((vec![], true), (vec![], true));
+        let request = |packages| serde_json::to_value(RegisterApplicationsRequest::new("S1", empty(), packages)).unwrap();
+        assert_eq!(
+            serde_json::to_value(RegisterApplicationsRequest::applications_only("S1", empty())).unwrap(),
+            serde_json::json!({"serialNumber": "S1", "applications": [], "applicationInventoryComplete": true})
+        );
+        // Older servers preserve their inventory only when the packages key is absent.
+        assert_eq!(
+            request(None),
+            serde_json::json!({"serialNumber": "S1", "applications": [], "applicationInventoryComplete": true, "packageInventoryComplete": false})
+        );
+        assert_eq!(
+            request(Some(vec![])),
+            serde_json::json!({"serialNumber": "S1", "applications": [], "applicationInventoryComplete": true, "packageInventoryComplete": true, "packages": []})
+        );
+        let package = system_info::OsPackage {
+            name: "openssl".into(),
+            version: "1:3.0.7-27.el9".into(),
+            source: "rpm".into(),
+            ubuntu_archive: None,
+            update_available: Some(false),
+        };
+        assert_eq!(
+            request(Some(vec![package])),
+            serde_json::json!({
+                "serialNumber": "S1", "applications": [], "applicationInventoryComplete": true, "packageInventoryComplete": true,
+                "packages": [{"name": "openssl", "version": "1:3.0.7-27.el9", "source": "rpm", "updateAvailable": false}]
+            })
+        );
+    }
+
+    #[test]
+    fn omitting_an_incomplete_package_listing_preserves_the_application_report() {
+        let app = InstalledApp {
+            name: "Flatpak".into(),
+            version: "1.14.10".into(),
+            package_manager: None,
+            application_identifier: None,
+            available_version: None,
+            update_available: None,
+        };
+        let apps = ApplicationInventory::combine((vec![app], true), (vec![], true));
+        let request = RegisterApplicationsRequest::new("S1", apps, None);
+        assert_eq!(
+            serde_json::to_value(request).unwrap(),
+            serde_json::json!({
+                "serialNumber": "S1", "applicationInventoryComplete": true, "packageInventoryComplete": false,
+                "applications": [{"name": "Flatpak", "version": "1.14.10"}]
+            })
+        );
+    }
+
+    #[test]
+    fn a_failed_application_listing_does_not_invalidate_a_successful_package_scan() {
+        for (flatpak, snap) in [(false, true), (true, false), (false, false)] {
+            let apps = ApplicationInventory::combine((vec![], flatpak), (vec![], snap));
+            let body = serde_json::to_value(RegisterApplicationsRequest::new("S1", apps, Some(vec![]))).unwrap();
+            assert_eq!(body["applicationInventoryComplete"], false);
+            assert_eq!(body["packageInventoryComplete"], true);
+        }
+    }
+
+    #[test]
     fn collect_installed_applications_never_reports_the_same_entry_twice() {
         // On a host with neither manager installed both scans return nothing, which is itself the
         // case worth pinning: an empty inventory is a valid report, not a failure.
-        let apps = collect_installed_applications();
+        let apps = collect_installed_applications().apps;
         let unique: HashSet<_> = apps.iter().cloned().collect();
 
         assert_eq!(apps.len(), unique.len());

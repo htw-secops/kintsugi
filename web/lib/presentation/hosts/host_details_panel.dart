@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
@@ -787,13 +789,41 @@ class _KevSection extends StatefulWidget {
 
 class _KevSectionState extends State<_KevSection> {
   Future<HostExploited>? _load;
+  Timer? _expiry;
 
   @override
   void initState() {
     super.initState();
-    if (locator.isRegistered<GetHostExploited>()) {
-      _load = locator<GetHostExploited>()(widget.hostId);
+    _read();
+  }
+
+  @override
+  void didUpdateWidget(_KevSection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.hostId != oldWidget.hostId) _read();
+  }
+
+  void _read() {
+    _expiry?.cancel();
+    final id = widget.hostId;
+    _load = locator.isRegistered<GetHostExploited>() ? _readFor(id) : null;
+  }
+
+  Future<HostExploited> _readFor(String id) async {
+    final result = await locator<GetHostExploited>()(id);
+    final now = DateTime.now();
+    if (mounted && widget.hostId == id && result.currentAt(now)) {
+      _expiry = Timer(result.validUntilUtc!.difference(now), () {
+        if (mounted) setState(_read);
+      });
     }
+    return result;
+  }
+
+  @override
+  void dispose() {
+    _expiry?.cancel();
+    super.dispose();
   }
 
   @override
@@ -801,6 +831,7 @@ class _KevSectionState extends State<_KevSection> {
     final load = _load;
     if (load == null) return const SizedBox.shrink();
     return FutureBuilder<HostExploited>(
+      key: ObjectKey(load),
       future: load,
       builder: (context, snapshot) {
         if (snapshot.hasError) {
@@ -813,19 +844,29 @@ class _KevSectionState extends State<_KevSection> {
         if (data == null) {
           return const _Section(title: 'Known-exploited vulnerabilities', children: [HintText('Loading…')]);
         }
+        final current = data.currentAt(DateTime.now());
+        final items = data.items.where((i) => current || !i.listedBy.contains('cisa')).toList();
+        final cisa = items.where((i) => i.listedBy.contains('cisa')).length;
         return _Section(
           title: 'Known-exploited vulnerabilities',
-          badge: data.items.isEmpty ? null : StatusChip('${data.items.length} open', statusKey: 'update-available'),
+          badge: cisa == 0 ? null : StatusChip('$cisa CISA KEVs', statusKey: 'update-available'),
           children: [
-            if (data.items.isEmpty)
-              const HintText('CISA and VulnCheck list no exploited vulnerability that matches what is installed on this device.'),
-            for (final item in data.items)
+            if (!current)
+              const HintText('Current CISA detections are unavailable. VulnCheck-only matches are listed separately.')
+            else if (data.kevPartial)
+              const HintText('CISA coverage is incomplete. Other detections may be missing.')
+            else if (items.isEmpty)
+              const HintText('No current matches were found for this device.'),
+            for (final item in items)
               _Fact(
                 label: item.cve,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(_exploitedHeadline(item)),
+                    if (item.installedVersion != null) HintText('Installed ${item.installedVersion}'),
+                    if (item.detectedUtc != null)
+                      HintText('First detected on this device ${DateFormat('d MMM yyyy HH:mm').format(item.detectedUtc!.toLocal())}'),
                     HintText(_exploitedListing(item)),
                   ],
                 ),

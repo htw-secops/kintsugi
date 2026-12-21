@@ -69,6 +69,15 @@ public class ForcedPatchRun : BaseEntity
     /// found. Never cleared: the row is the record that the host was told.</summary>
     public DateTimeOffset? CollectedUtc { get; private set; }
 
+    public string? AutomaticCve { get; private set; }
+    public string? AutomaticRequester { get; private set; }
+
+    public void RequireVerification(string cve, string requester)
+    {
+        AutomaticCve = cve;
+        AutomaticRequester = requester;
+    }
+
     private ForcedPatchRun()
     {
     }
@@ -140,6 +149,9 @@ public class ForcedPatchRun : BaseEntity
             throw new DomainException("A forced patch run that an agent has already collected cannot be renewed; request a new one.");
         }
 
+        // A deliberate manual renewal carries the operator's own authorisation.
+        AutomaticCve = null;
+        AutomaticRequester = null;
         RequestedUtc = requestedUtc;
         ExpiresUtc = requestedUtc + lifetime;
         MarkUpdated();

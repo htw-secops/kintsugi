@@ -27,6 +27,8 @@ import '../../domain/entities/vulnerability.dart';
 import '../../domain/usecases/vulnerability_usecases.dart';
 import 'cve_impact_card.dart';
 import 'finding_in_words.dart';
+import 'kev_coverage_dialog.dart';
+import 'kev_coverage_notice.dart';
 import 'recent_cves_panel.dart';
 import 'vulnerabilities_bloc.dart';
 import 'vulnerability_sources.dart';
@@ -164,7 +166,7 @@ class _VulnerabilitiesViewState extends State<_VulnerabilitiesView> {
               CveImpactCard(key: _card),
               const SizedBox(height: 20),
               if (overview != null) ...[
-                _SummaryPanel(summary: overview.summary),
+                _SummaryPanel(overview: overview),
                 const SizedBox(height: 12),
                 VulnerabilitySources(summary: overview.summary),
                 const SizedBox(height: 20),
@@ -173,10 +175,10 @@ class _VulnerabilitiesViewState extends State<_VulnerabilitiesView> {
                   view: _view,
                   onView: (view) => setState(() => _view = view),
                   applicationCount: _applications?.length,
-                  deviceCount: _devices?.totalDevices,
+                  deviceCount: overview.kevAvailable ? _devices?.totalDevices : null,
                   knownExploitedOnly: state.knownExploitedOnly,
                   totalCveCount: overview.summary.totalCveCount,
-                  knownExploitedCount: overview.summary.knownExploitedCount,
+                  knownExploitedCount: overview.kevAvailable ? overview.summary.knownExploitedCount : null,
                 ),
                 const SizedBox(height: 12),
                 if (_view == _View.recent)
@@ -186,16 +188,21 @@ class _VulnerabilitiesViewState extends State<_VulnerabilitiesView> {
                       ? const EmptyPanel('Loading…')
                       : AffectedApplicationsTable(applications: _applications!)
                 else if (_view == _View.devices)
-                  _devices == null
-                      ? EmptyPanel(_devicesUnavailable ? 'Waiting for a current Kintsugi KEV assessment.' : 'Loading…')
-                      : AffectedDevicesTable(devices: _devices!.devices, total: _devices!.totalDevices)
+                  !overview.kevAvailable || _devicesUnavailable
+                      ? const EmptyPanel('Waiting for a current Kintsugi KEV assessment.')
+                      : _devices == null
+                          ? const EmptyPanel('Loading…')
+                          : AffectedDevicesTable(devices: _devices!.devices, total: _devices!.totalDevices, coverage: overview.coverage)
                 else if (state.loading)
                   const Padding(padding: EdgeInsets.all(24), child: LinearProgressIndicator())
+                else if (state.knownExploitedOnly && !overview.kevAvailable)
+                  const EmptyPanel('Waiting for a current Kintsugi KEV assessment.')
                 // A fleet with nothing assessed has no table to show. Anything else keeps one,
                 // empty or not: the filters and the Clear Filters button live in its toolbar, and
                 // replacing the table with a panel that says "clear them from the toolbar" takes
                 // away the only control that would.
-                else if (!overview.summary.hasAnyCoverage)
+                else if (!overview.summary.hasAnyCoverage && overview.findings.isEmpty &&
+                    (!state.knownExploitedOnly || overview.coverage == null))
                   const EmptyPanel('Nothing has been assessed yet. Confirm what an application is '
                       'on the CVE Mapping screen, and the next run will check it.')
                 else ...[
@@ -217,7 +224,8 @@ class _VulnerabilitiesViewState extends State<_VulnerabilitiesView> {
 /// The first is handled above, because it is the one case with no table at all; these two are
 /// rows inside the table, so the toolbar the third one points at is still on screen. Reporting
 /// any of them as another is the clean-bill-of-health failure this screen is built to refuse.
-String _emptyRowMessage(VulnerabilityQuery query, VulnerabilitySummary? summary) {
+String _emptyRowMessage(VulnerabilityQuery query, VulnerabilityOverview? overview) {
+  final summary = overview?.summary;
   if (query.hasFilters) {
     return 'No CVE matches these filters. Clear them from the toolbar above to see the rest.';
   }
@@ -225,6 +233,11 @@ String _emptyRowMessage(VulnerabilityQuery query, VulnerabilitySummary? summary)
   // Never downloaded: nothing can be flagged, so an empty exploited list is not an answer at all.
   if (summary != null && query.knownExploitedOnly && !summary.kevCatalogueLoaded) {
     return 'CISA’s catalogue hasn’t loaded yet, so nothing can be flagged as exploited.';
+  }
+
+  final coverage = overview?.coverage;
+  if (query.knownExploitedOnly && coverage != null) {
+    return noKevDetections(coverage);
   }
 
   // Part of the fleet has not been assessed, so "nothing found" says less than it seems to.
@@ -236,68 +249,100 @@ String _emptyRowMessage(VulnerabilityQuery query, VulnerabilitySummary? summary)
   }
 
   return query.knownExploitedOnly
-      ? 'Nothing installed on this fleet is in CISA’s exploited catalogue.'
-      : 'No published CVE matches any version this fleet has installed.';
+      ? noKevDetections(null)
+      : 'No published CVE matches the assessed versions.';
 }
 
 /// The header numbers. Exploited first and largest, because it is the only one that is a list of
 /// work rather than a measurement.
 class _SummaryPanel extends StatelessWidget {
-  const _SummaryPanel({required this.summary});
+  const _SummaryPanel({required this.overview});
 
-  final VulnerabilitySummary summary;
+  final VulnerabilityOverview overview;
 
   @override
   Widget build(BuildContext context) {
     final palette = context.palette;
+    final summary = overview.summary;
+    final detected = overview.kevAvailable ? summary.knownExploitedCount : null;
+    final complete = overview.coverage?.partial == false && summary.kevCatalogueLoaded;
 
     return KintsugiPanel(
       child: Padding(
         padding: const EdgeInsets.all(16),
-        child: Wrap(
-          spacing: 40,
-          runSpacing: 20,
-          crossAxisAlignment: WrapCrossAlignment.start,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            _Stat(
-              value: '${summary.knownExploitedCount}',
-              label: 'Known exploited',
-              hint: summary.kevRefreshedUtc == null
-                  ? 'In CISA’s catalogue of vulnerabilities observed being exploited (catalogue not loaded yet)'
-                  : 'In CISA’s catalogue of vulnerabilities observed being exploited (catalogue '
-                      '${summary.kevCatalogVersion ?? 'version unknown'}, refreshed '
-                      '${DateFormat('yyyy-MM-dd').format(summary.kevRefreshedUtc!.toLocal())})',
-              // Green only when zero is believable: not with most of the fleet unassessed, and not before the
-              // catalogue has ever loaded.
-              color: summary.knownExploitedCount > 0
-                  ? palette.red
-                  : (summary.coverageIsLow || !summary.kevCatalogueLoaded ? palette.amber : palette.green),
+            Wrap(
+              spacing: 40,
+              runSpacing: 20,
+              crossAxisAlignment: WrapCrossAlignment.start,
+              children: [
+                _Stat(
+                  value: detected == null ? '—' : '$detected',
+                  label: 'Known exploited',
+                  semanticsLabel: detected == null
+                      ? 'Known exploited CVEs unavailable'
+                      : '$detected known exploited CVEs detected. ${kevCoverageLabel(overview.coverage)}.',
+                  hint: summary.kevRefreshedUtc == null
+                      ? 'CISA’s catalogue has not loaded yet'
+                      : 'CVEs on CISA’s exploited list (catalogue '
+                            '${summary.kevCatalogVersion ?? 'version unknown'}, refreshed '
+                            '${DateFormat('yyyy-MM-dd').format(summary.kevRefreshedUtc!.toLocal())})',
+                  color: switch (detected) {
+                    null => palette.amber,
+                    > 0 => palette.red,
+                    _ => complete ? palette.green : palette.amber,
+                  },
+                ),
+                _Stat(
+                  value: '${summary.totalCveCount}',
+                  label: 'CVEs matched',
+                  hint: 'Across every assessed product and version',
+                ),
+                _Stat(
+                  value: '${summary.affectedHostCount}',
+                  label: 'Hosts affected',
+                  hint: 'Distinct machines running at least one affected version',
+                ),
+                _Stat(
+                  value: '${summary.confirmedSubjectCount}',
+                  label: 'Assessed',
+                  hint: 'Applications and operating systems with a confirmed CPE',
+                ),
+                _Stat(
+                  value: '${summary.assessedPackageCount}',
+                  label: 'OS packages assessed',
+                  hint: 'Linux distribution packages, matched against their own distribution’s advisories',
+                ),
+                _Stat(
+                  value: '${summary.unmappedSubjectCount}',
+                  label: 'Not assessed',
+                  hint: 'No CPE confirmed, so NVD has never been asked about these',
+                  color: summary.unmappedSubjectCount > 0 ? palette.amber : null,
+                ),
+              ],
             ),
-            _Stat(
-              value: '${summary.totalCveCount}',
-              label: 'CVEs matched',
-              hint: 'Across every assessed product and version',
-            ),
-            _Stat(
-              value: '${summary.affectedHostCount}',
-              label: 'Hosts affected',
-              hint: 'Distinct machines running at least one affected version',
-            ),
-            _Stat(
-              value: '${summary.confirmedSubjectCount}',
-              label: 'Assessed',
-              hint: 'Applications and operating systems with a confirmed CPE',
-            ),
-            _Stat(
-              value: '${summary.assessedPackageCount}',
-              label: 'OS packages assessed',
-              hint: 'Linux distribution packages, matched against their own distribution’s advisories',
-            ),
-            _Stat(
-              value: '${summary.unmappedSubjectCount}',
-              label: 'Not assessed',
-              hint: 'No CPE confirmed, so NVD has never been asked about these',
-              color: summary.unmappedSubjectCount > 0 ? palette.amber : null,
+            const Divider(height: 24),
+            LayoutBuilder(
+              builder: (context, box) {
+                final notice = KevCoverageNotice(
+                  key: const Key('overview-kev-coverage'),
+                  coverage: overview.coverage,
+                  available: overview.kevAvailable,
+                );
+                final review = SecondaryButton(
+                  label: 'Review coverage gaps',
+                  onPressed: () => showKevCoverageReview(context),
+                );
+                if (box.maxWidth < 780) {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [notice, const SizedBox(height: 10), review],
+                  );
+                }
+                return Row(children: [Expanded(child: notice), const SizedBox(width: 16), review]);
+              },
             ),
           ],
         ),
@@ -307,12 +352,13 @@ class _SummaryPanel extends StatelessWidget {
 }
 
 class _Stat extends StatelessWidget {
-  const _Stat({required this.value, required this.label, required this.hint, this.color});
+  const _Stat({required this.value, required this.label, required this.hint, this.color, this.semanticsLabel});
 
   final String value;
   final String label;
   final String hint;
   final Color? color;
+  final String? semanticsLabel;
 
   @override
   Widget build(BuildContext context) {
@@ -326,6 +372,7 @@ class _Stat extends StatelessWidget {
         children: [
           Text(
             value,
+            semanticsLabel: semanticsLabel,
             style: theme.textTheme.headlineLarge?.copyWith(color: color ?? context.palette.text),
           ),
           const SizedBox(height: 2),
@@ -392,49 +439,59 @@ class _FilterBar extends StatelessWidget {
   final int? deviceCount;
   final bool knownExploitedOnly;
   final int totalCveCount;
-  final int knownExploitedCount;
+  final int? knownExploitedCount;
 
   @override
-  Widget build(BuildContext context) => Wrap(
-        spacing: 12,
-        runSpacing: 8,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        children: [
-          // These two numbers count every match in the fleet and know nothing about the header
-          // filters, which is why the paginator below says "matching" and this does not: with a
-          // Platform filter on, this can honestly read 847 above a page of 31.
-          SegmentedButton<String>(
-            segments: [
-              ButtonSegment(value: 'exploited', label: Text('Known exploited ($knownExploitedCount)')),
-              ButtonSegment(value: 'all', label: Text('All matched CVEs ($totalCveCount)')),
-              const ButtonSegment(value: 'recent', label: Text('Recently listed')),
-              ButtonSegment(value: 'applications', label: Text('Applications affected${applicationCount == null ? '' : ' ($applicationCount)'}')),
-              ButtonSegment(value: 'devices', label: Text('Devices affected${deviceCount == null ? '' : ' ($deviceCount)'}')),
-            ],
-            selected: {
-              switch (view) {
-                _View.applications => 'applications',
-                _View.devices => 'devices',
-                _View.recent => 'recent',
-                _View.cves => knownExploitedOnly ? 'exploited' : 'all',
-              },
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, box) =>
+        // These two numbers count every match in the fleet and know nothing about the header
+        // filters, which is why the paginator below says "matching" and this does not: with a
+        // Platform filter on, this can honestly read 847 above a page of 31.
+        SegmentedButton<String>(
+          direction: box.maxWidth < 850 ? Axis.vertical : Axis.horizontal,
+          segments: [
+            ButtonSegment(
+              value: 'exploited',
+              label: Text(
+                knownExploitedCount == null
+                    ? 'Known exploited (unavailable)'
+                    : 'Known exploited ($knownExploitedCount detected)',
+              ),
+            ),
+            ButtonSegment(value: 'all', label: Text('All matched CVEs ($totalCveCount)')),
+            const ButtonSegment(value: 'recent', label: Text('Recently listed')),
+            ButtonSegment(
+              value: 'applications',
+              label: Text('Applications affected${applicationCount == null ? '' : ' ($applicationCount)'}'),
+            ),
+            ButtonSegment(
+              value: 'devices',
+              label: Text('Devices affected${deviceCount == null ? '' : ' ($deviceCount detected)'}'),
+            ),
+          ],
+          selected: {
+            switch (view) {
+              _View.applications => 'applications',
+              _View.devices => 'devices',
+              _View.recent => 'recent',
+              _View.cves => knownExploitedOnly ? 'exploited' : 'all',
             },
-            showSelectedIcon: false,
-            onSelectionChanged: (selection) {
-              final value = selection.first;
-              onView(switch (value) {
-                'applications' => _View.applications,
-                'devices' => _View.devices,
-                'recent' => _View.recent,
-                _ => _View.cves,
-              });
-              if (value == 'exploited' || value == 'all') {
-                context.read<VulnerabilitiesBloc>().add(VulnerabilitiesFilterChanged(value == 'exploited'));
-              }
-            },
-          ),
-        ],
-      );
+          },
+          showSelectedIcon: false,
+          onSelectionChanged: (selection) {
+            final value = selection.first;
+            onView(switch (value) {
+              'applications' => _View.applications,
+              'devices' => _View.devices,
+              'recent' => _View.recent,
+              _ => _View.cves,
+            });
+            if (value == 'exploited' || value == 'all') {
+              context.read<VulnerabilitiesBloc>().add(VulnerabilitiesFilterChanged(value == 'exploited'));
+            }
+          },
+        ),
+  );
 }
 
 /// Which page of the matching findings is on screen, and how to reach the others.
@@ -609,7 +666,7 @@ class _FindingsTable extends StatelessWidget {
               const SizedBox.shrink(),
               const SizedBox.shrink(),
               const SizedBox.shrink(),
-              HintText(_emptyRowMessage(query, state.overview?.summary)),
+              HintText(_emptyRowMessage(query, state.overview)),
             ],
           ),
         for (final finding in findings)
@@ -776,8 +833,7 @@ class _FindingDetail extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // One offer per product, not per version: the decision covers every version, and a finding can
-    // list the same product at ten.
+    // A decision covers the currently matched versions of one confirmed product.
     final offered = <String>{};
 
     return Padding(
@@ -864,8 +920,7 @@ class _FindingDetail extends StatelessWidget {
                     Text('${subject.displayName} ${subject.version}'),
                     const SizedBox(width: 8),
                     HintText('on ${subject.hostCount} host(s)'),
-                    // A package has no mapping to hang the decision on, and OSV's per-distribution
-                    // answers are not the ones that misfire.
+                    // Reporting-only observations and packages have no mapping to exclude.
                     if (subject.cpeMappingId.isNotEmpty && offered.add(subject.cpeMappingId)) ...[
                       const SizedBox(width: 12),
                       SecondaryButton(
@@ -957,10 +1012,9 @@ class _NotAffectedDialogState extends State<_NotAffectedDialog> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             HintText(
-              'For a CVE NVD matches that cannot apply, such as an old Flash Player CVE matched to '
-              'every Acrobat release. It covers every version of ${widget.product}, now and in later '
-              'runs, and removes the finding at once, so a known-exploited match stops forcing patch '
-              'runs. Undo brings it back at the next assessment run.',
+              'Exclude the versions of ${widget.product} currently matched to this CVE. '
+              'A new version or a change of product requires a new review. '
+              'The KEV count updates at the next refresh. Undo queues another assessment.',
             ),
             const SizedBox(height: 12),
             KintsugiTextField(
@@ -998,7 +1052,7 @@ class _NotAffectedList extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const SubHeadingTight('Marked not affected'),
-            const HintText('Left out of every finding and count above, whatever NVD answers.'),
+            const HintText('Only reviewed product versions are excluded. Review older decisions that lack a version scope.'),
             for (final decision in decisions)
               Padding(
                 padding: const EdgeInsets.only(top: 8),
@@ -1009,6 +1063,10 @@ class _NotAffectedList extends StatelessWidget {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text('${decision.cveId} · ${decision.displayName}'),
+                          if (decision.needsReview || decision.versions.isEmpty)
+                            const HintText('Needs review. This decision has no active version scope.')
+                          else
+                            HintText('Excluded versions  ${decision.versions.join(', ')}'),
                           Wrap(
                             spacing: 6,
                             children: [

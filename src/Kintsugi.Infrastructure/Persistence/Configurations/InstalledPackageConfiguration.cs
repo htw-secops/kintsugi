@@ -17,6 +17,7 @@ public class InstalledPackageConfiguration : IEntityTypeConfiguration<InstalledP
         // packaging revision and sometimes an epoch, e.g. "2:8.2.3995-1ubuntu2.24".
         builder.Property(p => p.Version).IsRequired().HasMaxLength(128);
         builder.Property(p => p.Source).IsRequired().HasMaxLength(16);
+        builder.Property(p => p.UbuntuArchive).HasMaxLength(16);
 
         builder.HasOne<Host>()
             .WithMany()

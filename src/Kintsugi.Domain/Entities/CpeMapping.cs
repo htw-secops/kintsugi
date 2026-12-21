@@ -10,13 +10,10 @@ namespace Kintsugi.Domain.Entities;
 /// </summary>
 /// <remarks>
 /// <para>
-/// <b>This is the whole hard part of vulnerability assessment.</b> NVD keys every CVE to
-/// <c>cpe:2.3:&lt;part&gt;:&lt;vendor&gt;:&lt;product&gt;:&lt;version&gt;</c> and does the
-/// version-range matching itself, so once a subject has a confirmed vendor and product the rest is
-/// a query. Getting to that vendor and product is not mechanical: NVD's own CPE dictionary keyword
-/// search ranks Slackware Linux first for "slack" and ZoomText first for "zoom", and Kintsugi's
-/// inventory carries a display name, not a vendor. So a mapping is proposed by machine and
-/// <b>confirmed by a human</b>, and nothing is assessed until it has been.
+/// General CVE discovery requires a confirmed vendor and product. A dictionary keyword
+/// search can return Slackware Linux for "slack" and ZoomText for "zoom". Native KEV
+/// reporting separately checks unambiguous inventory against published version rules
+/// without creating a mapping or granting permission to patch.
 /// </para>
 /// <para>
 /// <b>Keyed on the reported name, never on <see cref="InstalledApplication"/>.</b>
@@ -26,11 +23,8 @@ namespace Kintsugi.Domain.Entities;
 /// <c>uniqueId</c> a (serial, application name) pair rather than a row id — see src/CLAUDE.md.
 /// </para>
 /// <para>
-/// A subject with no CPE is not hidden. <see cref="CpeMappingStatus.Unmapped"/> rows are counted on
-/// the Vulnerabilities screen as applications nothing has been assessed for, because a screen that
-/// lists only what it managed to match reads as full coverage and is exactly the failure this
-/// codebase refuses elsewhere (see <c>VantaResourceBuilder</c> and the eleven Vanta resource types
-/// deliberately left unsynced).
+/// The general mapping queue shows <see cref="CpeMappingStatus.Unmapped"/> subjects.
+/// Use the native coverage record for installation-level KEV coverage.
 /// </para>
 /// </remarks>
 public class CpeMapping : BaseEntity
@@ -108,9 +102,8 @@ public class CpeMapping : BaseEntity
     public string Part => SubjectKind == CpeSubjectKind.OperatingSystem ? "o" : "a";
 
     /// <summary>
-    /// The CPE 2.3 name for this subject at <paramref name="version"/>, in the form NVD's
-    /// <c>virtualMatchString</c> parameter expects. The NVD client checks version evidence
-    /// in the returned configurations before accepting candidates.
+    /// The CPE 2.3 formatted name for NVD's <c>cpeName</c> parameter. Stored components
+    /// are literals, including punctuation returned by the dictionary search.
     /// </summary>
     public string ToCpeName(string version)
     {
@@ -119,13 +112,19 @@ public class CpeMapping : BaseEntity
             throw new DomainException($"'{DisplayName}' has no CPE vendor and product to build a name from.");
         }
 
-        return $"cpe:2.3:{Part}:{Vendor}:{Product}:{EscapeComponent(version)}:*:*:*:*:*:*:*";
+        var release = CpeComponentIdentity.ReleaseVersion(SubjectKey, Vendor, Product, version);
+        return FormatName(Part, Vendor, Product, EscapeComponent(release));
     }
 
     /// <summary>The vendor-and-product-only form, used to ask the CPE dictionary whether a proposed
     /// pair names anything at all. This is what stops an AI suggestion being taken on trust.</summary>
     public static string ToCpeMatchString(string part, string vendor, string product) =>
-        $"cpe:2.3:{part}:{EscapeComponent(vendor)}:{EscapeComponent(product)}:*:*:*:*:*:*:*:*";
+        FormatName(part, vendor, product, "*");
+
+    // CPE escaping happens before URL encoding. Only dictionary searches use a wildcard
+    // version. An actual version containing an asterisk must keep it as a literal.
+    private static string FormatName(string part, string vendor, string product, string formattedVersion) =>
+        $"cpe:2.3:{part}:{EscapeComponent(vendor)}:{EscapeComponent(product)}:{formattedVersion}:*:*:*:*:*:*:*";
 
     /// <summary>Proposes a vendor and product without accepting them. The caller is responsible for
     /// having checked that the pair exists in NVD's dictionary first — see
@@ -163,6 +162,8 @@ public class CpeMapping : BaseEntity
     {
         var newVendor = RequireComponent(vendor, nameof(vendor));
         var newProduct = RequireComponent(product, nameof(product));
+        if (CpeComponentIdentity.IsConflict(SubjectKind, SubjectKey, newVendor, newProduct))
+            throw new DomainException(CpeComponentIdentity.ReviewReason);
 
         // Re-pointing a confirmed mapping invalidates every finding stored against it, which the
         // handler acts on by clearing this mapping's assessments. Reported here rather than
@@ -242,7 +243,8 @@ public class CpeMapping : BaseEntity
     public void Touch() => MarkUpdated();
 
     /// <summary>Whether this mapping can be handed to NVD as a query.</summary>
-    public bool IsAssessable => Status == CpeMappingStatus.Confirmed && Vendor is not null && Product is not null;
+    public bool IsAssessable => Status == CpeMappingStatus.Confirmed && Vendor is not null && Product is not null &&
+        !CpeComponentIdentity.IsConflict(SubjectKind, SubjectKey, Vendor, Product);
 
     public static string Normalize(string value) => value.Trim().ToLowerInvariant();
 
