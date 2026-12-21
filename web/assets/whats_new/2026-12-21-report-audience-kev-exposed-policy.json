@@ -6,7 +6,7 @@
     },
     {
       "kind": "new",
-      "text": "Under For a customer's questions, the report can now include the KEV backlog with its daily chart, the most exposed applications and devices, and a Security policy and procedures section. Add the questions a customer asks with the + buttons, group them under topics, write the answers, and the report numbers them 1, 1.1, 1.2."
+      "text": "Under For a customer's questions, the report can now include the KEV backlog with its daily chart, the most exposed applications and devices, and a Security policy and procedures section. Add the questions a customer asks with the + buttons, group them under topics, write the answers, and the report numbers them 1, 1.1, 1.2. Choose whether the questions print at the top or at the end of the report."
     },
     {
       "kind": "fixed",

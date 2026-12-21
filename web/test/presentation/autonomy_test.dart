@@ -1126,6 +1126,17 @@ void main() {
       expect(find.byKey(const Key('report-policy-question-3')), findsOneWidget);
       expect(find.byKey(const Key('report-policy-question-4')), findsNothing);
 
+      // Placing the questions at the top moves the section above the executive summary in the preview.
+      await tester.ensureVisible(find.text('At the top'));
+      await tester.tap(find.text('At the top'));
+      await tester.pumpAndSettle();
+      final section = find.text('Security policy and procedures').last;
+      await tester.ensureVisible(section);
+      expect(tester.getTopLeft(section).dy, lessThan(tester.getTopLeft(find.text('Executive summary').last).dy));
+      await tester.ensureVisible(find.text('At the end'));
+      await tester.tap(find.text('At the end'));
+      await tester.pumpAndSettle();
+
       await tester.ensureVisible(find.byKey(const Key('report-policy-add')));
       await tester.tap(find.byKey(const Key('report-policy-add')));
       await tester.pumpAndSettle();

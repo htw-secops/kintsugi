@@ -52,6 +52,7 @@ class ReportOptions {
     this.mostExposedNames = false,
     this.policy = false,
     this.policyItems = defaultPolicyItems,
+    this.policyFirst = false,
     this.summary = true,
     this.kpis = true,
     this.causes = true,
@@ -80,6 +81,9 @@ class ReportOptions {
   final bool policy;
   final List<PolicyItem> policyItems;
 
+  /// Print the policy section before everything else, for a customer who wants the answers first. Off: after the rest, before commentary.
+  final bool policyFirst;
+
   final bool summary;
   final bool kpis;
   final bool causes;
@@ -105,6 +109,7 @@ class ReportOptions {
     bool? mostExposedNames,
     bool? policy,
     List<PolicyItem>? policyItems,
+    bool? policyFirst,
     bool? summary,
     bool? kpis,
     bool? causes,
@@ -127,6 +132,7 @@ class ReportOptions {
         mostExposedNames: mostExposedNames ?? this.mostExposedNames,
         policy: policy ?? this.policy,
         policyItems: policyItems ?? this.policyItems,
+        policyFirst: policyFirst ?? this.policyFirst,
         summary: summary ?? this.summary,
         kpis: kpis ?? this.kpis,
         causes: causes ?? this.causes,
@@ -488,7 +494,10 @@ ReportDocument buildAutonomyReport(
   if (options.exposure) sections.add(_exposureSection(exposure, options.exposureCves));
   if (options.ownership) sections.add(_ownershipSection(exposure, options.ownershipDetail));
   if (options.osSupport) sections.add(_osSupportSection(endOfLife, options.osSupportRows));
-  if (options.policy && options.policyItems.any((i) => i.question.trim().isNotEmpty)) sections.add(policySection(options.policyItems));
+  if (options.policy && options.policyItems.any((i) => i.question.trim().isNotEmpty)) {
+    final policySectionBlock = policySection(options.policyItems);
+    options.policyFirst ? sections.insert(0, policySectionBlock) : sections.add(policySectionBlock);
+  }
 
   if (options.commentary.trim().isNotEmpty) {
     sections.add(ReportSection('Commentary', [ReportText(options.commentary.trim())]));

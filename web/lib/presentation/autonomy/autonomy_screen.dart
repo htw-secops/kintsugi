@@ -543,6 +543,20 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
             ),
             if (_options.policy) ...[
               const SizedBox(height: 12),
+              Wrap(spacing: 12, crossAxisAlignment: WrapCrossAlignment.center, children: [
+                Text('PLACE THE QUESTIONS', style: AppTheme.label(color: context.palette.muted, size: 10.5)),
+                SegmentedButton<bool>(
+                  key: const Key('report-policy-place'),
+                  showSelectedIcon: false,
+                  segments: const [
+                    ButtonSegment(value: true, label: Text('At the top')),
+                    ButtonSegment(value: false, label: Text('At the end')),
+                  ],
+                  selected: {_options.policyFirst},
+                  onSelectionChanged: (v) => setState(() => _options = _options.copyWith(policyFirst: v.first)),
+                ),
+              ]),
+              const SizedBox(height: 12),
               LabelledField(
                 label: 'Questions and answers for this customer',
                 hints: const [

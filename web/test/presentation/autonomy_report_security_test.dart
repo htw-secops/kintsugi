@@ -215,6 +215,15 @@ void main() {
       ]);
     });
 
+    test('policyFirst prints the questions before the executive summary, otherwise after the rest', () {
+      final end = buildAutonomyReport(data, const ReportOptions(policy: true), now);
+      final top = buildAutonomyReport(data, const ReportOptions(policy: true, policyFirst: true), now);
+
+      expect(top.sections.first.title, 'Security policy and procedures');
+      expect(end.sections.last.title, 'Security policy and procedures');
+      expect(top.sections.length, end.sections.length);
+    });
+
     test('numbers a question under a topic 1.1, 1.2, and starts again at the next topic', () {
       final blocks = policySection(const [
         PolicyItem('Outstanding vulnerabilities', '', topic: true),
