@@ -63,7 +63,10 @@ public record HostDto(
     HardwareInventory? HardwareInventory = null,
     DateTimeOffset? HardwareInventoryReportedUtc = null,
     SnipeIt.SnipeItOfficePlacement? Office = null,
-    HostRole Role = HostRole.EndUserDevice)
+    HostRole Role = HostRole.EndUserDevice,
+    string? CrowdStrike = null,
+    string? CrowdStrikeReason = null,
+    HostSnipeDto? Snipe = null)
 {
     // IP-1130. The five patching fields below are nullable and left out of the JSON when null, so the check-in answer can
     // drop them (CreateHostCommandHandler.ForAgent sets all five to null): an agent reads its word on patching from the

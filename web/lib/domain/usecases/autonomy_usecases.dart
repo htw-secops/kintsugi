@@ -1,4 +1,5 @@
 import '../entities/autonomy.dart';
+import '../entities/fleet_coverage.dart';
 import '../repositories/repositories.dart';
 
 /// The Autonomy page's data for one period.
@@ -65,4 +66,13 @@ class PatchAutonomyCause {
 
   Future<AutonomyPatchNowResult> call(String key, {required int expectedConnected, required bool includeOffline}) =>
       _repository.patchNow(key, expectedConnected: expectedConnected, includeOffline: includeOffline);
+}
+
+/// The Autonomy page's Coverage panel: CrowdStrike and Snipe-IT against Kintsugi (IP-1320).
+class GetFleetCoverage {
+  const GetFleetCoverage(this._repository);
+
+  final AutonomyRepository _repository;
+
+  Future<FleetCoverage> call() => _repository.coverage();
 }

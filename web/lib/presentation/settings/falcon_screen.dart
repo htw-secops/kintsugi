@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:intl/intl.dart';
 
 import '../../core/di/locator.dart';
 import '../../core/widgets/alert_box.dart';
@@ -194,11 +195,22 @@ class _FalconFormState extends State<_FalconForm> {
                       ),
                   ],
                 ),
-                aside: const SettingsAside(
+                aside: SettingsAside(
                   title: 'How it works',
                   children: [
-                    HintText('Kintsugi no longer reads vulnerability findings from Falcon. The API client is used only to '
+                    const HintText('Kintsugi no longer reads vulnerability findings from Falcon. The API client is used only to '
                         'tag hosts that stay behind on patches and to download the sensor installer.'),
+                    const SizedBox(height: 10),
+                    // IP-1320: the hourly read of Falcon's device list, for the Hosts page's CrowdStrike column and the Autonomy
+                    // page's Coverage panel. It needs "Hosts: Read" only and never writes to Falcon.
+                    const HintText('Kintsugi also reads Falcon\'s list of devices every hour (read-only, "Hosts: Read") to show each '
+                        'host\'s CrowdStrike status and to find devices that are in CrowdStrike but not in Kintsugi.'),
+                    const SizedBox(height: 6),
+                    if (settings != null && settings.enabled)
+                      HintText(
+                        key: const Key('falcon-device-list'),
+                        _deviceListLine(settings),
+                      ),
                   ],
                 ),
               ),
@@ -216,4 +228,12 @@ class _FalconFormState extends State<_FalconForm> {
           );
         },
       );
+}
+
+/// "Device list last read": when, and how many devices it held, or why the last read failed (IP-1320).
+String _deviceListLine(FalconSettings s) {
+  final at = s.lastSyncUtc == null ? null : DateFormat('d MMM yyyy HH:mm').format(s.lastSyncUtc!.toLocal());
+  if (at == null) return 'Device list last read: not yet.';
+  if (s.lastSyncStatus == 'error') return 'Device list last read: $at failed. ${s.lastError ?? ''}'.trim();
+  return 'Device list last read: $at, ${s.lastSyncDevices ?? 0} devices.';
 }

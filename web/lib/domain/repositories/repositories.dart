@@ -16,6 +16,7 @@ import '../entities/appearance.dart';
 import '../entities/ai_usage.dart';
 import '../entities/application.dart';
 import '../entities/autonomy.dart';
+import '../entities/fleet_coverage.dart';
 import '../entities/cve_remediation.dart';
 import '../entities/device_report.dart';
 import '../entities/baseline.dart';
@@ -273,6 +274,10 @@ abstract interface class UpdateHistoryRepository {
 /// The Autonomy page's data — reads `/api/admin/autonomy`.
 abstract interface class AutonomyRepository {
   Future<Autonomy> get(AutonomyPeriod period, {String? month});
+
+  /// The Coverage panel (IP-1320), `GET /api/admin/autonomy/coverage`: its own request, so a slow Snipe-IT or CrowdStrike read
+  /// never holds up the patching figures.
+  Future<FleetCoverage> coverage();
 
   Future<AutonomyDevicesPage> devices(String key, {int skip = 0, int take = 25, String? search});
 

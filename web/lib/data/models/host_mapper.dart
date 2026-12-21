@@ -58,6 +58,13 @@ HostSummary hostFromJson(Map<String, dynamic> json) => HostSummary(
       securityAgents: json['securityAgents'] as String?,
       securityAgentsReason: json['securityAgentsReason'] as String?,
       securityAgentDeviceIdChanged: json['securityAgentDeviceIdChanged'] as bool? ?? false,
+      // IP-1320. An older server sends none of the three, which reads as null: no column value, never "not in CrowdStrike".
+      crowdStrike: _text(json['crowdStrike']),
+      crowdStrikeReason: _text(json['crowdStrikeReason']),
+      snipe: switch (json['snipe']) {
+        final Map<String, dynamic> snipe => hostSnipeFromJson(snipe),
+        _ => null,
+      },
       securityTools: [
         for (final t in (json['securityTools'] as List<dynamic>? ?? const []))
           SecurityTool(
@@ -113,6 +120,19 @@ ServerPatchWindow? serverPatchWindowFromJson(Map<String, dynamic> json) {
   if (day < 0 || start == null || !RegExp(r'^\d{2}:\d{2}$').hasMatch(start) || hours == null || zone == null) return null;
   return ServerPatchWindow(day: day + 1, start: start, hours: hours, timeZone: zone);
 }
+
+/// Reads `HostDto.snipe` (IP-1320, `HostSnipeDto`).
+HostSnipe hostSnipeFromJson(Map<String, dynamic> json) => HostSnipe(
+      state: _text(json['state']) ?? 'notInSnipe',
+      statusName: _text(json['statusName']),
+      statusType: _text(json['statusType']),
+      assetTag: _text(json['assetTag']),
+      modelName: _text(json['modelName']),
+      link: _text(json['link']),
+      archived: json['archived'] as bool? ?? false,
+      checkedOut: json['checkedOut'] as bool? ?? false,
+      pulledUtc: dateTimeFromJson(json['pulledUtc']),
+    );
 
 /// Reads `HostDto.asset`. Every field may be absent or null: an older server sends no `asset` at all,
 /// and the register itself leaves most of them blank for a device it knows little about.
