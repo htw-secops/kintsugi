@@ -341,7 +341,7 @@ class _Summary extends StatelessWidget {
     final automatic = open.where((t) => t.needs == 'automatic').length;
     final closed = tasks.where((t) => t.closedByCheck).length;
     final checked = lastCheckedUtc == null
-        ? 'Not checked yet. The first check runs a few minutes after the server starts.'
+        ? 'Not checked yet, the first check runs a few minutes after the server starts'
         : 'Last checked ${_clock(lastCheckedUtc!)}${nextCheckUtc == null ? '' : ' · next check about ${_clock(nextCheckUtc!)}'}';
     return HintText(
       '$person need a person · $automatic clear by themselves · $closed closed automatically today · $checked. '
