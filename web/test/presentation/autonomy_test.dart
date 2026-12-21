@@ -526,6 +526,8 @@ void main() {
       final owners = _words(build(const ReportOptions(ownership: true, ownershipDetail: true)));
       expect(owners, contains('Alex Owner'));
       expect(owners, contains('Blocked at the gateway'));
+      // A calendar day, so it reads 31 Dec in every time zone (run under TZ=America/Los_Angeles too).
+      expect(owners, contains('31 Dec 2026'));
 
       final systems = _words(build(const ReportOptions(osSupport: true, osSupportRows: true)));
       expect(systems, contains('Windows 11 23H2 Home'));

@@ -413,6 +413,9 @@ const reportDetailLimit = 100;
 
 String _day(DateTime? d, [String none = 'not set']) => d == null ? none : DateFormat('d MMM yyyy').format(d.toLocal());
 
+/// A target date is a calendar day, so it is shown as stored: `toLocal` would show the day before west of UTC.
+String _calendarDay(DateTime? d) => d == null ? 'not set' : DateFormat('d MMM yyyy').format(d);
+
 ReportSection _unavailable(String title) => ReportSection(title, [
       const ReportText('This could not be read from the server just now, so nothing is reported here. Try again.', muted: true),
     ]);
@@ -469,7 +472,7 @@ ReportSection _ownershipSection(ExposureReport? r, bool detail) {
       ReportTable(
         const ['CVE', 'Owner', 'Target date', 'Protection until fixed'],
         [
-          for (final x in rows) [x.cveId, x.owner ?? 'not set', _day(x.targetDate), x.interimControl ?? 'not set'],
+          for (final x in rows) [x.cveId, x.owner ?? 'not set', _calendarDay(x.targetDate), x.interimControl ?? 'not set'],
         ],
         weights: const [2, 2, 1.5, 5],
       ),
