@@ -652,7 +652,7 @@ ReportSection mostExposedSection(List<ExposedApplication>? apps, List<ExposedDev
   return ReportSection(title, [
     const ReportText('The applications and devices with the most open CVEs.', muted: true),
     if (topApps.isNotEmpty)
-      ReportBars('Applications, open CVEs', [for (final a in topApps) (a.applicationName, a.cveCount.toDouble())], unit: 'CVEs'),
+      ReportBars('Applications, open CVEs', [for (final a in topApps) (a.applicationName, a.cveCount.toDouble())], unit: ' CVEs'),
     if (topDevices.isNotEmpty)
       ReportBars(
         'Devices, open exploited CVEs',
@@ -660,7 +660,7 @@ ReportSection mostExposedSection(List<ExposedApplication>? apps, List<ExposedDev
           for (var i = 0; i < topDevices.length; i++)
             (names ? topDevices[i].hostname : 'Device ${String.fromCharCode(65 + i)}', topDevices[i].exploitedCveCount.toDouble()),
         ],
-        unit: 'CVEs',
+        unit: ' CVEs',
       ),
     if (topDevices.isNotEmpty && !names) const ReportText('Devices are not named in this report.', muted: true),
     if (topApps.isEmpty && topDevices.isEmpty) const ReportText('Nothing with an open CVE was found among what has been assessed.', muted: true),
