@@ -35,12 +35,7 @@
 //! an https Microsoft download host, its SHA-256 matches the one the catalog gave for it, and Windows says its
 //! Authenticode signature is valid and Microsoft's. `wusa` then checks the package's own signature again.
 //!
-//! **A PC on a metered line repairs after waiting 3 days for an unmetered one** (IP-1210). Repair work downloads from
-//! Windows Update and Microsoft and can cost several GB, so [`Steps::blocked`] holds it while the connection is metered, but
-//! a PC that is always on 5G never leaves that state and was held every day for ever. The first time a KB is held for it,
-//! `repair-metered-since.json` records the KB and the time ([`MeteredSince`]); once [`METERED_WAIT_SECS`] have passed for the
-//! same KB the repair runs on the metered line. A low battery or a full disk still blocks. The in-place repair install's own
-//! media download is not covered (`repair_install`).
+//! A metered connection no longer holds anything (IP-1321, Shane 22 Dec 2026: the fleet's cellular SIM laptops never left it, and he accepts the data cost).
 //!
 //! The ladder itself (`run_ladder`) is pure over the [`Steps`] it is given, so every case is tested without a machine.
 
@@ -53,7 +48,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{config, logging, os_update};
 
-/// Leads the failure of an install whose repair was not started because the host is on a low battery, a metered line or a
+/// Leads the failure of an install whose repair was not started because the host is on a low battery or a
 /// full disk. It carries no HRESULT and no `NEEDS_REPAIR`, so `repair_install::is_servicing_broken` ignores it.
 pub(crate) const REPAIR_BLOCKED: &str = "REPAIR_BLOCKED";
 
@@ -437,11 +432,8 @@ pub(crate) trait Steps {
     /// When the ladder last ended in `NEEDS_REPAIR` for this same update and code, if that was less than
     /// [`GIVE_UP_FOR_SECS`] ago, in words ("2 hours ago").
     fn recently_gave_up(&mut self, failure: &StoreFailure) -> Option<String>;
-    /// Why repair work (a second install, DISM, a download of up to 8 GiB) must wait on this host right now: a low battery,
-    /// a metered connection or too little free disk. `None` when nothing stands in the way, or it could not be read.
-    ///
-    /// `failure` is the update being repaired: a metered line stops blocking once it has held that update for
-    /// [`METERED_WAIT_SECS`] (IP-1210).
+    /// Why repair work (a second install, DISM, a download of up to 8 GiB) must wait on this host right now: a low battery
+    /// or too little free disk. `None` when nothing stands in the way, or it could not be read.
     fn blocked(&mut self, failure: &StoreFailure) -> Option<String>;
     /// The ladder ended in `NEEDS_REPAIR` for this update and code: remember it.
     fn gave_up(&mut self, failure: &StoreFailure);
@@ -567,7 +559,7 @@ pub(crate) fn run_ladder(first: anyhow::Error, store: &StoreFailure, steps: &mut
                 )),
                 Err(err) => tried.push(format!("the standalone package installed and the install still failed ({})", short(&err))),
             },
-            // Too little room for the download is the host's state, not a repair that failed: like the battery, metered and
+            // Too little room for the download is the host's state, not a repair that failed: like the battery and
             // disk check at the top, it is not NEEDS_REPAIR (no three-day give-up, no in-place repair install) and the text
             // has no HRESULT. The second install and DISM already ran and are in the log; it is tried again next install.
             Err(err) if err.chain().any(|cause| cause.is::<NotEnoughSpace>()) => {
@@ -609,7 +601,7 @@ pub(crate) const PACKAGE_INSTEAD_FAILED: &str = "the update's standalone package
 /// install, DISM or a repair install would fix nothing), and nothing is remembered: no give-up, no `NEEDS_REPAIR`.
 ///
 /// `Err` is the first failure, with what was tried in front of it, so the server still sees the code. Waiting for a battery,
-/// a metered line or disk space, or a failure with no KB in it, leaves the first failure as it was: the next install tries again.
+/// disk space, or a failure with no KB in it, leaves the first failure as it was: the next install tries again.
 pub(crate) fn install_package_instead(
     first: anyhow::Error,
     refused: &StoreFailure,
@@ -741,24 +733,8 @@ impl Steps for RealSteps {
         GaveUp::load().filter(|saved| saved.matches(failure)).and_then(|saved| saved.ago(now_epoch()))
     }
 
-    fn blocked(&mut self, failure: &StoreFailure) -> Option<String> {
+    fn blocked(&mut self, _failure: &StoreFailure) -> Option<String> {
         let reason = repair_blocked_reason()?;
-        if reason == crate::update_download::Blocked::Metered {
-            let saved = MeteredSince::load();
-            let now = now_epoch();
-            return match metered_wait(saved.as_ref(), failure.kb.as_deref(), now) {
-                MeteredWait::Run => {
-                    logging::info("the connection has been metered for 3 days; the repair runs on it");
-                    None
-                }
-                MeteredWait::Hold { since, record } => {
-                    if let Some(record) = record {
-                        record.save();
-                    }
-                    Some(metered_words(since))
-                }
-            };
-        }
         on_block(reason, || {
             // The 10 GB check: no figure of its own, so `disk_cleanup` aims for the policy's threshold.
             mark_short_of_space(None);
@@ -843,8 +819,6 @@ pub(crate) fn clear_gave_up() {
     }
     // An install that went through no longer needs the room the repair was short of.
     let _ = std::fs::remove_file(config::repair_short_of_space_marker_path());
-    // ...and no longer needs a metered line's wait counted either.
-    let _ = std::fs::remove_file(config::repair_metered_since_path());
 }
 
 /// The repair waited for disk space (the 10 GB check, or too little room for the standalone package), or an install failed
@@ -874,68 +848,6 @@ fn marker_bytes(text: &str) -> Option<u64> {
     text.trim().parse::<u64>().ok()
 }
 
-/// How long the repair waits for an unmetered connection before it runs on a metered one (IP-1210, Shane: "repair after
-/// 3 days"). A PC that is always on 5G never sees an unmetered line, and was held by `REPAIR_BLOCKED` every day for ever. The
-/// repair's downloads are bounded (DISM, one package, [`MAX_PACKAGE_BYTES`]), so after three days the cost of waiting
-/// outweighs the data. Equal to [`GIVE_UP_FOR_SECS`] by coincidence of the same reasoning, not by coupling.
-const METERED_WAIT_SECS: u64 = 3 * 24 * 60 * 60;
-
-/// When a PC was first held for a metered line for one update, in `repair-metered-since.json` beside the other state files
-/// (`config::repair_metered_since_path`), written by the service only. One record: another update replaces it, and an
-/// install that goes through deletes it ([`clear_gave_up`]).
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-struct MeteredSince {
-    kb: Option<String>,
-    /// Epoch seconds.
-    since: u64,
-}
-
-impl MeteredSince {
-    /// The same update as [`GaveUp::same_update`] counts it: the KB. Without one on either side both must have none.
-    fn is_for(&self, kb: Option<&str>) -> bool {
-        self.kb.as_deref() == kb
-    }
-
-    fn load() -> Option<MeteredSince> {
-        serde_json::from_str(&std::fs::read_to_string(config::repair_metered_since_path()).ok()?).ok()
-    }
-
-    fn save(&self) {
-        let path = config::repair_metered_since_path();
-        if let Err(err) = serde_json::to_string(self).map_err(anyhow::Error::from).and_then(|text| std::fs::write(&path, text).map_err(Into::into)) {
-            logging::warn(&format!("could not write {}: {err:#}", path.display()));
-        }
-    }
-}
-
-/// What a metered line means for the repair of one update right now.
-#[derive(Debug, PartialEq, Eq)]
-enum MeteredWait {
-    /// It has waited long enough: run the repair on this line.
-    Run,
-    /// Still waiting since `since`; `record` is what to save first, when the record is missing or for another update.
-    Hold { since: u64, record: Option<MeteredSince> },
-}
-
-/// The decision, pure so it is tested without a machine. A record for another update, or none, starts the wait now. A stamp
-/// from the future (the clock was ahead when it was written) starts it again, as [`GaveUp::ago`] distrusts one.
-fn metered_wait(saved: Option<&MeteredSince>, kb: Option<&str>, now: u64) -> MeteredWait {
-    match saved.filter(|saved| saved.is_for(kb) && saved.since <= now) {
-        Some(saved) if now - saved.since >= METERED_WAIT_SECS => MeteredWait::Run,
-        Some(saved) => MeteredWait::Hold { since: saved.since, record: None },
-        None => MeteredWait::Hold { since: now, record: Some(MeteredSince { kb: kb.map(str::to_string), since: now }) },
-    }
-}
-
-/// The metered reason as the failure text on the Failed Updates screen words it: the wait and when it began (UTC date).
-fn metered_words(since: u64) -> String {
-    let date = i64::try_from(since)
-        .ok()
-        .and_then(|secs| time::OffsetDateTime::from_unix_timestamp(secs).ok())
-        .map_or_else(|| "an unknown date".to_string(), |when| when.date().to_string());
-    format!("{}. It runs on the metered connection once it has waited 3 days (since {date})", blocked_words(crate::update_download::Blocked::Metered))
-}
-
 fn now_epoch() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
@@ -951,24 +863,10 @@ fn blocked_words(reason: crate::update_download::Blocked) -> &'static str {
     match reason {
         Blocked::LowDisk => "there is too little free space on the system drive",
         Blocked::LowBattery => "the PC is on a low battery",
-        Blocked::Metered => "the connection is metered",
     }
 }
 
-/// `Fixed` and `Variable` are the two costed kinds, as in `update_download`. A failure to read it (no connection profile, no
-/// WinRT) leaves it unblocked, the same direction as every other check there.
-const METERED_SCRIPT: &str = r#"
-try {
-    $null = [Windows.Networking.Connectivity.NetworkInformation, Windows.Networking.Connectivity, ContentType = WindowsRuntime]
-    $connection = [Windows.Networking.Connectivity.NetworkInformation]::GetInternetConnectionProfile()
-    if ($null -ne $connection) {
-        $cost = "$($connection.GetConnectionCost().NetworkCostType)"
-        if ($cost -eq 'Fixed' -or $cost -eq 'Variable') { 'metered' }
-    }
-} catch { }
-"#;
-
-/// The same free space, battery and metered rules the pre-download uses, because the repair downloads from Windows Update
+/// The same free space and battery rules the pre-download uses, because the repair downloads from Windows Update
 /// and Microsoft too, as SYSTEM, with nobody asked.
 pub(crate) fn repair_blocked() -> Option<String> {
     repair_blocked_reason().map(|reason| blocked_words(reason).to_string())
@@ -976,11 +874,7 @@ pub(crate) fn repair_blocked() -> Option<String> {
 
 fn repair_blocked_reason() -> Option<crate::update_download::Blocked> {
     use crate::update_download as download;
-    download::blocked_reason(download::free_bytes_on_system_drive(), download::battery()).or_else(|| {
-        let script = format!("{}{METERED_SCRIPT}", os_update::UTF8_OUTPUT);
-        let answered = os_update::run_powershell_within(&script, PAGE_TIMEOUT).map(|output| printed(&String::from_utf8_lossy(&output.stdout), "metered"));
-        answered.unwrap_or(false).then_some(download::Blocked::Metered)
-    })
+    download::blocked_reason(download::free_bytes_on_system_drive(), download::battery())
 }
 
 /// Whether a `wusa.exe` is running. A timeout kills the PowerShell that started one but not the wusa itself (it is started
@@ -1135,7 +1029,7 @@ fn discard_packages_except(dir: &Path, keep: &[PathBuf]) {
 
 /// What a block does besides waiting: low on disk, it frees what this module holds (`low_disk`, the kept packages among it),
 /// since packages kept for the next attempt must never be what keeps a PC under the floor that blocks that attempt (IP-1182
-/// review). A battery or a metered line keeps them: a download saved is the point then.
+/// review). A battery block keeps them: a download saved is the point then.
 pub(crate) fn on_block(reason: crate::update_download::Blocked, low_disk: impl FnOnce()) {
     if reason == crate::update_download::Blocked::LowDisk {
         low_disk();
@@ -1723,7 +1617,7 @@ mod tests {
         assert!(steps.remembered);
     }
 
-    /// DISM, a second install and a download of up to 8 GiB are not started on a low battery, a metered line or a full
+    /// DISM, a second install and a download of up to 8 GiB are not started on a low battery or a full
     /// disk. Nothing is tried, nothing is remembered as given up (so it is not NEEDS_REPAIR and no in-place repair install is
     /// scheduled on it), and the next install tries again.
     #[test]
@@ -1742,66 +1636,6 @@ mod tests {
         assert!(!crate::repair_install::is_servicing_broken(&text), "{text}");
         assert!(steps.calls.is_empty(), "nothing ran: {:?}", steps.calls);
         assert!(!steps.remembered);
-    }
-
-    const DAY: u64 = 24 * 60 * 60;
-    const T0: u64 = 1_800_000_000;
-
-    fn since(kb: Option<&str>, at: u64) -> MeteredSince {
-        MeteredSince { kb: kb.map(str::to_string), since: at }
-    }
-
-    /// IP-1210 (Shane: "Repair after 3 days"): a PC always on 5G was held every day for ever. The first hold is recorded,
-    /// and three days later the repair runs on the metered line.
-    #[test]
-    fn a_metered_line_is_waited_on_for_three_days_and_then_the_repair_runs() {
-        // No record: held, and the wait starts now.
-        assert_eq!(
-            metered_wait(None, Some("KB5143579"), T0),
-            MeteredWait::Hold { since: T0, record: Some(since(Some("KB5143579"), T0)) }
-        );
-        // A record younger than 3 days: held, nothing to save.
-        let young = since(Some("KB5143579"), T0);
-        assert_eq!(metered_wait(Some(&young), Some("KB5143579"), T0 + 3 * DAY - 1), MeteredWait::Hold { since: T0, record: None });
-        // 3 days or older: runs.
-        assert_eq!(metered_wait(Some(&young), Some("KB5143579"), T0 + 3 * DAY), MeteredWait::Run);
-        assert_eq!(metered_wait(Some(&young), Some("KB5143579"), T0 + 30 * DAY), MeteredWait::Run);
-    }
-
-    #[test]
-    fn another_update_or_a_stamp_from_the_future_starts_the_metered_wait_again() {
-        let old = since(Some("KB5143579"), T0);
-        let later = T0 + 10 * DAY;
-        assert_eq!(metered_wait(Some(&old), Some("KB5150000"), later), MeteredWait::Hold { since: later, record: Some(since(Some("KB5150000"), later)) });
-        // A record with a KB against a failure with none (and the reverse) is another update too.
-        assert!(matches!(metered_wait(Some(&old), None, later), MeteredWait::Hold { record: Some(_), .. }));
-        assert!(matches!(metered_wait(Some(&since(None, T0)), Some("KB5143579"), later), MeteredWait::Hold { record: Some(_), .. }));
-        assert_eq!(metered_wait(Some(&since(None, T0)), None, later), MeteredWait::Run);
-        // Written while the clock was ahead: not trusted.
-        assert!(matches!(metered_wait(Some(&since(Some("KB5143579"), T0 + 5 * DAY)), Some("KB5143579"), T0), MeteredWait::Hold { since, record: Some(_) } if since == T0));
-    }
-
-    #[test]
-    fn the_metered_reason_says_the_wait_and_when_it_began() {
-        let words = metered_words(1_797_292_800);
-        assert_eq!(words, "the connection is metered. It runs on the metered connection once it has waited 3 days (since 2026-12-15)");
-    }
-
-    #[test]
-    fn the_metered_record_reads_back() {
-        let record = since(Some("KB5143579"), T0);
-        assert_eq!(serde_json::from_str::<MeteredSince>(&serde_json::to_string(&record).unwrap()).unwrap(), record);
-    }
-
-    /// The battery and the disk are not the metered line's to lift: they come from `repair_blocked_reason` first, so
-    /// `RealSteps::blocked` never reaches the metered decision for them, and a scripted block still stops the ladder.
-    #[test]
-    fn a_low_battery_still_blocks_whatever_the_metered_record_says() {
-        let mut steps = Scripted::new(vec![true], true, Some(false));
-        steps.blocked = Some("the PC is on a low battery".to_string());
-        assert!(ladder(&mut steps).is_err());
-        assert!(steps.calls.is_empty());
-        assert_eq!(metered_wait(Some(&since(Some("KB5132061"), T0)), Some("KB5132061"), T0 + 4 * DAY), MeteredWait::Run);
     }
 
     #[test]
@@ -1844,14 +1678,10 @@ mod tests {
         use crate::update_download::Blocked;
         assert!(blocked_words(Blocked::LowDisk).contains("free"));
         assert!(blocked_words(Blocked::LowBattery).contains("battery"));
-        assert!(blocked_words(Blocked::Metered).contains("metered"));
     }
 
     #[test]
-    fn the_metered_and_wusa_answers_are_read_from_what_powershell_printed() {
-        assert!(printed("metered\r\n", "metered"));
-        assert!(!printed("", "metered"));
-        assert!(!printed("Unrestricted", "metered"));
+    fn the_wusa_answer_is_read_from_what_powershell_printed() {
         assert!(printed("yes", "yes") && !printed("no", "yes"));
     }
 
@@ -1943,7 +1773,7 @@ mod tests {
     }
 
     /// Kept packages never hold a PC under the floor that blocks the attempt that would use them (IP-1182 review): a low-disk
-    /// block frees them, a battery or metered block keeps them, and the hourly tidy takes all of them under the floor and
+    /// block frees them, a battery block keeps them, and the hourly tidy takes all of them under the floor and
     /// the week-old ones otherwise.
     #[test]
     fn a_low_disk_block_and_the_hourly_tidy_free_kept_packages() {
@@ -1951,11 +1781,9 @@ mod tests {
         let mut freed = false;
         on_block(Blocked::LowDisk, || freed = true);
         assert!(freed, "a low disk frees the kept packages");
-        for reason in [Blocked::LowBattery, Blocked::Metered] {
-            let mut freed = false;
-            on_block(reason, || freed = true);
-            assert!(!freed, "only a low disk frees them");
-        }
+        let mut freed = false;
+        on_block(Blocked::LowBattery, || freed = true);
+        assert!(!freed, "only a low disk frees them");
 
         let now = std::time::SystemTime::now();
         let fresh = (PathBuf::from("fresh.msu"), now);
@@ -2123,7 +1951,7 @@ mod tests {
         assert!(os_update::failure_needs_restart(&err), "{err:#}");
     }
 
-    /// A battery, a metered line or a full disk waits, and with no KB there is no package to look for: the failure goes
+    /// A battery or a full disk waits, and with no KB there is no package to look for: the failure goes
     /// to the server as it was, and nothing runs.
     #[test]
     fn a_blocked_host_or_a_failure_with_no_kb_tries_nothing() {
