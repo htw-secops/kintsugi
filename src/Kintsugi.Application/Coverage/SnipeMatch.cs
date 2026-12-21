@@ -19,6 +19,9 @@ public static class SnipeMatch
     public const string Duplicate = "duplicate";
     public const string UnmatchableSerial = "unmatchableSerial";
 
+    /// <summary>Why a deployed Snipe-IT asset with no usable serial is listed: it can match no host, so the record needs fixing.</summary>
+    public const string UnusableSerialReason = "Serial missing or a placeholder in Snipe-IT";
+
     public static ILookup<string, SnipeItAssetSnapshot> Index(IEnumerable<SnipeItAssetSnapshot> assets) =>
         assets.Where(a => !string.IsNullOrEmpty(a.Serial)).ToLookup(a => SnipeItSync.Key(a.Serial), StringComparer.Ordinal);
 

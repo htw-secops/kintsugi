@@ -18,8 +18,9 @@ public sealed record CoverageHostDto(
 public sealed record CoverageRetiredHostDto(
     Guid HostId, string Hostname, string Serial, string? SnipeStatus, string? AssetTag, string? Link, DateTimeOffset? LastSeenUtc);
 
-/// <summary>A deployed Snipe-IT asset no Kintsugi host has the serial of. No person: Snipe's assignee is never stored.</summary>
-public sealed record CoverageSnipeAssetDto(string? AssetTag, string? Serial, string? Model, string? Status, string? Link);
+/// <summary>A deployed Snipe-IT asset no Kintsugi host has the serial of. No person: Snipe's assignee is never stored. <see cref="Reason"/>
+/// is set when the asset's serial is empty or a placeholder, so no host could ever match it: the Snipe-IT record is what to fix.</summary>
+public sealed record CoverageSnipeAssetDto(string? AssetTag, string? Serial, string? Model, string? Status, string? Link, string? Reason = null);
 
 /// <summary>
 /// <c>GET /api/admin/autonomy/coverage</c> (IP-1320). When <see cref="CrowdStrikeAvailable"/> is false the first two lists are

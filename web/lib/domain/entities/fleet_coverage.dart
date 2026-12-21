@@ -78,7 +78,7 @@ class CoverageRetiredHost extends Equatable {
 
 /// A deployed Snipe-IT asset no Kintsugi host has the serial of (`CoverageSnipeAssetDto`). No person.
 class CoverageSnipeAsset extends Equatable {
-  const CoverageSnipeAsset({this.assetTag, this.serial, this.model, this.status, this.link});
+  const CoverageSnipeAsset({this.assetTag, this.serial, this.model, this.status, this.link, this.reason});
 
   final String? assetTag;
   final String? serial;
@@ -86,8 +86,11 @@ class CoverageSnipeAsset extends Equatable {
   final String? status;
   final String? link;
 
+  /// Set when the asset's serial is empty or a placeholder, so no host can match it.
+  final String? reason;
+
   @override
-  List<Object?> get props => [assetTag, serial, model, status, link];
+  List<Object?> get props => [assetTag, serial, model, status, link, reason];
 }
 
 /// `GET /api/admin/autonomy/coverage` (`CoverageDto`). With [crowdStrikeAvailable] false the first two lists are empty and the

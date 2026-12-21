@@ -11,7 +11,7 @@ namespace Kintsugi.Infrastructure.FalconDevices;
 /// <summary>
 /// Reads CrowdStrike's whole device list through the Hosts API (IP-1320): ids from
 /// <c>GET /devices/queries/devices-scroll/v1?limit=5000</c>, following <c>meta.pagination.offset</c> until a page returns no
-/// ids, then details from <c>POST /devices/entities/devices/v2</c> in batches of 1,000. Read-only: the API client needs
+/// ids, then details from <c>POST /devices/entities/devices/v2</c> in batches of 500. Read-only: the API client needs
 /// "Hosts: Read" and nothing else. Token and error handling are <see cref="FalconApi"/>'s.
 /// </summary>
 /// <remarks>
@@ -23,7 +23,9 @@ namespace Kintsugi.Infrastructure.FalconDevices;
 public class FalconDeviceSource : IFalconDeviceSource
 {
     public const int PageSize = 5000;
-    public const int DetailBatch = 1000;
+    /// <summary>Batches of 500, not the API's 1,000: a full device record runs a few KB, and <c>FalconApi.ReadBodyAsync</c> refuses an
+    /// answer over 8 MB, which a batch of 1,000 could approach.</summary>
+    public const int DetailBatch = 500;
     private const int MaxPages = 200;
 
     private readonly HttpClient _http;

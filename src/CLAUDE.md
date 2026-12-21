@@ -3937,7 +3937,7 @@ Windows agents (IP-1219) post position readings; the admin UI draws them. **Off 
 
 ## Coverage: CrowdStrike and Snipe-IT against Kintsugi (IP-1320)
 
-Shane's rule: "all devices should be in both" CrowdStrike and Kintsugi, and PCs should be in Snipe-IT. Two things show it: the Hosts
+The rule: "all devices should be in both" CrowdStrike and Kintsugi, and PCs should be in Snipe-IT. Two things show it: the Hosts
 page's CrowdStrike and Snipe-IT columns, and the Autonomy page's Coverage panel (`GET /api/admin/autonomy/coverage`, its own
 request so a slow read never holds up the patching figures). The UI's half is "The Hosts page" and "The Autonomy page" in
 `web/CLAUDE.md`; the shapes are in `.claude/rules/hand-mirrored-dtos.md`. Everything here is **read-only against both systems**.
@@ -3947,7 +3947,7 @@ read, or a list holding fewer than half (`MinimumShare`) the rows held keeps eve
 
 - **`falcon_devices`** is CrowdStrike's own device list, read hourly by `FalconDeviceBackgroundService` (5 minutes after start)
   through `RefreshFalconDevicesCommand` and `FalconDeviceSource` (`devices-scroll` for the ids, `entities/devices/v2` in batches of
-  1,000, token and errors from `FalconApi`). The source compares the ids read with `meta.pagination.total` and the details returned
+  500, token and errors from `FalconApi`). The source compares the ids read with `meta.pagination.total` and the details returned
   with the ids asked for, and throws `ExternalServiceException` on a mismatch, as `SnipeItClient` does. It is written from
   CrowdStrike's documentation and **not confirmed against a live tenant**. It calls nothing while `FalconSettings` is missing, off
   or not configured, and there is no "pull now" route. `FalconSettings.RecordDevicePull`/`RecordDevicePullFailure` write the fields
@@ -3985,7 +3985,8 @@ never raises a false "Not in CrowdStrike". Where Falcon is not expected on the p
 3. End-user devices (`FleetFigures`' split: servers are VMs Snipe does not hold) with no Snipe asset, plus an unmatchable serial shown
    with that reason. 4. Hosts matched to an archived or non-deployable asset (`SnipeItRunReport.StatusHosts`' rule) that checked in
    within 7 days. 5. Live, checked-out, deployable assets in the laptop, desktop or tablet category (Settings > Snipe-IT) whose
-   serial no host has. (3 to 5 need a snapshot.)
+   serial no host has. An asset whose serial is empty or a placeholder is still counted (no host could ever match it) and carries the
+   reason "Serial missing or a placeholder in Snipe-IT", so a technician can fix the record. (3 to 5 need a snapshot.)
 
 **Servers count in numbers 1 and 2 and not in 3 to 5**, unlike the rest of the Autonomy page (IP-1129): "all devices should be in
 both". The panel's hint says so. `HostDto.Asset.Status` (gwtools' Device Register, IP-1011) is the register's own word and is not

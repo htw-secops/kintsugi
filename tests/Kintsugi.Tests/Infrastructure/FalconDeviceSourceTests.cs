@@ -75,7 +75,7 @@ public class FalconDeviceSourceTests
     }
 
     [Fact]
-    public async Task DetailsAreFetchedInBatchesOfAThousand()
+    public async Task DetailsAreFetchedInBatchesOf500()
     {
         var all = Enumerable.Range(1, 2300).Select(i => "id" + i).ToArray();
         var http = new FakeHttp((r, b) => Route(r, b, _ => Page(all, null, all.Length), ids => Details(ids)));
@@ -83,7 +83,7 @@ public class FalconDeviceSourceTests
         var devices = await Source(http).ListAsync(CancellationToken.None);
 
         Assert.Equal(2300, devices.Count);
-        Assert.Equal(3, http.Requests.Count(r => r.PathAndQuery == "/devices/entities/devices/v2"));
+        Assert.Equal(5, http.Requests.Count(r => r.PathAndQuery == "/devices/entities/devices/v2"));
     }
 
     [Fact]

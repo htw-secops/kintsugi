@@ -146,6 +146,23 @@ public class GetCoverageQueryTests
     }
 
     [Fact]
+    public async Task DeployedNotInKintsugi_StillCountsAnAssetWithNoUsableSerial_AndSaysWhy()
+    {
+        _assets.AddRange(
+        [
+            AnAsset(1, "GHOST0001", checkedOut: true),
+            AnAsset(2, null, checkedOut: true),
+            AnAsset(3, "None", checkedOut: true),
+        ]);
+
+        var items = (await Run()).DeployedNotInKintsugi.Items;
+
+        Assert.Equal(3, items.Count);
+        Assert.Null(items.Single(a => a.AssetTag == "TAG-1").Reason);
+        Assert.All(items.Where(a => a.AssetTag != "TAG-1"), a => Assert.Equal("Serial missing or a placeholder in Snipe-IT", a.Reason));
+    }
+
+    [Fact]
     public async Task AListIsCappedAtAThousand_WithTheRealCountAndTruncated()
     {
         _devices.AddRange(Enumerable.Range(1, 1001).Select(i => ADevice("aid" + i, $"ghost-{i:0000}", "GHOST" + i, Now)));

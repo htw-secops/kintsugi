@@ -350,6 +350,7 @@ FleetCoverage fleetCoverageFromJson(Map<String, dynamic> json) => FleetCoverage(
           model: _str(j['model']),
           status: _str(j['status']),
           link: _str(j['link']),
+          reason: _str(j['reason']),
         ),
       ),
     );

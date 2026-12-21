@@ -108,7 +108,8 @@ public class GetCoverageQueryHandler : IRequestHandler<GetCoverageQuery, Coverag
                 .Where(a => !a.Archived && a.CheckedOut && a.StatusType == "deployable" && a.CategoryId is { } c && pcCategories.Contains(c))
                 .Where(a => !hostSerials.Contains(SnipeItSync.Key(a.Serial)))
                 .OrderBy(a => a.AssetTag, StringComparer.OrdinalIgnoreCase).ThenBy(a => a.AssetId)
-                .Select(a => new CoverageSnipeAssetDto(a.AssetTag, a.Serial, a.ModelName, a.StatusName, SnipeMatch.LinkFor(snipeSettings?.Url, a.AssetId)))
+                .Select(a => new CoverageSnipeAssetDto(a.AssetTag, a.Serial, a.ModelName, a.StatusName, SnipeMatch.LinkFor(snipeSettings?.Url, a.AssetId),
+                    string.IsNullOrWhiteSpace(a.Serial) || !SnipeItSync.IsUsableSerial(a.Serial) ? SnipeMatch.UnusableSerialReason : null))
                 .ToList());
         }
 

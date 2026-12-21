@@ -76,7 +76,7 @@ void main() {
         'count': 1,
         'truncated': false,
         'items': [
-          {'assetTag': 'TAG-3', 'serial': 'GHOST0003', 'model': 'Model 3', 'status': 'Ready to Deploy', 'link': 'https://snipe.example.com/hardware/3'},
+          {'assetTag': 'TAG-3', 'serial': 'GHOST0003', 'model': 'Model 3', 'status': 'Ready to Deploy', 'link': 'https://snipe.example.com/hardware/3', 'reason': 'Serial missing or a placeholder in Snipe-IT'},
         ],
       },
     });
@@ -88,6 +88,7 @@ void main() {
     expect(c.notInSnipe.items.single.reason, contains('No asset'));
     expect(c.retiredButOnline.items.single.snipeStatus, 'Retired');
     expect(c.deployedNotInKintsugi.items.single.assetTag, 'TAG-3');
+    expect(c.deployedNotInKintsugi.items.single.reason, 'Serial missing or a placeholder in Snipe-IT');
   });
 
   test('an empty answer is unavailable on both sides', () {

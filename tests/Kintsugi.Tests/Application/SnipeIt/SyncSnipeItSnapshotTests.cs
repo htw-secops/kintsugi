@@ -1,6 +1,8 @@
 using Kintsugi.Application.Common.Exceptions;
 using Kintsugi.Application.Common.Interfaces;
 using Kintsugi.Application.SnipeIt;
+using Kintsugi.Application.SnipeIt.Commands.SyncSnipeItAssets;
+using Kintsugi.Infrastructure.Persistence.Repositories;
 using Kintsugi.Domain.Entities;
 using Microsoft.EntityFrameworkCore;
 
@@ -62,6 +64,54 @@ public partial class SyncSnipeItAssetsTests
         Assert.Equal(dry.Plan.Select(p => (p.Hostname, p.Changes.Count)), tripped.Plan.Select(p => (p.Hostname, p.Changes.Count)));
         Assert.Equal(5, (await Snapshot()).Count);
         Assert.Empty(_snipe.Updates);
+    }
+
+    [Fact]
+    public async Task AFailedSnapshotSave_DoesNotLoseTheRunReportOrTheSpentAllowOnce()
+    {
+        for (var i = 1; i <= 5; i++)
+        {
+            await AddHost($"PC-{i:0000}", $"SERIAL{i:0000}");
+            UpToDate(100 + i, $"PC-{i:0000}", $"SERIAL{i:0000}");
+        }
+
+        ((Dictionary<string, string?>)_snipe.Assets[101].CustomFields)[RamColumn] = "8 GB";
+        await AllowOnce();
+
+        // The snapshot's own save throws; the run's later saves must still reach the database.
+        var report = await new SyncSnipeItAssetsCommandHandler(
+                _settings, new HostRepository(_context), _snipe, new FailsOnce(_context), new PrinterRepository(_context),
+                new SnipeItAssetSnapshotRepository(_context))
+            .Handle(new SyncSnipeItAssetsCommand(), CancellationToken.None);
+
+        Assert.Contains(report.Warnings, w => w.Contains("could not be saved"));
+        Assert.True(report.Breaker!.Overridden);
+        Assert.Single(_snipe.Updates);
+        _context.ChangeTracker.Clear();
+        var settings = (await _settings.GetAsync(CancellationToken.None))!;
+        Assert.False(settings.AllowNextRun); // spent: the change was saved
+        Assert.NotNull(settings.LastRunJson); // and the report was recorded
+    }
+
+    /// <summary>The first save throws, as a database refusing the snapshot would; every later one is real.</summary>
+    private sealed class FailsOnce(Kintsugi.Infrastructure.Persistence.ApplicationDbContext inner) : IUnitOfWork
+    {
+        private bool _failed;
+
+        public Task<int> SaveChangesAsync(CancellationToken cancellationToken)
+        {
+            if (_failed)
+            {
+                return inner.SaveChangesAsync(cancellationToken);
+            }
+
+            _failed = true;
+            throw new InvalidOperationException("boom");
+        }
+
+        public void DiscardChanges() => inner.ChangeTracker.Clear();
+
+        public bool IsUniqueViolation(Exception exception) => false;
     }
 
     [Fact]

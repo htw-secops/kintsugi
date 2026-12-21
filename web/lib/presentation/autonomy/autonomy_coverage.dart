@@ -287,7 +287,7 @@ class _OpenList extends StatelessWidget {
           rows.add(row(i, [
             cell(a.assetTag, flex: 2),
             cell(a.serial, mono: true),
-            hint(a.model, flex: 4),
+            hint(a.reason ?? a.model, flex: 4),
             hint(a.status, flex: 2),
           ], snipeLink(a.link)));
         }
