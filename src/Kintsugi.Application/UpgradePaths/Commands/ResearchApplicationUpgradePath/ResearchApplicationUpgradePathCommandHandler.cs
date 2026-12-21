@@ -1,6 +1,7 @@
 using MediatR;
 using Kintsugi.Application.AiSettings;
 using Kintsugi.Application.Common.Interfaces;
+using Kintsugi.Application.SoftwareTitles;
 using Kintsugi.Domain.Entities;
 using Kintsugi.Domain.Enums;
 
@@ -17,18 +18,27 @@ public class ResearchApplicationUpgradePathCommandHandler : IRequestHandler<Rese
     private readonly IUpgradePathResearchClient _researchClient;
     private readonly IArtifactSigningService _artifactSigningService;
     private readonly IUnitOfWork _unitOfWork;
+    private readonly ISoftwareTitleRepository _softwareTitles;
 
     public ResearchApplicationUpgradePathCommandHandler(
         IUpgradePathRepository upgradePathRepository,
         IUpgradePathResearchClient researchClient,
         IArtifactSigningService artifactSigningService,
-        IUnitOfWork unitOfWork)
+        IUnitOfWork unitOfWork,
+        ISoftwareTitleRepository softwareTitles)
     {
+        _softwareTitles = softwareTitles;
         _upgradePathRepository = upgradePathRepository;
         _researchClient = researchClient;
         _artifactSigningService = artifactSigningService;
         _unitOfWork = unitOfWork;
     }
+
+    /// <summary>The request the AI is sent. The removal-only flag is read here rather than carried on the command,
+    /// so the fleet-wide scan, a per-row refresh and a repair draft all ask for the same thing about a Prohibited title.</summary>
+    private async Task<UpgradePathScriptGenerationRequest> GenerationRequestAsync(ResearchApplicationUpgradePathCommand request, CancellationToken cancellationToken) =>
+        new(request.ApplicationName, request.Platform, request.KnownVersions, request.ApplicationIdentifier, request.PromptOverride, request.SecretNames,
+            RemovalOnly: await CustomTitleResearch.IsProhibitedAsync(_softwareTitles, request.ApplicationName, request.Platform, cancellationToken));
 
     public async Task<ResearchApplicationUpgradePathResult> Handle(ResearchApplicationUpgradePathCommand request, CancellationToken cancellationToken)
     {
@@ -245,7 +255,7 @@ public class ResearchApplicationUpgradePathCommandHandler : IRequestHandler<Rese
         {
             result = await _researchClient.GenerateScriptAsync(
                 request.Settings,
-                new UpgradePathScriptGenerationRequest(request.ApplicationName, request.Platform, request.KnownVersions, request.ApplicationIdentifier, request.PromptOverride, request.SecretNames),
+                await GenerationRequestAsync(request, cancellationToken),
                 cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -320,7 +330,7 @@ public class ResearchApplicationUpgradePathCommandHandler : IRequestHandler<Rese
         {
             result = await _researchClient.GenerateScriptAsync(
                 request.Settings!,
-                new UpgradePathScriptGenerationRequest(request.ApplicationName, request.Platform, request.KnownVersions, request.ApplicationIdentifier, request.PromptOverride, request.SecretNames),
+                await GenerationRequestAsync(request, cancellationToken),
                 cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

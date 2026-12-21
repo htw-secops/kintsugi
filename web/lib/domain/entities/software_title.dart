@@ -160,13 +160,17 @@ class ScriptSecretSummary extends Equatable {
 /// The whole Software screen: every admin call answers with this, so the screen never has to work
 /// out what a change did to the counts.
 class SoftwareOverview extends Equatable {
-  const SoftwareOverview({this.titles = const [], this.secrets = const []});
+  const SoftwareOverview({this.titles = const [], this.secrets = const [], this.researchNote});
 
   final List<SoftwareTitle> titles;
   final List<ScriptSecretSummary> secrets;
 
+  /// Only the Prohibit answer carries one (IP-1296): why the server did not start drafting the removal script, in a
+  /// sentence. Null for every other answer, and when the research did start.
+  final String? researchNote;
+
   @override
-  List<Object?> get props => [titles, secrets];
+  List<Object?> get props => [titles, secrets, researchNote];
 }
 
 /// What "Run now" did: the forced runs requested, plus the screen re-read when the server sent it.

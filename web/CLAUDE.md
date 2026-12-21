@@ -706,6 +706,10 @@ saving would make the guess true.
 server worked out per OS, and confirms with `ProhibitApplication(name, os)`; it sends nothing else, so no package id comes
 from the browser. The icon is on every row but a package manager's own (children included); the server is the guard
 for the names the client cannot tell apart. A `scriptState` the client does not know reads as not ready.
+A custom option with no script says "Kintsugi drafts a removal script now" (IP-1296: the server starts the research, see
+"Prohibit also drafts the removal script" in `src/CLAUDE.md`); a package manager's `Missing` keeps "run Find Upgrade
+Paths first", since no research starts for it. The POST's answer carries `SoftwareOverview.researchNote` when research did not
+start, shown as a snackbar once the dialog has closed.
 
 ## Printers: a top-level screen (IP-1089)
 

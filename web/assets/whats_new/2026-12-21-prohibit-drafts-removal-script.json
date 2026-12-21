@@ -1,0 +1,12 @@
+{
+  "changes": [
+    {
+      "kind": "improved",
+      "text": "Removing an application from every PC (Prohibit) now also starts drafting a removal script when the application has no script yet. The script reaches Unsigned on Software for you to review and sign; nothing is signed for you."
+    },
+    {
+      "kind": "improved",
+      "text": "If the removal script cannot be drafted straight away (the AI budget is reached, or no AI agent is set up), the Prohibit still goes through and a message says why."
+    }
+  ]
+}
