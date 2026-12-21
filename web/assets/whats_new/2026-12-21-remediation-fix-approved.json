@@ -1,0 +1,4 @@
+{"changes": [
+  {"kind": "new", "text": "Kintsugi now reads the script approval repository by itself every 15 minutes, so an approved script no longer waits for someone to press Refresh on Upgrade Scripts."},
+  {"kind": "new", "text": "Remediation shows \"Fix approved, waiting for devices\" when a signed update script exists for an application. The task leaves the list on its own once the devices are updated."}
+]}

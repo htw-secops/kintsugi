@@ -37,7 +37,7 @@ class RemediationTask extends Equatable {
   final String fix;
   final String fixKind;
 
-  /// `open`, `inProgress`, `done` or `blocked`.
+  /// `open`, `inProgress`, `done`, `blocked` or `waiting` (a signed fix exists; devices have not updated yet).
   final String status;
   final String? owner;
   final DateTime? startedUtc;

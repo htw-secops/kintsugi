@@ -52,7 +52,12 @@ public static class RemediationTasks
                 _ => ($"Find an update path for {a.ApplicationName}", "Find upgrade paths", "research"),
             };
             var why = a.WorstCveId is null ? Plural(a.CveCount, "CVE") : $"{a.WorstCveId}{(a.CveCount > 1 ? $" and {a.CveCount - 1} more" : "")}";
-            candidates.Add(Open("app:" + a.ApplicationName.ToLowerInvariant(), group, kind, title, why, Plural(a.HostCount, "device"), fix, fixKind) with { Target = a.ApplicationName });
+            candidates.Add(Open("app:" + a.ApplicationName.ToLowerInvariant(), group, kind, title, why, Plural(a.HostCount, "device"), fix, fixKind) with
+            {
+                Target = a.ApplicationName,
+                // Nothing left for a person to do: the script is signed and agents run it. It leaves the list by itself when the CVEs go.
+                Status = a.FixApproved ? "waiting" : "open",
+            });
         }
 
         if (input.MappingsAwaitingReview > 0)

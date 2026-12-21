@@ -122,4 +122,4 @@ public record InstallationPatchStatus(
     Guid HostId, string ApplicationName, string Version, bool? UpdateAvailable, string? Platform = null, bool Signed = false, bool PerUserOnly = false,
     string? LatestVersion = null);
 
-public record UpgradePathStatusRow(string ApplicationName, string Platform, UpgradePathStatus Status);
+public record UpgradePathStatusRow(string ApplicationName, string Platform, UpgradePathStatus Status, bool Signed = false);

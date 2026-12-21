@@ -240,6 +240,7 @@ class _RemediationScreenState extends State<RemediationScreen> {
     if (t.isDone) return 'Done${t.owner == null ? '' : ' by ${t.owner}'}';
     if (t.isStarted) return 'In progress${t.owner == null ? '' : ' · ${t.owner}'}';
     if (t.reopened) return 'Open again: still not fixed';
+    if (t.status == 'waiting') return 'Fix approved, waiting for devices';
     return t.status == 'blocked' ? 'Waiting' : 'Open';
   }
 }

@@ -335,7 +335,7 @@ public class UpgradePathRepository : IUpgradePathRepository
 
     public async Task<IReadOnlyList<UpgradePathStatusRow>> GetPathStatusesAsync(CancellationToken cancellationToken) =>
         await _context.UpgradePaths.AsNoTracking()
-            .Select(p => new UpgradePathStatusRow(p.ApplicationName, p.Platform, p.Status))
+            .Select(p => new UpgradePathStatusRow(p.ApplicationName, p.Platform, p.Status, p.ScriptSignature != null || p.CommandSignature != null))
             .ToListAsync(cancellationToken);
 
     public async Task<IReadOnlyList<UpgradePathSummaryDto>> GetSummariesAsync(CancellationToken cancellationToken)

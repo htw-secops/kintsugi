@@ -21,6 +21,19 @@ public class RemediationTasksTests
         new(key, "The installer reported a fatal error", "failure", true, devices, 10, 5, "It failed", null, 0, 0);
 
     [Fact]
+    public void ASignedFix_ShowsWaitingForDevices_AndStillComesBackIfStarted()
+    {
+        var chrome = App("Chrome", true, ExposureCriticality.Critical) with { FixApproved = true };
+        Assert.Equal("waiting", RemediationTasks.Build(Input(apps: [chrome]), [], Now).Single().Status);
+
+        var started = RemediationTaskState.Create("app:chrome", "Update Chrome", "kev");
+        started.Start("someone", Now);
+        Assert.Equal("inProgress", RemediationTasks.Build(Input(apps: [chrome]), [started], Now).Single().Status);
+
+        Assert.Equal("open", RemediationTasks.Build(Input(apps: [App("Chrome", true, ExposureCriticality.Critical)]), [], Now).Single().Status);
+    }
+
+    [Fact]
     public void ExploitedGoesInNow_AHighScoreInNext_AndEachTaskNamesItsFix()
     {
         var tasks = RemediationTasks.Build(Input(
