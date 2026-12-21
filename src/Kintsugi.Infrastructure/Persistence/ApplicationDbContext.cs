@@ -49,6 +49,7 @@ public class ApplicationDbContext : DbContext, IUnitOfWork
     public DbSet<HostActivitySettings> HostActivitySettings => Set<HostActivitySettings>();
     public DbSet<KevBacklogSnapshot> KevBacklogSnapshots => Set<KevBacklogSnapshot>();
     public DbSet<RemediationTaskState> RemediationTaskStates => Set<RemediationTaskState>();
+    public DbSet<RemediationCheck> RemediationChecks => Set<RemediationCheck>();
     public DbSet<WindowsPatchBaseline> WindowsPatchBaselines => Set<WindowsPatchBaseline>();
     public DbSet<InstalledApplication> InstalledApplications => Set<InstalledApplication>();
     public DbSet<AiAgentSettings> AiAgentSettings => Set<AiAgentSettings>();

@@ -1,6 +1,7 @@
 import 'package:equatable/equatable.dart';
 
-typedef RemediationBoard = ({List<RemediationTask> tasks, DateTime? devicesValidUntilUtc});
+/// [lastCheckedUtc] and [nextCheckUtc] are null before the server's first check.
+typedef RemediationBoard = ({List<RemediationTask> tasks, DateTime? devicesValidUntilUtc, DateTime? lastCheckedUtc, DateTime? nextCheckUtc});
 
 /// One thing to fix, with what an administrator did about it. Mirrors `RemediationTaskDto`.
 class RemediationTask extends Equatable {
@@ -19,6 +20,8 @@ class RemediationTask extends Equatable {
     this.doneUtc,
     this.reopened = false,
     this.target,
+    this.needs = 'person',
+    this.closedByCheck = false,
   });
 
   /// Stable across days, so a started task is still started tomorrow.
@@ -49,9 +52,16 @@ class RemediationTask extends Equatable {
   /// The application the task is about, so its fix can open on that one. Null when it is about many things.
   final String? target;
 
+  /// Who has to act: `person` (somebody signs, names an owner, contacts a vendor), `automatic` (a fix is approved or
+  /// devices are off or restarting; nothing to do but wait) or `done`. The server decides; the screen does not guess.
+  final String needs;
+
+  /// The 3-hour check found the problem gone and closed the task.
+  final bool closedByCheck;
+
   bool get isDone => status == 'done';
   bool get isStarted => status == 'inProgress';
 
   @override
-  List<Object?> get props => [key, group, kind, title, why, affects, fix, fixKind, status, owner, startedUtc, doneUtc, reopened, target];
+  List<Object?> get props => [key, group, kind, title, why, affects, fix, fixKind, status, owner, startedUtc, doneUtc, reopened, target, needs, closedByCheck];
 }

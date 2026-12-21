@@ -3,6 +3,8 @@ import '../../domain/entities/remediation.dart';
 /// Reads a `RemediationDto`.
 RemediationBoard remediationFromJson(Map<String, dynamic> j) => (
     devicesValidUntilUtc: DateTime.tryParse(j['devicesValidUntilUtc'] as String? ?? '')?.toUtc(),
+    lastCheckedUtc: DateTime.tryParse(j['lastCheckedUtc'] as String? ?? '')?.toUtc(),
+    nextCheckUtc: DateTime.tryParse(j['nextCheckUtc'] as String? ?? '')?.toUtc(),
     tasks: [
       for (final t in (j['tasks'] as List<dynamic>? ?? const []))
         RemediationTask(
@@ -20,6 +22,9 @@ RemediationBoard remediationFromJson(Map<String, dynamic> j) => (
           doneUtc: DateTime.tryParse(t['doneUtc'] as String? ?? ''),
           reopened: t['reopened'] as bool? ?? false,
           target: t['target'] as String?,
+          // An unknown word reads as "person": the louder answer, so nothing is quietly left to wait.
+          needs: switch (t['needs']) { 'automatic' => 'automatic', 'done' => 'done', _ => 'person' },
+          closedByCheck: t['closedByCheck'] as bool? ?? false,
         ),
     ],
   );

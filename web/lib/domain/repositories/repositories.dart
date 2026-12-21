@@ -698,6 +698,9 @@ abstract interface class RemediationRepository {
   Future<RemediationBoard> read();
 
   Future<void> setStatus(RemediationTask task, String action);
+
+  /// Runs the server's check now and answers with the fresh list.
+  Future<RemediationBoard> check();
 }
 
 /// Applications with an open CVE that Kintsugi's own patching will not fix, most urgent first.

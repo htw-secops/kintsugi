@@ -34,6 +34,32 @@ public class RemediationTasksTests
     }
 
     [Fact]
+    public void EachTaskSaysWhoHasToAct()
+    {
+        var waiting = App("Chrome", true, ExposureCriticality.Critical) with { FixApproved = true };
+        var unsigned = App("Zoom", false, ExposureCriticality.High);
+        var tasks = RemediationTasks.Build(Input(apps: [waiting, unsigned], scripts: 1,
+            causes: [Cause("disconnected", 3), Cause("failure:installer", 2), Cause("restart", 1)]), [], Now);
+
+        Assert.Equal("automatic", tasks.Single(t => t.Key == "app:chrome").Needs);       // fix signed, devices only need time
+        Assert.Equal("person", tasks.Single(t => t.Key == "app:zoom").Needs);            // no signed fix yet
+        Assert.Equal("person", tasks.Single(t => t.Key == "scripts:unsigned").Needs);
+        Assert.Equal("automatic", tasks.Single(t => t.Key == "cause:disconnected").Needs);
+        Assert.Equal("person", tasks.Single(t => t.Key == "cause:failure:installer").Needs);
+        Assert.Equal("automatic", tasks.Single(t => t.Key == "cause:restart").Needs);
+    }
+
+    [Fact]
+    public void ATaskTheCheckClosedIsDoneAndSaysSo()
+    {
+        var state = RemediationTaskState.Create("app:chrome", "Update Chrome", "kev");
+        state.MarkDone(RemediationTasks.CheckOwner, Now);
+
+        var task = Assert.Single(RemediationTasks.Build(Input(), [state], Now));
+        Assert.Equal(("done", true), (task.Needs, task.ClosedByCheck));
+    }
+
+    [Fact]
     public void ExploitedGoesInNow_AHighScoreInNext_AndEachTaskNamesItsFix()
     {
         var tasks = RemediationTasks.Build(Input(

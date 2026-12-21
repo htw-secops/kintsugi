@@ -30,6 +30,15 @@ public class AdminRemediationController : ControllerBase
     public async Task<ActionResult<RemediationDto>> Get(CancellationToken cancellationToken) =>
         Ok(await _sender.Send(new GetRemediationQuery(), cancellationToken));
 
+    /// <summary>Runs the check now, the same one that runs every three hours, and answers with the fresh list.</summary>
+    [HttpPost("check")]
+    [ProducesResponseType(typeof(RemediationDto), StatusCodes.Status200OK)]
+    public async Task<ActionResult<RemediationDto>> Check(CancellationToken cancellationToken)
+    {
+        await _sender.Send(new RunRemediationCheckCommand(), cancellationToken);
+        return Ok(await _sender.Send(new GetRemediationQuery(), cancellationToken));
+    }
+
     public record StatusRequest(string Key, string Title, string Kind, string Action);
 
     /// <summary>Start a task, mark it done, or reopen it ("start", "done", "reopen").</summary>

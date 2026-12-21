@@ -9,18 +9,30 @@ import 'package:kintsugi_web/domain/repositories/repositories.dart';
 import 'package:kintsugi_web/domain/usecases/remediation_usecases.dart';
 import 'package:kintsugi_web/presentation/remediation/remediation_screen.dart';
 
-RemediationTask _t(String key, String group, String kind, String title, {String status = 'open', String fixKind = 'patch'}) => RemediationTask(
-      key: key, group: group, kind: kind, title: title, why: 'Why $title', affects: '4 devices', fix: 'Patch now', fixKind: fixKind, status: status);
+RemediationTask _t(String key, String group, String kind, String title,
+        {String status = 'open', String fixKind = 'patch', String needs = 'person', bool closedByCheck = false}) =>
+    RemediationTask(
+        key: key, group: group, kind: kind, title: title, why: 'Why $title', affects: '4 devices', fix: 'Patch now', fixKind: fixKind, status: status,
+        needs: needs, closedByCheck: closedByCheck);
 
 class _Repo implements RemediationRepository {
   _Repo(this.tasks);
 
   List<RemediationTask> tasks;
   DateTime? devicesValidUntilUtc;
+  DateTime? lastCheckedUtc;
   final calls = <String>[];
 
   @override
-  Future<RemediationBoard> read() async => (tasks: tasks, devicesValidUntilUtc: devicesValidUntilUtc);
+  Future<RemediationBoard> read() async =>
+      (tasks: tasks, devicesValidUntilUtc: devicesValidUntilUtc, lastCheckedUtc: lastCheckedUtc, nextCheckUtc: lastCheckedUtc?.add(const Duration(hours: 3)));
+
+  @override
+  Future<RemediationBoard> check() async {
+    calls.add('check');
+    lastCheckedUtc = DateTime.utc(2026, 12, 21, 4, 0);
+    return read();
+  }
 
   @override
   Future<void> setStatus(RemediationTask task, String action) async {
@@ -62,6 +74,7 @@ void main() {
     locator
       ..registerSingleton(GetRemediation(repo))
       ..registerSingleton(SetRemediationStatus(repo))
+      ..registerSingleton(RunRemediationCheck(repo))
       ..registerSingleton<PageNavigator>(nav);
   });
   tearDown(() => locator.reset());
@@ -145,5 +158,44 @@ void main() {
     expect(remediationFixRoute('sign'), Routes.upgradeScripts);
     expect(remediationFixRoute('repair'), Routes.applicationsFailed);
     expect(remediationFixRoute('mapping'), contains('status=suggested'));
+  });
+
+  testWidgets('each task says who has to act, and the summary counts them', (tester) async {
+    repo.tasks = [
+      _t('app:chrome', 'now', 'kev', 'Update Chrome', status: 'waiting', needs: 'automatic'),
+      _t('app:zoom', 'next', 'cve', 'Update Zoom'),
+      _t('app:7zip', 'next', 'cve', 'Update 7-Zip'),
+      _t('app:old', 'done', 'cve', 'Update Old', status: 'done', needs: 'done', closedByCheck: true),
+    ];
+    repo.lastCheckedUtc = DateTime.utc(2026, 12, 21, 4, 0);
+    await pump(tester);
+
+    expect(find.text('Needs a person'), findsWidgets);
+    expect(find.textContaining('2 need a person'), findsOneWidget);
+    expect(find.textContaining('1 clear by themselves'), findsOneWidget);
+    expect(find.textContaining('1 closed automatically today'), findsOneWidget);
+    expect(find.text('Fix approved, waiting for devices'), findsOneWidget);
+
+    await tester.tap(find.text('Automatic').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Update Chrome'), findsOneWidget);
+    expect(find.text('Update Zoom'), findsNothing);
+
+    await tester.tap(find.text('Done today'));
+    await tester.pumpAndSettle();
+    expect(find.text('DONE AUTOMATICALLY'), findsOneWidget);
+    expect(find.text('The check found the problem gone'), findsOneWidget);
+  });
+
+  testWidgets('Check now runs the server check and shows when it ran', (tester) async {
+    await pump(tester);
+    expect(find.textContaining('Not checked yet'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('check-now')));
+    await tester.pumpAndSettle();
+
+    expect(repo.calls, contains('check'));
+    expect(find.textContaining('Last checked'), findsOneWidget);
+    expect(find.textContaining('next check about'), findsOneWidget);
   });
 }

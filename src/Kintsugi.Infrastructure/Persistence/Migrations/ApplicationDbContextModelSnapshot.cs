@@ -3400,6 +3400,30 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.ToTable("printer_settings", "patching");
                 });
 
+            modelBuilder.Entity("Kintsugi.Domain.Entities.RemediationCheck", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CheckedUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("OpenTasksJson")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("remediation_checks", "patching");
+                });
+
             modelBuilder.Entity("Kintsugi.Domain.Entities.RemediationTaskState", b =>
                 {
                     b.Property<Guid>("Id")

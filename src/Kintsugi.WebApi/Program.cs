@@ -102,7 +102,7 @@ builder.Services.AddSingleton<UpdateCheckCoordinator>();
 builder.Services.AddSingleton<IUpdateCheckCoordinator>(sp => sp.GetRequiredService<UpdateCheckCoordinator>());
 builder.Services.AddHostedService<UpdateCheckBackgroundService>();
 builder.Services.AddHostedService<Kintsugi.WebApi.UpgradePathScanning.ServerWrittenScriptSignBackgroundService>();
-builder.Services.AddHostedService<Kintsugi.WebApi.UpgradePathScanning.ApprovedScriptImportBackgroundService>();
+builder.Services.AddHostedService<Kintsugi.WebApi.UpgradePathScanning.RemediationCheckBackgroundService>();
 builder.Services.AddHostedService<Kintsugi.WebApi.HostActivity.HostEventPruneBackgroundService>();
 builder.Services.AddHostedService<Kintsugi.WebApi.HostActivity.PatchFailureReconcileBackgroundService>();
 builder.Services.AddHostedService<Kintsugi.WebApi.HostActivity.PatchFailureClassifyBackgroundService>();

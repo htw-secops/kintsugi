@@ -23,4 +23,10 @@ public class RemediationRepository : IRemediationRepository
         await _context.RemediationTaskStates.AddAsync(state, cancellationToken);
 
     public void Remove(RemediationTaskState state) => _context.RemediationTaskStates.Remove(state);
+
+    public Task<RemediationCheck?> GetCheckAsync(CancellationToken cancellationToken) =>
+        _context.RemediationChecks.OrderByDescending(c => c.CheckedUtc).FirstOrDefaultAsync(cancellationToken);
+
+    public async Task AddCheckAsync(RemediationCheck check, CancellationToken cancellationToken) =>
+        await _context.RemediationChecks.AddAsync(check, cancellationToken);
 }

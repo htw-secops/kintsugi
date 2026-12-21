@@ -15,6 +15,9 @@ class RemediationRepositoryImpl implements RemediationRepository {
   Future<RemediationBoard> read() async => remediationFromJson(await _api.getJson(_base) as Map<String, dynamic>);
 
   @override
+  Future<RemediationBoard> check() async => remediationFromJson(await _api.postJson('$_base/check') as Map<String, dynamic>);
+
+  @override
   Future<void> setStatus(RemediationTask task, String action) async {
     await _api.postJson('$_base/status', body: {'key': task.key, 'title': task.title, 'kind': task.kind, 'action': action});
   }
