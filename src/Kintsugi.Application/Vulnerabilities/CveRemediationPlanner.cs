@@ -1,4 +1,5 @@
 using Kintsugi.Application.Common.Interfaces;
+using Kintsugi.Application.Hosts;
 using Kintsugi.Application.ManagedApplications;
 using Kintsugi.Application.PatchFailures;
 using Kintsugi.Application.UpgradePaths;
@@ -121,22 +122,22 @@ public class CveRemediationPlanner
                     {
                         // An affected distribution package is not proof that the updater
                         // has offered the vendor's fixed build.
-                        subject.Add(RemediationStatus.ReviewFix, null);
+                        subject.Add(RemediationStatus.ReviewFix, null, host: host);
                     }
                     else if (p.OperatingSystem)
                     {
                         var os = OperatingSystemSubject.Derive(host);
                         if (os?.SubjectKey != p.SubjectKey || os?.Version != p.Version)
-                            subject.Add(RemediationStatus.ReviewFix, null);
+                            subject.Add(RemediationStatus.ReviewFix, null, host: host);
                         else
                             await AddOsAsync(finding.Cve, host, subject, p);
                     }
                     else if (p.PerUser)
-                        subject.Add(RemediationStatus.PerUserInstall, null);
+                        subject.Add(RemediationStatus.PerUserInstall, null, host: host);
                     else if (byHost.TryGetValue((host.Id, item.Key.Key, p.Version), out var row))
                         await AddAppAsync(finding.Cve, host, subject, row, p);
                     else
-                        subject.Add(RemediationStatus.ReviewFix, null);
+                        subject.Add(RemediationStatus.ReviewFix, null, host: host);
                 }
             }
         }
@@ -218,7 +219,7 @@ public class CveRemediationPlanner
             else if (row.UpdateAvailable == true)
                 status = await TargetAsync(cve, host, name, row.Platform, row, evidence);
             else status = evidence == null ? RemediationStatus.NoFixYet : RemediationStatus.ReviewFix;
-            subject.Add(status, owner);
+            subject.Add(status, owner, host: host);
         }
 
         async Task AddOsAsync(string cve, Host host, SubjectBuilder subject, KevProductEvidence? evidence)
@@ -236,7 +237,7 @@ public class CveRemediationPlanner
             else if (ForcedRunRules.OperatingSystemRunName(host) is { } run)
                 status = await TargetAsync(cve, host, run, run, null, evidence);
             else status = evidence == null ? RemediationStatus.NoFixYet : RemediationStatus.ReviewFix;
-            subject.Add(status, null);
+            subject.Add(status, null, host: host);
         }
 
         async Task<RemediationStatus> TargetAsync(string cve, Host host, string name, string platform,
@@ -284,6 +285,8 @@ public class CveRemediationPlanner
         private readonly string _displayName;
         private readonly string _version;
         private readonly Dictionary<RemediationStatus, (int Count, string? Owner)> _counts = new();
+        // Beside the count, not derived from it: a package-triple count has hosts it never names.
+        private readonly Dictionary<RemediationStatus, Dictionary<Guid, Host>> _hosts = new();
 
         public SubjectBuilder(VulnerabilitySubjectKind kind, string displayName, string version)
         {
@@ -292,20 +295,38 @@ public class CveRemediationPlanner
             _version = version;
         }
 
-        public void Add(RemediationStatus status, string? owner, int count = 1)
+        public void Add(RemediationStatus status, string? owner, int count = 1, Host? host = null)
         {
             var current = _counts.GetValueOrDefault(status);
             _counts[status] = (current.Count + count, current.Owner ?? owner);
+            if (host == null) return;
+            if (!_hosts.TryGetValue(status, out var named)) _hosts[status] = named = new();
+            named[host.Id] = host;
         }
+
+        // A status that names its hosts counts distinct hosts, so the line's number is the rows listed under it: Add counts once
+        // per row, and a host with two installs of one application in one status (or the same host reached by two findings)
+        // would otherwise read "4 hosts" above 3 rows. A package-triple count names none and keeps its summed count.
+        private int CountFor(RemediationStatus status) =>
+            _hosts.TryGetValue(status, out var named) ? named.Count : _counts[status].Count;
 
         public SubjectRemediationDto Build() => new(
             _kind, _displayName, _version,
             _counts
-                .OrderByDescending(c => IsPatchable(c.Key))
-                .ThenByDescending(c => c.Value.Count)
-                .ThenBy(c => c.Key)
-                .Select(c => new RemediationCountDto(c.Key, c.Value.Count, c.Key == RemediationStatus.ManagedElsewhere ? c.Value.Owner : null))
+                .Select(c => (Status: c.Key, Count: CountFor(c.Key), c.Value.Owner))
+                .OrderByDescending(c => IsPatchable(c.Status))
+                .ThenByDescending(c => c.Count)
+                .ThenBy(c => c.Status)
+                .Select(c => new RemediationCountDto(c.Status, c.Count, c.Status == RemediationStatus.ManagedElsewhere ? c.Owner : null, HostsFor(c.Status)))
                 .ToList());
+
+        private List<RemediationHostDto>? HostsFor(RemediationStatus status) =>
+            _hosts.TryGetValue(status, out var named)
+                ? named.Values.OrderBy(h => h.Hostname, StringComparer.OrdinalIgnoreCase)
+                    .Select(h => new RemediationHostDto(h.Id, h.Hostname, h.LastLoggedInUser,
+                        AssignedPerson.ShortName(h.AssignedName), h.LastSeenUtc, null) { SerialNumber = h.SerialNumber })
+                    .ToList()
+                : null;
     }
 }
 

@@ -25,6 +25,7 @@ public class RequestCvePatchNowCommandHandlerTests
     private readonly Mock<IHostEventRecorder> _events = new();
     private readonly Mock<IUnitOfWork> _unitOfWork = new();
     private readonly Mock<ICveContainmentDraftRepository> _drafts = new();
+    private readonly Mock<IAssetRecordRepository> _assets = new();
 
     private readonly Host _ready = new("ready", "SERIAL-1", "Windows 11");
     private readonly Host _raised = new("raised", "SERIAL-2", "Windows 11");
@@ -36,6 +37,7 @@ public class RequestCvePatchNowCommandHandlerTests
     public RequestCvePatchNowCommandHandlerTests()
     {
         foreach (var h in new[] { _ready, _raised, _signedOff }) { h.RecordHeartbeat(HostStatus.Online); }
+        _assets.Setup(a => a.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync([]);
         _vulnerabilities.Setup(v => v.GetVulnerabilitiesByCveIdAsync(It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((IReadOnlyCollection<string> ids, CancellationToken _) =>
                 ids.Contains(Cve) ? new Dictionary<string, Vulnerability> { [Cve] = _vulnerability } : new Dictionary<string, Vulnerability>());
@@ -109,7 +111,7 @@ public class RequestCvePatchNowCommandHandlerTests
 
     // ---- the remediation query ----
 
-    private GetCveRemediationQueryHandler Query() => new(_vulnerabilities.Object, Planner(), _drafts.Object);
+    private GetCveRemediationQueryHandler Query() => new(_vulnerabilities.Object, Planner(), _drafts.Object, _assets.Object);
 
     [Fact]
     public async Task TheRemediationQuery_ForAnUnknownCve_IsNotFound()
@@ -131,6 +133,29 @@ public class RequestCvePatchNowCommandHandlerTests
         Assert.True(dto.NeedsContainment); // the unsigned host
         Assert.NotEmpty(dto.Steps);
         Assert.True(dto.DraftExpected);
+    }
+
+    [Fact]
+    public async Task TheRemediationQuery_NamesTheHosts_WithAssetStatusFromTheRegisterBySerial_AndNullForAnUnlistedHost()
+    {
+        _ready.RecordLoggedInUser("test.user");
+        _ready.SetProfile(assignedName: "Alex Example");
+        _assets.Setup(a => a.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync(
+        [
+            AssetRecord.Create(" serial-1 ", new AssetFacts(null, "In use", null, null, null, null, null, null, null, null, null, null, null),
+                DateTimeOffset.UtcNow),
+        ]);
+
+        var dto = await Query().Handle(new GetCveRemediationQuery(Cve), CancellationToken.None);
+
+        var hosts = Assert.Single(dto.Subjects).Statuses.SelectMany(c => c.Hosts!).ToList();
+        Assert.Equal(["raised", "ready", "unsigned"], hosts.Select(h => h.Hostname));
+        var ready = hosts.Single(h => h.Hostname == "ready");
+        Assert.Equal(("In use", "test.user", "Alex E."), (ready.AssetStatus, ready.LastLoggedInUser, ready.AssignedShortName));
+        Assert.All(hosts.Where(h => h.Hostname != "ready"), h => Assert.Null(h.AssetStatus));
+        // The serial rides internally only; it must not be on the wire.
+        Assert.All(hosts, h => Assert.Null(h.SerialNumber));
+        Assert.DoesNotContain("SERIAL", System.Text.Json.JsonSerializer.Serialize(dto));
     }
 
     [Fact]

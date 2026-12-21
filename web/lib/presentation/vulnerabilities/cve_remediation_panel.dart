@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 
 import '../../core/di/locator.dart';
 import '../../core/platform/page_navigator.dart';
+import '../../core/router/app_router.dart';
 import '../../core/theme/kintsugi_palette.dart';
 import '../../core/widgets/alert_box.dart';
 import '../../core/widgets/buttons.dart';
@@ -176,16 +178,100 @@ class _FixingIt extends StatelessWidget {
                 for (final entry in subject.statuses)
                   Padding(
                     padding: const EdgeInsets.only(left: 12, top: 2),
-                    child: Text(
-                      '${_hosts(entry.hostCount)}: ${statusWords(entry.status, owner: entry.owner)}',
-                      // The theme's warning colour for what Kintsugi will not fix, so it reads as needing attention.
-                      style: theme.bodyMedium?.copyWith(color: entry.status.isPatchable ? null : palette.amber),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '${_hosts(entry.hostCount)}: ${statusWords(entry.status, owner: entry.owner)}',
+                          // The theme's warning colour for what Kintsugi will not fix, so it reads as needing attention.
+                          style: theme.bodyMedium?.copyWith(color: entry.status.isPatchable ? null : palette.amber),
+                        ),
+                        if (entry.hosts.isNotEmpty) _HostList(hosts: entry.hosts),
+                      ],
                     ),
                   ),
               ],
             ),
           ),
       ],
+    );
+  }
+}
+
+/// The hosts behind one status line, every one of them: Shane wants the whole list, however long an Acrobat-sized CVE's is.
+class _HostList extends StatelessWidget {
+  const _HostList({required this.hosts});
+
+  final List<RemediationHost> hosts;
+
+  // Fixed widths that sum to 890px, inside the ~1,100px panel at the default window: an intrinsic width would size to the
+  // cells it holds and put the columns of one status line out of line with the next (see KintsugiTable).
+  static const _widths = <int, TableColumnWidth>{
+    0: FixedColumnWidth(220),
+    1: FixedColumnWidth(200),
+    2: FixedColumnWidth(160),
+    3: FixedColumnWidth(170),
+    4: FixedColumnWidth(140),
+  };
+
+  // "Asset status", never the register's product name: this repository is public and the register is the deployment's choice.
+  static const _labels = ['Device', 'Last user', 'Assigned', 'Last online', 'Asset status'];
+
+  static Widget _cell(BuildContext context, String? value) => value == null || value.isEmpty
+      ? const NoValue()
+      : Text(value, style: Theme.of(context).textTheme.bodySmall, maxLines: 1, overflow: TextOverflow.ellipsis);
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    const pad = EdgeInsets.symmetric(vertical: 4, horizontal: 4);
+
+    return Padding(
+      padding: const EdgeInsets.only(left: 24, top: 4, bottom: 6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Table(
+              columnWidths: _widths,
+              defaultVerticalAlignment: TableCellVerticalAlignment.middle,
+              children: [
+                TableRow(
+                  decoration: BoxDecoration(border: Border(bottom: BorderSide(color: palette.border))),
+                  children: [
+                    for (final label in _labels)
+                      Padding(
+                        padding: pad,
+                        child: Text(label.toUpperCase(), style: Theme.of(context).textTheme.labelLarge),
+                      ),
+                  ],
+                ),
+                for (final host in hosts)
+                  TableRow(
+                    children: [
+                      Padding(
+                        padding: pad,
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: LinkText(
+                            label: host.hostname,
+                            dense: true,
+                            onTap: () => context.go(Routes.hostActivity(host.hostId)),
+                          ),
+                        ),
+                      ),
+                      Padding(padding: pad, child: Align(alignment: Alignment.centerLeft, child: _cell(context, host.lastLoggedInUser))),
+                      Padding(padding: pad, child: Align(alignment: Alignment.centerLeft, child: _cell(context, host.assignedShortName))),
+                      Padding(padding: pad, child: Align(alignment: Alignment.centerLeft, child: LocalTimestamp(host.lastSeenUtc))),
+                      Padding(padding: pad, child: Align(alignment: Alignment.centerLeft, child: _cell(context, host.assetStatus))),
+                    ],
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
