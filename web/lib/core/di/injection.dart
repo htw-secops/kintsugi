@@ -249,6 +249,7 @@ void _registerUseCases() {
     ..registerSingleton(RequestForcedPatchRuns(applications))
     ..registerSingleton(GetAutonomy(autonomy))
     ..registerSingleton(GetAutonomyCauseDevices(autonomy))
+    ..registerSingleton(GetFleetCoverage(autonomy))
     ..registerSingleton(GetKevBacklog(autonomy))
     ..registerSingleton(GetMostExposedDevices(autonomy))
     ..registerSingleton(GetEndOfLifeReport(autonomy))

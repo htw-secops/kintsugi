@@ -1024,6 +1024,7 @@ class FalconSettings extends Equatable {
     this.lastSyncStale,
     this.lastError,
     this.browserUpdateApps = const [],
+    this.lastSyncDevices,
   });
 
   final bool enabled;
@@ -1047,6 +1048,10 @@ class FalconSettings extends Equatable {
   final int? lastSyncStale;
   final String? lastError;
 
+  /// How many devices the last good device-list pull held (IP-1320). [lastSyncUtc], [lastSyncStatus] and [lastError] now describe
+  /// that pull: the findings sync that used to write them is gone.
+  final int? lastSyncDevices;
+
   /// The browsers (`chrome`, `edge`) Kintsugi may update when a known-exploited finding names them.
   final List<String> browserUpdateApps;
 
@@ -1066,5 +1071,6 @@ class FalconSettings extends Equatable {
         lastSyncStale,
         lastError,
         browserUpdateApps,
+        lastSyncDevices,
       ];
 }

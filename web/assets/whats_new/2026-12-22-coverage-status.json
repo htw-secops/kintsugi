@@ -1,0 +1,20 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "The Hosts page has a Snipe-IT column showing each device's status label from Snipe-IT (Ready to Deploy, Retired and so on). A device Snipe-IT does not have shows Not in Snipe-IT, and clicking a status opens the asset in Snipe-IT."
+    },
+    {
+      "kind": "improved",
+      "text": "The Hosts page's Security agents column is now called CrowdStrike. It shows one word, the worse of what the agent sees on the device and what CrowdStrike's own console says: Contained, Not in CrowdStrike, Not seen 7+ days and so on. Hover for both views."
+    },
+    {
+      "kind": "new",
+      "text": "The Autonomy page has a Coverage panel with five numbers: devices in CrowdStrike but not Kintsugi, devices in Kintsugi but not CrowdStrike, devices not in Snipe-IT, retired devices still online, and devices deployed in Snipe-IT but not in Kintsugi. Click a number to see the devices behind it."
+    },
+    {
+      "kind": "new",
+      "text": "Settings > CrowdStrike now says when Kintsugi last read CrowdStrike's device list and how many devices it held. The read is hourly and read-only."
+    }
+  ]
+}
