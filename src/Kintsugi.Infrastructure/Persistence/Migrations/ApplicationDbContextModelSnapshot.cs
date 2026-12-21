@@ -1252,6 +1252,53 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.ToTable("device_investigation_settings", "patching");
                 });
 
+            modelBuilder.Entity("Kintsugi.Domain.Entities.FalconDevice", b =>
+                {
+                    b.Property<string>("DeviceId")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<string>("AgentVersion")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<string>("Containment")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<DateTimeOffset?>("FirstSeenUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Hostname")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<DateTimeOffset?>("LastSeenUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Platform")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<string>("ProductType")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<bool>("ReducedFunctionality")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("Serial")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.HasKey("DeviceId");
+
+                    b.HasIndex("Serial");
+
+                    b.ToTable("falcon_devices", "patching");
+                });
+
             modelBuilder.Entity("Kintsugi.Domain.Entities.FalconSettings", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1294,6 +1341,9 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
 
                     b.Property<DateTimeOffset?>("LastSuccessUtc")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("LastSyncDevices")
+                        .HasColumnType("integer");
 
                     b.Property<int?>("LastSyncFindings")
                         .HasColumnType("integer");
@@ -3903,6 +3953,50 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .IsUnique();
 
                     b.ToTable("server_written_scripts", "patching");
+                });
+
+            modelBuilder.Entity("Kintsugi.Domain.Entities.SnipeItAssetSnapshot", b =>
+                {
+                    b.Property<int>("AssetId")
+                        .HasColumnType("integer");
+
+                    b.Property<bool>("Archived")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("AssetTag")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<int?>("CategoryId")
+                        .HasColumnType("integer");
+
+                    b.Property<bool>("CheckedOut")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("ModelName")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<DateTimeOffset>("PulledUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Serial")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<string>("StatusName")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<string>("StatusType")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.HasKey("AssetId");
+
+                    b.HasIndex("Serial");
+
+                    b.ToTable("snipe_it_assets", "patching");
                 });
 
             modelBuilder.Entity("Kintsugi.Domain.Entities.SnipeItSettings", b =>
