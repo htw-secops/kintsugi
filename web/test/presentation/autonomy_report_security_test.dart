@@ -243,6 +243,8 @@ void main() {
         ('2.1 Anything unsupported?', true),
         ('No.', false),
       ]);
+      // A question under a topic, and its answer, are set in; a topic is not.
+      expect([for (final b in blocks) b.indent], [0, policyIndent, policyIndent, policyIndent, policyIndent, 0, policyIndent, policyIndent]);
     });
 
     test('a question before any topic is numbered 1, 2, and a topic carries on from it', () {

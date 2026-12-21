@@ -60,7 +60,7 @@ class ReportPreview extends StatelessWidget {
 
   Widget _block(ReportBlock b) => switch (b) {
         ReportText() => Padding(
-            padding: const EdgeInsets.only(top: 4),
+            padding: EdgeInsets.only(top: 4, left: b.indent),
             child: Text(b.text, style: s(color: b.muted ? muted : ink, bold: b.bold, size: b.muted ? 12.5 : 14)),
           ),
         ReportBullets() => Padding(

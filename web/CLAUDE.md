@@ -1285,6 +1285,6 @@ out and says why. The security policy section prints `policyItems`: question and
 They are held in the page, not saved. The report numbers the items with a question, bold, with the answer under
 each, and leaves out an item with no question. **"+ Add topic" adds a heading with no answer**: a question after a topic is
 numbered under it (1, 1.1, 1.2, then 2, 2.1), a question before any topic is 1, 2, 3. `policyNumbers` works the numbers out for
-both the Report tab and the report, so what is typed and what is printed cannot disagree. `policyFirst` ("Place the questions: At the top / At the end") puts the section before the executive summary instead of after the rest, for a customer who wants the answers first; it moves nothing else. The
+both the Report tab and the report, so what is typed and what is printed cannot disagree. `policyFirst` ("Place the questions: At the top / At the end") puts the section before the executive summary instead of after the rest, for a customer who wants the answers first; it moves nothing else. A question under a topic (5.1) and its answer are set in by `policyIndent` (`ReportText.indent`), so the topic stands out. The
 defaults say only what Kintsugi does (the 48-hour clock, the NVD and KEV sources, owner, target date and interim control); the
 policy itself is the administrator's, so do not add a claim about a certification or a process Kintsugi cannot show.

@@ -258,7 +258,7 @@ Future<Uint8List> reportToPdf(ReportDocument report) async {
 
   pw.Widget block(ReportBlock b) => switch (b) {
         ReportText() => pw.Padding(
-            padding: const pw.EdgeInsets.only(top: 4),
+            padding: pw.EdgeInsets.only(top: 4, left: b.indent),
             child: pw.Text(pdfSafe(b.text), style: style(color: b.muted ? ReportColors.muted : ReportColors.ink, bold: b.bold)),
           ),
         ReportBullets() => pw.Padding(

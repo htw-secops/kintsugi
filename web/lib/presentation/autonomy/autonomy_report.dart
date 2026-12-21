@@ -157,11 +157,14 @@ sealed class ReportBlock {
 }
 
 final class ReportText extends ReportBlock {
-  const ReportText(this.text, {this.muted = false, this.bold = false});
+  const ReportText(this.text, {this.muted = false, this.bold = false, this.indent = 0});
 
   final String text;
   final bool muted;
   final bool bold;
+
+  /// Space in from the left, in points, so a question under a topic (5.1) sits in from its heading.
+  final double indent;
 }
 
 final class ReportBullets extends ReportBlock {
@@ -697,6 +700,9 @@ ReportSection mostExposedSection(List<ExposedApplication>? apps, List<ExposedDev
   ]);
 }
 
+/// How far in a question under a topic is set, in points.
+const policyIndent = 18.0;
+
 /// The number printed before each item, empty for an item that is left out (no question). A topic and a question that is
 /// before any topic are numbered 1, 2, 3; a question after a topic is numbered under it, 1.1, 1.2. The Report tab and the
 /// report both read it, so what is typed and what is printed agree.
@@ -727,8 +733,9 @@ ReportSection policySection(List<PolicyItem> items) {
   return ReportSection('Security policy and procedures', [
     for (var k = 0; k < items.length; k++)
       if (numbers[k].isNotEmpty) ...[
-        ReportText('${numbers[k]} ${items[k].question.trim()}', bold: true),
-        if (!items[k].topic && items[k].answer.trim().isNotEmpty) ReportText(items[k].answer.trim()),
+        // A number that does not end in a dot (5.1) is under a topic: set it, and its answer, in from the heading.
+        ReportText('${numbers[k]} ${items[k].question.trim()}', bold: true, indent: numbers[k].endsWith('.') ? 0 : policyIndent),
+        if (!items[k].topic && items[k].answer.trim().isNotEmpty) ReportText(items[k].answer.trim(), indent: numbers[k].endsWith('.') ? 0 : policyIndent),
       ],
   ]);
 }
