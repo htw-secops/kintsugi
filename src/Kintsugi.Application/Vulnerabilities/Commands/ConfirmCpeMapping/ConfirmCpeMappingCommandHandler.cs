@@ -29,6 +29,8 @@ public class ConfirmCpeMappingCommandHandler : IRequestHandler<ConfirmCpeMapping
     {
         var mapping = await _repository.GetMappingAsync(request.Id, cancellationToken)
             ?? throw new NotFoundException($"No CPE mapping with id {request.Id}.");
+        if (CpeComponentIdentity.IsConflict(mapping.SubjectKind, mapping.SubjectKey, request.Vendor, request.Product))
+            throw new ConflictException(CpeComponentIdentity.ReviewReason);
 
         // Manual means "a human entered this pair", not "a human pressed a button" — the Confidence
         // column reads this field and says where the pair came from. Accepting a suggestion

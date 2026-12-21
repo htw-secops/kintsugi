@@ -16,6 +16,7 @@ using Kintsugi.Application.Vulnerabilities.Queries.GetCpeMappings;
 using Kintsugi.Application.Vulnerabilities.Queries.GetCveImpact;
 using Kintsugi.Application.Vulnerabilities.Queries.GetCveRemediation;
 using Kintsugi.Application.Vulnerabilities.Queries.GetExposedApplications;
+using Kintsugi.Application.Vulnerabilities.Queries.GetKevCoverageGaps;
 using Kintsugi.Application.Vulnerabilities.Queries.GetVulnerabilityOverview;
 using Kintsugi.WebApi.Filters;
 using Kintsugi.WebApi.Vulnerabilities;
@@ -65,6 +66,12 @@ public class AdminVulnerabilitiesController : ControllerBase
         _nvdClient = nvdClient;
         _settingsProvider = settingsProvider;
     }
+
+    /// <summary>Read-only evidence gaps, restricted to signed-in administrators.</summary>
+    [HttpGet("kev-coverage-gaps")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<ActionResult<KevCoverageGaps>> GetCoverageGaps(CancellationToken cancellationToken) =>
+        Ok(await _sender.Send(new GetKevCoverageGapsQuery(), cancellationToken));
 
     /// <summary>
     /// The fleet's exposure: a summary, and the CVEs affecting it.

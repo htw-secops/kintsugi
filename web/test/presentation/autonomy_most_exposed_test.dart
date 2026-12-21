@@ -5,7 +5,10 @@ import 'package:kintsugi_web/core/theme/app_theme.dart';
 import 'package:kintsugi_web/data/models/autonomy_mapper.dart';
 import 'package:kintsugi_web/domain/entities/autonomy.dart';
 import 'package:kintsugi_web/domain/entities/exposed_application.dart';
+import 'package:kintsugi_web/domain/entities/kev_coverage.dart';
 import 'package:kintsugi_web/presentation/autonomy/autonomy_most_exposed.dart';
+
+import '../support/kev_coverage.dart';
 
 Map<String, dynamic> _window() {
   final now = DateTime.now().toUtc();
@@ -92,19 +95,40 @@ void main() {
   });
 }
 
-KevBacklogPoint _point(DateTime d, int open) => KevBacklogPoint(
+KevBacklogPoint _point(DateTime d, int open, {KevCoverage? coverage}) => KevBacklogPoint(
+      coverage: coverage,
       dateUtc: d, devicesOpen: open, withinTarget: open, overdue: 0, dueWithin24Hours: 0, overdueNotSeen7Days: 0, topCveId: null, topCveDevices: 0);
 
 void dailyTests() {
-  test('the daily line says when it was recorded and how the number changed', () {
-    final today = _point(DateTime.utc(2026, 12, 17), 5);
+  test('the daily line compares consecutive complete readings with the same assessment', () {
+    final today = _point(DateTime.utc(2026, 12, 17), 5, coverage: completeCoverage);
     expect(
-      dailyCheckLine(KevBacklog(series: [_point(DateTime.utc(2026, 12, 16), 3)], today: today, target: '')),
-      'Checked every day. 2026-12-17: 5 devices have an exploited CVE open, 2 more than on 2026-12-16.',
+      dailyCheckLine(KevBacklog(series: [_point(DateTime.utc(2026, 12, 16), 3, coverage: completeCoverage)], today: today, target: '')),
+      '2026-12-17 · Open KEVs detected on 5 devices. 2 more than yesterday.',
     );
-    expect(dailyCheckLine(KevBacklog(series: [_point(DateTime.utc(2026, 12, 16), 5)], today: today, target: '')), endsWith('the same as 2026-12-16.'));
+    expect(dailyCheckLine(KevBacklog(series: [_point(DateTime.utc(2026, 12, 16), 5, coverage: completeCoverage)], today: today, target: '')),
+        endsWith('Unchanged since yesterday.'));
     expect(dailyCheckLine(KevBacklog(series: const [], today: _point(DateTime.utc(2026, 12, 17), 1), target: '')),
-        'Checked every day. 2026-12-17: 1 device has an exploited CVE open. The change shows from tomorrow.');
+        '2026-12-17 · Open KEVs detected on 1 device. KEV coverage unknown.');
+  });
+
+  test('a gap, earlier method or partial assessment cannot suggest improvement', () {
+    final today = _point(DateTime.utc(2026, 12, 17), 0, coverage: completeCoverage);
+    for (final previous in [
+      _point(DateTime.utc(2026, 12, 15), 4, coverage: completeCoverage),
+      _point(DateTime.utc(2026, 12, 16), 4, coverage: previousCoverage),
+      _point(DateTime.utc(2026, 12, 16), 4, coverage: partialCoverage),
+      _point(DateTime.utc(2026, 12, 16), 4),
+    ]) {
+      final line = dailyCheckLine(KevBacklog(series: [previous], today: today, target: ''));
+      expect(line, '2026-12-17 · Open KEVs detected on 0 devices.');
+    }
+    final partial = KevBacklog(
+      today: _point(DateTime.utc(2026, 12, 17), 0, coverage: partialCoverage),
+      series: [_point(DateTime.utc(2026, 12, 16), 4, coverage: completeCoverage)],
+      target: '',
+    );
+    expect(dailyCheckLine(partial), '2026-12-17 · Open KEVs detected on 0 devices. Partial KEV coverage.');
   });
 
   testWidgets('an application has an Installed link to Currently Installed on its name', (tester) async {

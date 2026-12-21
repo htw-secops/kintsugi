@@ -9,13 +9,9 @@ namespace Kintsugi.Application.Vulnerabilities;
 /// </summary>
 /// <remarks>
 /// <para>
-/// <b>This resolves an identity and a version, and deliberately not a vendor or a product.</b> It
-/// would be easy to hardcode <c>macOS</c> → <c>apple:macos</c> and <c>Ubuntu</c> →
-/// <c>canonical:ubuntu_linux</c>, and it would be wrong for the same reason it is wrong for
-/// applications: NVD's product tokens are its own vocabulary, they change, and a table of guesses
-/// in this file would be a second opinion nothing checks. An operating system goes through exactly
-/// the same <see cref="Kintsugi.Domain.Entities.CpeMapping"/> queue an application does — proposed
-/// by machine, confirmed by a human, validated against NVD's own dictionary.
+/// This resolves a subject and version. General CVE discovery uses a confirmed
+/// <see cref="CpeMapping"/>. Native KEV reporting independently evaluates eligible
+/// builds against Microsoft release evidence and recognised products against NVD.
 /// </para>
 /// <para>
 /// <b>Coverage differs sharply by platform, and the screen says so.</b> macOS gives a clean
@@ -31,9 +27,8 @@ namespace Kintsugi.Application.Vulnerabilities;
 /// One limit no agent release fixes: NVD's coverage of a Linux distribution as an *operating
 /// system* is thin — <c>canonical:ubuntu_linux:24.04</c> answers 25 CVEs against macOS 14.5's
 /// 1138 — because the real Linux vulnerability surface is per source package and lives in the
-/// distributions' own trackers (Ubuntu USN/OVAL, Debian DSA). Kintsugi has no dpkg/rpm inventory
-/// to join to those, deliberately (see src/CLAUDE.md on why apt and dnf are reported as OS updates
-/// rather than as a package manager), so this is what is honestly available today.
+/// distributions' own trackers (Ubuntu USN/OVAL, Debian DSA). Kintsugi evaluates
+/// source package inventory separately using the release-specific OSV ecosystem.
 /// </para>
 /// </remarks>
 public record OperatingSystemSubject(
@@ -48,7 +43,8 @@ public record OperatingSystemSubject(
     private static readonly Regex MacOsVersion = new(@"\b(\d+(?:\.\d+){0,2})\b", RegexOptions.Compiled);
     private static readonly Regex WindowsRelease = new(@"\b(\d{2}H[12])\b", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex WindowsFamily = new(@"\bWindows\s+(Server\s+\d{4}|\d+)\b", RegexOptions.Compiled | RegexOptions.IgnoreCase);
-    private static readonly Regex WindowsBuild = new(@"\((\d{4,6})\)", RegexOptions.Compiled);
+    private static readonly Regex WindowsBuild = new(@"\(([0-9]{4,6})\)", RegexOptions.Compiled);
+    private static readonly Regex WindowsRevision = new(@"^(?:10\.0\.)?([0-9]{4,6})\.([0-9]{1,9})$", RegexOptions.Compiled);
 
     /// <summary>
     /// Derives the subject for <paramref name="host"/>, or null when it has reported no operating
@@ -142,9 +138,14 @@ public record OperatingSystemSubject(
         // thing that makes the answer honest — see the class remarks.
         if (!string.IsNullOrWhiteSpace(operatingSystemVersionId))
         {
-            var reportedBuild = operatingSystemVersionId.Trim();
-            var version = reportedBuild.StartsWith("10.0.", StringComparison.Ordinal) ? reportedBuild : $"10.0.{reportedBuild}";
-            return new OperatingSystemSubject(subjectKey, displayName, version, null);
+            var revision = WindowsRevision.Match(operatingSystemVersionId.Trim());
+            var current = WindowsBuild.Match(reported);
+            if (!revision.Success || !family.Success ||
+                (current.Success && current.Groups[1].Value != revision.Groups[1].Value))
+                return new OperatingSystemSubject(subjectKey, displayName, null,
+                    "Windows reported an invalid or conflicting build and revision. Await a complete check-in.");
+            return new OperatingSystemSubject(subjectKey, displayName,
+                $"10.0.{revision.Groups[1].Value}.{revision.Groups[2].Value}", null);
         }
 
         var build = WindowsBuild.Match(reported);

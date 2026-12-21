@@ -1094,6 +1094,9 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasMaxLength(256)
                         .HasColumnType("character varying(256)");
 
+                    b.Property<string>("Product")
+                        .HasColumnType("text");
+
                     b.Property<string>("Reason")
                         .IsRequired()
                         .HasMaxLength(1000)
@@ -1101,6 +1104,12 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
 
                     b.Property<DateTimeOffset?>("UpdatedAtUtc")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Vendor")
+                        .HasColumnType("text");
+
+                    b.PrimitiveCollection<string[]>("Versions")
+                        .HasColumnType("text[]");
 
                     b.HasKey("Id");
 
@@ -1417,6 +1426,12 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasMaxLength(255)
                         .HasColumnType("character varying(255)");
 
+                    b.Property<string>("AutomaticCve")
+                        .HasColumnType("text");
+
+                    b.Property<string>("AutomaticRequester")
+                        .HasColumnType("text");
+
                     b.Property<DateTimeOffset?>("CollectedUtc")
                         .HasColumnType("timestamp with time zone");
 
@@ -1550,6 +1565,9 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(45)");
 
                     b.Property<DateTimeOffset?>("LastBootUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("LastFrameworkOfferUtc")
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("LastLoggedInUser")
@@ -1959,7 +1977,16 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasMaxLength(128)
                         .HasColumnType("character varying(128)");
 
+                    b.Property<string>("EvidenceSource")
+                        .HasColumnType("text");
+
                     b.Property<DateTimeOffset>("FirstSeenUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("FixedVersion")
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("FrameworkConfirmedUtc")
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<Guid>("HostId")
@@ -1969,12 +1996,18 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasMaxLength(512)
                         .HasColumnType("character varying(512)");
 
+                    b.Property<string>("Kb")
+                        .HasColumnType("text");
+
                     b.Property<DateTimeOffset>("LastSeenUtc")
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("Product")
                         .HasMaxLength(512)
                         .HasColumnType("character varying(512)");
+
+                    b.Property<string>("ProductsJson")
+                        .HasColumnType("jsonb");
 
                     b.Property<DateTimeOffset?>("UpdatedAtUtc")
                         .HasColumnType("timestamp with time zone");
@@ -2286,6 +2319,10 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.Property<Guid>("HostId")
                         .HasColumnType("uuid");
 
+                    b.Property<string>("InstalledOnBuild")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
                     b.Property<DateTimeOffset>("OccurredUtc")
                         .HasColumnType("timestamp with time zone");
 
@@ -2318,6 +2355,42 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.ToTable("host_update_history", "patching");
                 });
 
+            modelBuilder.Entity("Kintsugi.Domain.Entities.HostWifiState", b =>
+                {
+                    b.Property<Guid>("HostId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("WifiNetworkId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Detail")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<int?>("LastJoinedRevision")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset?>("LastJoinedUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("ReportedUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("Revision")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("State")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.HasKey("HostId", "WifiNetworkId");
+
+                    b.HasIndex("WifiNetworkId");
+
+                    b.ToTable("host_wifi_states", "patching");
+                });
+
             modelBuilder.Entity("Kintsugi.Domain.Entities.InstalledApplication", b =>
                 {
                     b.Property<Guid>("Id")
@@ -2344,6 +2417,10 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
 
                     b.Property<bool>("PerUserOnly")
                         .HasColumnType("boolean");
+
+                    b.Property<string>("Publisher")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
 
                     b.Property<bool?>("UpdateAvailable")
                         .HasColumnType("boolean");
@@ -2390,6 +2467,10 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasMaxLength(16)
                         .HasColumnType("character varying(16)");
 
+                    b.Property<string>("UbuntuArchive")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
                     b.Property<bool?>("UpdateAvailable")
                         .HasColumnType("boolean");
 
@@ -2421,6 +2502,9 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasMaxLength(48)
                         .HasColumnType("character varying(48)");
 
+                    b.Property<string>("Coverage")
+                        .HasColumnType("jsonb");
+
                     b.Property<DateTimeOffset>("CreatedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
@@ -2442,6 +2526,9 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.Property<DateTimeOffset>("SnapshotDateUtc")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<DateTimeOffset?>("SourceSyncedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<int>("TopCveDevices")
                         .HasColumnType("integer");
 
@@ -2460,13 +2547,58 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.ToTable("native_kev_backlog_snapshots", "patching");
                 });
 
+            modelBuilder.Entity("Kintsugi.Domain.Entities.KevCoverageReview", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("GapsJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<DateTimeOffset>("SyncedAtUtc")
+                        .IsConcurrencyToken()
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("kev_coverage_review", "patching");
+                });
+
+            modelBuilder.Entity("Kintsugi.Domain.Entities.KevDeviceClock", b =>
+                {
+                    b.Property<string>("DeviceKey")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("Cve")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<DateTimeOffset>("FirstSeenUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("LastManagedUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("DeviceKey", "Cve");
+
+                    b.ToTable("kev_device_clocks", "patching");
+                });
+
             modelBuilder.Entity("Kintsugi.Domain.Entities.KevExposureRefresh", b =>
                 {
                     b.Property<int>("Id")
                         .HasColumnType("integer");
 
+                    b.Property<string>("Coverage")
+                        .HasColumnType("jsonb");
+
                     b.Property<int>("Findings")
                         .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset?>("SignedUserCopiesUtc")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<DateTimeOffset>("SyncedAtUtc")
                         .IsConcurrencyToken()
@@ -2477,7 +2609,10 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
 
                     b.HasKey("Id");
 
-                    b.ToTable("kev_exposure_refresh", "patching");
+                    b.ToTable("kev_exposure_refresh", "patching", t =>
+                        {
+                            t.HasCheckConstraint("CK_kev_refresh_signed_user_copies", "\"SignedUserCopiesUtc\" IS NULL OR \"SignedUserCopiesUtc\" = \"SyncedAtUtc\"");
+                        });
                 });
 
             modelBuilder.Entity("Kintsugi.Domain.Entities.KpiSnapshot", b =>
@@ -2706,8 +2841,7 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
 
                     b.Property<string>("CveIds")
                         .IsRequired()
-                        .HasMaxLength(1024)
-                        .HasColumnType("character varying(1024)");
+                        .HasColumnType("text");
 
                     b.Property<string>("CvssVector")
                         .HasMaxLength(255)
@@ -2812,6 +2946,15 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .IsRequired()
                         .HasMaxLength(255)
                         .HasColumnType("character varying(255)");
+
+                    b.PrimitiveCollection<string[]>("PartialCveIds")
+                        .HasColumnType("text[]");
+
+                    b.Property<DateTimeOffset?>("PartialEvidenceUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("ResolutionCheckedUtc")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<DateTimeOffset?>("UpdatedAtUtc")
                         .HasColumnType("timestamp with time zone");
@@ -3890,6 +4033,61 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.ToTable("snipe_it_settings", "patching");
                 });
 
+            modelBuilder.Entity("Kintsugi.Domain.Entities.SoftwareInventoryReceipt", b =>
+                {
+                    b.Property<Guid>("HostId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("AdditionalVersionsJson")
+                        .HasColumnType("jsonb");
+
+                    b.Property<bool?>("AllUserProfilesScanned")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool?>("ApplicationsComplete")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTimeOffset?>("ApplicationsUtc")
+                        .IsConcurrencyToken()
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool?>("IisWebServerInstalled")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTimeOffset?>("LegacyPackagesUtc")
+                        .IsConcurrencyToken()
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("OperatingSystemEvidenceUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("OperatingSystemUtc")
+                        .IsConcurrencyToken()
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool?>("PackagesComplete")
+                        .IsConcurrencyToken()
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTimeOffset?>("PackagesUtc")
+                        .IsConcurrencyToken()
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("RecentProfilesJson")
+                        .HasColumnType("jsonb");
+
+                    b.Property<DateTimeOffset?>("RetainedPackagesUtc")
+                        .IsConcurrencyToken()
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("WindowsPackagesJson")
+                        .HasColumnType("jsonb");
+
+                    b.HasKey("HostId");
+
+                    b.ToTable("software_inventory_receipts", "patching");
+                });
+
             modelBuilder.Entity("Kintsugi.Domain.Entities.SoftwareTitle", b =>
                 {
                     b.Property<Guid>("Id")
@@ -4239,6 +4437,9 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<string>("AffectedBeforeVersion")
+                        .HasColumnType("text");
+
                     b.Property<Guid>("CpeAssessmentId")
                         .HasColumnType("uuid");
 
@@ -4246,6 +4447,9 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<DateTimeOffset?>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("VersionProvenUtc")
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<Guid>("VulnerabilityId")
@@ -4287,6 +4491,9 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(32)");
 
                     b.Property<DateTimeOffset?>("KevRefreshedUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("KevValidatedUtc")
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("NvdApiKey")
@@ -4371,6 +4578,76 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.HasKey("Id");
 
                     b.ToTable("warranty_settings", "patching");
+                });
+
+            modelBuilder.Entity("Kintsugi.Domain.Entities.WifiNetwork", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.PrimitiveCollection<List<Guid>>("AssignedHostIds")
+                        .IsRequired()
+                        .HasColumnType("uuid[]");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("CreatedBy")
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)");
+
+                    b.Property<bool>("Everyone")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("Hidden")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("Linux")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("MacOs")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("Passphrase")
+                        .IsRequired()
+                        .HasMaxLength(63)
+                        .HasColumnType("character varying(63)");
+
+                    b.PrimitiveCollection<List<string>>("Replaces")
+                        .IsRequired()
+                        .HasColumnType("text[]");
+
+                    b.Property<int>("Revision")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Security")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("Signature")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<string>("Ssid")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateTimeOffset?>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("UpdatedBy")
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)");
+
+                    b.Property<bool>("Windows")
+                        .HasColumnType("boolean");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("wifi_networks", "patching");
                 });
 
             modelBuilder.Entity("Kintsugi.Domain.Entities.WindowsPatchBaseline", b =>
@@ -4597,6 +4874,21 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("Kintsugi.Domain.Entities.HostWifiState", b =>
+                {
+                    b.HasOne("Kintsugi.Domain.Entities.Host", null)
+                        .WithMany()
+                        .HasForeignKey("HostId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Kintsugi.Domain.Entities.WifiNetwork", null)
+                        .WithMany()
+                        .HasForeignKey("WifiNetworkId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("Kintsugi.Domain.Entities.InstalledApplication", b =>
                 {
                     b.HasOne("Kintsugi.Domain.Entities.Host", null)
@@ -4676,6 +4968,15 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.HasOne("Kintsugi.Domain.Entities.Host", null)
                         .WithMany()
                         .HasForeignKey("HostId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Kintsugi.Domain.Entities.SoftwareInventoryReceipt", b =>
+                {
+                    b.HasOne("Kintsugi.Domain.Entities.Host", null)
+                        .WithOne()
+                        .HasForeignKey("Kintsugi.Domain.Entities.SoftwareInventoryReceipt", "HostId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });

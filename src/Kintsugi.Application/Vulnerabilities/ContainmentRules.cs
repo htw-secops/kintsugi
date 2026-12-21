@@ -87,6 +87,8 @@ public static class ContainmentRules
 
     private static string StatusStep(RemediationStatus status, bool isApp, string app, int n, string owner, string cveId) => status switch
     {
+        RemediationStatus.ReviewFix =>
+            $"Verify the vendor fix for {cveId} against the installed version on {n} affected hosts. Check the inventory again after patching.",
         RemediationStatus.NoFixYet when isApp =>
             $"No fixed version of {app} is out yet: the newest version Kintsugi knows of is installed. Use the vendor's workaround below, or remove {app} from hosts that don't need it (a Prohibited title on Software uninstalls it).",
         RemediationStatus.NoFixYet =>

@@ -243,6 +243,16 @@ impl Config {
         format!("{}/api/applications", self.api_base_url.trim_end_matches('/'))
     }
 
+    /// This host's Wi-Fi networks — see `wifi::run` and Kintsugi.WebApi/Controllers/WifiNetworksController.cs.
+    pub fn wifi_networks_url(&self) -> String {
+        format!("{}/api/wifi-networks", self.api_base_url.trim_end_matches('/'))
+    }
+
+    /// What the agent did with each Wi-Fi network it was served — see `wifi::report`.
+    pub fn wifi_results_url(&self) -> String {
+        format!("{}/api/wifi-results", self.api_base_url.trim_end_matches('/'))
+    }
+
     /// Base URL only — the caller adds `?serialNumber=` via the HTTP client's own query-building
     /// (`RequestBuilder::query`) rather than manual string formatting, so the serial number gets
     /// properly percent-encoded.
@@ -454,6 +464,12 @@ pub fn self_service_path() -> PathBuf {
 /// snoozes, and when each browser update was last run. Written by the root service only, which is the only reader.
 pub fn browser_updates_state_path() -> PathBuf {
     state_dir().join("browser-updates.json")
+}
+
+/// The Wi-Fi networks this agent wrote or adopted (`wifi::WifiState`), the only connections it may ever remove. Written by
+/// the root service only, mode `0600`.
+pub fn wifi_state_path() -> PathBuf {
+    state_dir().join("wifi.json")
 }
 
 /// Its presence switches the browser relaunch notice on for this host (`browser_probe::prompts_enabled`). Not written by

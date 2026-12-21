@@ -42,10 +42,11 @@ use windows_sys::Win32::UI::HiDpi::{GetDpiForSystem, SetThreadDpiAwarenessContex
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, GetKeyState, SetFocus, VK_RETURN, VK_SHIFT, VK_TAB};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow, DispatchMessageW,
-    GetClientRect, GetDlgCtrlID, GetMessageW, GetNextDlgTabItem, GetParent, GetSystemMetrics, GetWindowLongPtrW, KillTimer,
+    EnableMenuItem, GetClientRect, GetDlgCtrlID, GetMessageW, GetNextDlgTabItem, GetParent, GetSystemMenu, GetSystemMetrics,
+    GetWindowLongPtrW, IsWindowVisible, KillTimer,
     MoveWindow, PostQuitMessage, SendMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
     ShowWindow, TranslateMessage, BS_OWNERDRAW, GWLP_USERDATA, GWLP_WNDPROC, HICON, ICON_BIG, ICON_SMALL, MSG, SM_CXICON,
-    SM_CXSMICON, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_HIDE, SW_SHOW,
+    SM_CXSMICON, MF_BYCOMMAND, MF_ENABLED, MF_GRAYED, SC_CLOSE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE,
     WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_DRAWITEM, WM_ERASEBKGND, WM_KEYDOWN, WM_NCDESTROY, WM_PAINT, WM_SETFOCUS, WM_SETICON,
     WM_SETTEXT, WM_TIMER, WNDPROC,
     WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_TOPMOST, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
@@ -553,6 +554,9 @@ struct State {
     /// A modal window ends its thread's message loop when answered; a modeless one (the progress
     /// window) hides instead, because its thread is the notification-area icon's.
     modal: bool,
+    /// A modeless window pinned to the bottom-right corner of the work area, above other windows (the update card,
+    /// IP-1278): `corner_origin` places it, again whenever its size changes.
+    pinned: bool,
 }
 
 impl Drop for State {
@@ -657,9 +661,13 @@ impl State {
             y += text(hdc, &f.small, SLATE, note, rect(left, y, right, y + tall), DT_LEFT | DT_WORDBREAK, 0, paint);
         }
 
-        // The footer: a grey band under a hairline, with the buttons in it.
+        // The footer: a grey band under a hairline, with the buttons in it. A card with no buttons (the update card while it
+        // says "don't restart") has no band: nothing to put in it.
         y += s.px(20.0);
         let footer_top = y;
+        if card.buttons.is_empty() {
+            return Layout { height: footer_top, content: footer_top, buttons: Vec::new() };
+        }
         let footer_height = s.px(FOOTER_PAD) * 2 + s.px(BUTTON_HEIGHT);
         if paint {
             fill_rect(hdc, rect(0, footer_top, width, footer_top + footer_height), NEUTRAL_50);
@@ -797,7 +805,7 @@ fn popup_class() -> &'static WindowClass {
 /// # Safety
 ///
 /// The calling thread must pump messages for the window for as long as it exists.
-unsafe fn create(card: Card, modal: bool, branding: &Branding) -> Option<HWND> {
+unsafe fn create(card: Card, modal: bool, pinned: bool, branding: &Branding) -> Option<HWND> {
     enable_dpi_awareness();
     let scale = system_scale();
     let logo = branding.logo.as_ref().and_then(|image| Picture::fitted(image, scale.px(LOGO_HEIGHT), scale.px(LOGO_MAX_WIDTH)));
@@ -812,10 +820,11 @@ unsafe fn create(card: Card, modal: bool, branding: &Branding) -> Option<HWND> {
         text: std::ptr::null_mut(),
         last_focused,
         modal,
+        pinned,
     });
     let mut layout = state.measure();
 
-    let ex_style = if modal { WS_EX_TOPMOST } else { 0 };
+    let ex_style = if modal || pinned { WS_EX_TOPMOST } else { 0 };
     // The buttons are at the bottom, and a long list at 150% on a 1080p screen is taller than the
     // work area: fold rows into "… and N more" until the whole window fits, rather than leave the
     // buttons under the taskbar. `MAX_LISTED_APPS` alone only guarantees that at 100%.
@@ -876,8 +885,62 @@ unsafe fn create(card: Card, modal: bool, branding: &Branding) -> Option<HWND> {
         STATIC_WND_PROC.store(original, Ordering::Relaxed);
     }
 
+    create_buttons(window, state, &layout.buttons);
+
+    if let Some(logo) = &branding.logo {
+        for (which, metric) in [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)] {
+            let size = GetSystemMetrics(metric).max(16) as u32;
+            let square = branding::fit_square(logo, size);
+            if let Ok(icon) = crate::tray_menu::icon_from_rgba(square.as_raw(), size as i32, size as i32, None) {
+                SendMessageW(window, WM_SETICON, which as WPARAM, icon as LPARAM);
+                state.icons.push(icon);
+            }
+        }
+    }
+
+    if pinned {
+        let (x, y) = corner_origin(work_area(), width, height, scale.px(CORNER_MARGIN));
+        SetWindowPos(window, std::ptr::null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        apply_close_box(window, state.card.buttons.is_empty());
+    } else {
+        center_on_screen(window, width, height);
+    }
+    Some(window)
+}
+
+/// The margin, in device-independent pixels, between a pinned window and the work area's edges.
+const CORNER_MARGIN: f32 = 16.0;
+
+/// Where a `width` × `height` window goes to sit in the bottom-right corner of `work` with `margin` round it. Never above or
+/// left of the work area, so a window larger than it still starts on screen. The work area's origin may be negative (a
+/// taskbar on the top or left edge moves it; so does the primary display's own position), which is why this takes the whole
+/// rectangle.
+pub fn corner_origin(work: RECT, width: i32, height: i32, margin: i32) -> (i32, i32) {
+    ((work.right - width - margin).max(work.left), (work.bottom - height - margin).max(work.top))
+}
+
+/// Greys the close box and the system menu's Close while `locked`, and enables them again otherwise. `WM_CLOSE` is ignored
+/// while a card has no buttons too (Alt+F4 arrives as one): see `popup_wnd_proc`.
+///
+/// # Safety
+///
+/// `window` must be a live window of the calling thread.
+unsafe fn apply_close_box(window: HWND, locked: bool) {
+    let menu = GetSystemMenu(window, 0);
+    if !menu.is_null() {
+        EnableMenuItem(menu, SC_CLOSE, MF_BYCOMMAND | if locked { MF_GRAYED } else { MF_ENABLED });
+    }
+}
+
+/// Creates one owner-drawn BUTTON window for each of `state.card`'s buttons, in `areas`, and records them in `state.buttons`
+/// (which must be empty). Shared by `create` and by `Modeless::update`, which rebuilds them when the card's buttons change.
+///
+/// # Safety
+///
+/// `window` must be the live popup window that owns `state`, on the calling thread.
+unsafe fn create_buttons(window: HWND, state: &mut State, areas: &[RECT]) {
     let button_class = wide("BUTTON");
-    for (index, (button, area)) in state.card.buttons.iter().zip(&layout.buttons).enumerate() {
+    for (index, (button, area)) in state.card.buttons.iter().zip(areas).enumerate() {
         // The caption is never drawn by Windows (BS_OWNERDRAW) but is what a screen reader reads.
         let caption = wide(&button.label);
         let handle = CreateWindowExW(
@@ -896,20 +959,13 @@ unsafe fn create(card: Card, modal: bool, branding: &Branding) -> Option<HWND> {
         );
         state.buttons.push(handle);
     }
+}
 
-    if let Some(logo) = &branding.logo {
-        for (which, metric) in [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)] {
-            let size = GetSystemMetrics(metric).max(16) as u32;
-            let square = branding::fit_square(logo, size);
-            if let Ok(icon) = crate::tray_menu::icon_from_rgba(square.as_raw(), size as i32, size as i32, None) {
-                SendMessageW(window, WM_SETICON, which as WPARAM, icon as LPARAM);
-                state.icons.push(icon);
-            }
-        }
-    }
-
-    center_on_screen(window, width, height);
-    Some(window)
+/// Whether a window showing `old` must destroy and create its button windows to show `new`: the buttons are real windows made
+/// from the card's list, so a longer, shorter or relabelled list cannot be had by moving the ones there (IP-1278: the update
+/// card is made with none and then gains OK, and loses it again for the next install).
+fn buttons_need_rebuilding(old: &[Button], new: &[Button]) -> bool {
+    old != new
 }
 
 unsafe fn state_of<'a>(window: HWND) -> Option<&'a mut State> {
@@ -945,7 +1001,7 @@ pub fn run_modal(card: Card, timeout_seconds: u64, branding: &Branding) -> anyho
     // SAFETY: the window and its children are created, pumped and destroyed on this thread, inside
     // this function.
     unsafe {
-        let window = create(card, true, branding).ok_or_else(|| anyhow::anyhow!("could not create the dialog window"))?;
+        let window = create(card, true, false, branding).ok_or_else(|| anyhow::anyhow!("could not create the dialog window"))?;
         ShowWindow(window, SW_SHOW);
         // Without this the dialog can open behind whatever the user is working in — for a message
         // that is about to interrupt them, silently appearing behind their work is the same as not
@@ -999,7 +1055,7 @@ pub(crate) unsafe fn handle_key(window: HWND, key: WPARAM) -> bool {
     false
 }
 
-/// A window that stays up while its content changes — the progress window.
+/// A window that stays up while its content changes — the progress window, and the update card.
 pub struct Modeless(HWND);
 
 impl Modeless {
@@ -1007,7 +1063,17 @@ impl Modeless {
     ///
     /// Must be called on a thread that pumps messages for as long as the window exists.
     pub unsafe fn create(card: Card, branding: &Branding) -> Option<Self> {
-        create(card, false, branding).map(Modeless)
+        create(card, false, false, branding).map(Modeless)
+    }
+
+    /// A window above the others in the bottom-right corner of the primary display's work area (IP-1278). While its card
+    /// has no buttons it cannot be closed; with one, the close box and the button both hide it.
+    ///
+    /// # Safety
+    ///
+    /// Must be called on a thread that pumps messages for as long as the window exists.
+    pub unsafe fn create_pinned(card: Card, branding: &Branding) -> Option<Self> {
+        create(card, false, true, branding).map(Modeless)
     }
 
     /// Replaces the content, resizing the window if it now needs more or less room.
@@ -1020,18 +1086,38 @@ impl Modeless {
         if state.card == card {
             return;
         }
+        let rebuild = buttons_need_rebuilding(&state.card.buttons, &card.buttons);
         state.card = card;
         let layout = state.measure();
 
         let mut frame = rect(0, 0, state.scale.px(WIDTH), layout.height);
-        AdjustWindowRectEx(&mut frame, STYLE, 0, 0);
-        SetWindowPos(self.0, std::ptr::null_mut(), 0, 0, frame.right - frame.left, frame.bottom - frame.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-        // Not repainted inside MoveWindow: that would send WM_DRAWITEM, and the window procedure's
-        // `state_of` would make a second `&mut State` while `state` here is still live.
-        for (button, area) in state.buttons.iter().zip(&layout.buttons) {
-            MoveWindow(*button, area.left, area.top, area.right - area.left, area.bottom - area.top, 0);
-            InvalidateRect(*button, std::ptr::null(), 0);
+        AdjustWindowRectEx(&mut frame, STYLE, 0, if state.pinned { WS_EX_TOPMOST } else { 0 });
+        let (width, height) = (frame.right - frame.left, frame.bottom - frame.top);
+        if state.pinned {
+            // Re-anchored: a taller card keeping its top-left would be pushed under the taskbar.
+            let (x, y) = corner_origin(work_area(), width, height, state.scale.px(CORNER_MARGIN));
+            SetWindowPos(self.0, std::ptr::null_mut(), x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
+            apply_close_box(self.0, state.card.buttons.is_empty());
+        } else {
+            SetWindowPos(self.0, std::ptr::null_mut(), 0, 0, width, height, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
         }
+        if rebuild {
+            // Emptied first, so a message the destruction sends the window procedure finds no button to hand the focus to.
+            for button in std::mem::take(&mut state.buttons) {
+                DestroyWindow(button);
+            }
+            // The focus rule is the card's own, as when the window was made.
+            state.last_focused = state.card.focused;
+            create_buttons(self.0, state, &layout.buttons);
+        } else {
+            // Not repainted inside MoveWindow: that would send WM_DRAWITEM, and the window procedure's
+            // `state_of` would make a second `&mut State` while `state` here is still live.
+            for (button, area) in state.buttons.iter().zip(&layout.buttons) {
+                MoveWindow(*button, area.left, area.top, area.right - area.left, area.bottom - area.top, 0);
+                InvalidateRect(*button, std::ptr::null(), 0);
+            }
+        }
+        debug_assert_eq!(state.buttons.len(), state.card.buttons.len(), "the window's buttons match the card's after an update");
         MoveWindow(state.text, 0, 0, state.scale.px(WIDTH), layout.content, 0);
         // `text_wnd_proc` answers WM_SETTEXT without touching `State`, so this is safe here.
         let text = wide(&state.card.accessible_text());
@@ -1046,6 +1132,25 @@ impl Modeless {
     pub unsafe fn show(&self) {
         ShowWindow(self.0, SW_SHOW);
         SetForegroundWindow(self.0);
+    }
+
+    /// Shows the window without taking the focus or the foreground, so a card that appears unasked never swallows what
+    /// somebody is typing.
+    ///
+    /// # Safety
+    ///
+    /// Must be called on the thread that created the window.
+    pub unsafe fn show_without_focus(&self) {
+        ShowWindow(self.0, SW_SHOWNOACTIVATE);
+    }
+
+    /// Whether the window is on screen: a card the person closed is not.
+    ///
+    /// # Safety
+    ///
+    /// Must be called on the thread that created the window.
+    pub unsafe fn is_visible(&self) -> bool {
+        IsWindowVisible(self.0) != 0
     }
 
     /// # Safety
@@ -1167,6 +1272,8 @@ unsafe extern "system" fn popup_wnd_proc(window: HWND, message: u32, wparam: WPA
             // The close box. A modal window reads it as no answer (the caller decides what silence
             // means); the progress window just goes out of the way and comes back at the next step.
             match state_of(window) {
+                // A card with no buttons cannot be closed (the update card's "don't restart"): Alt+F4 too.
+                Some(state) if !state.modal && state.card.buttons.is_empty() => 0,
                 Some(state) if !state.modal => {
                     ShowWindow(window, SW_HIDE);
                     0
@@ -1334,6 +1441,43 @@ mod tests {
         let picture = Picture::fitted(&image::RgbaImage::new(64, 64), 34, 160).unwrap();
 
         assert_eq!((picture.width, picture.height), (34, 34));
+    }
+
+    /// The corner of a work area whose origin is negative (a second monitor left of the primary, a taskbar at the top).
+    #[test]
+    fn a_pinned_window_sits_in_the_bottom_right_corner_with_its_margin() {
+        assert_eq!(corner_origin(rect(0, 0, 1920, 1040), 480, 200, 16), (1424, 824));
+        assert_eq!(corner_origin(rect(-1920, -40, 0, 1000), 480, 200, 16), (-496, 784), "a negative origin");
+        assert_eq!(corner_origin(rect(0, 40, 1280, 720), 480, 200, 32), (768, 488), "a taskbar on top moves the work area down");
+    }
+
+    #[test]
+    fn a_pinned_window_larger_than_the_work_area_still_starts_on_screen() {
+        assert_eq!(corner_origin(rect(10, 20, 300, 200), 480, 400, 16), (10, 20));
+    }
+
+    #[test]
+    fn a_taller_card_moves_the_corner_origin_up_so_it_stays_above_the_taskbar() {
+        let work = rect(0, 0, 1920, 1040);
+
+        assert!(corner_origin(work, 480, 300, 16).1 < corner_origin(work, 480, 200, 16).1);
+        assert_eq!(corner_origin(work, 480, 300, 16).0, corner_origin(work, 480, 200, 16).0);
+    }
+
+    fn ok() -> Vec<Button> {
+        vec![Button { label: "OK".to_string(), style: ButtonStyle::Primary }]
+    }
+
+    /// The update card is made with no buttons and then updated to one with OK, and back: both directions, and a changed
+    /// label, need new button windows; the same list needs none.
+    #[test]
+    fn buttons_are_rebuilt_whenever_the_list_changes() {
+        assert!(buttons_need_rebuilding(&[], &ok()), "none to OK");
+        assert!(buttons_need_rebuilding(&ok(), &[]), "OK to none");
+        let hide = vec![Button { label: "Hide".to_string(), style: ButtonStyle::Neutral }];
+        assert!(buttons_need_rebuilding(&ok(), &hide), "another label or style");
+        assert!(!buttons_need_rebuilding(&ok(), &ok()));
+        assert!(!buttons_need_rebuilding(&[], &[]));
     }
 
     #[test]

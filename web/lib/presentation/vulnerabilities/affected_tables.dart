@@ -11,6 +11,8 @@ import '../../core/widgets/status_chip.dart';
 import '../../core/widgets/text_bits.dart';
 import '../../domain/entities/autonomy.dart';
 import '../../domain/entities/exposed_application.dart';
+import '../../domain/entities/kev_coverage.dart';
+import 'kev_coverage_notice.dart';
 
 String _route(ExposedApplication a) => switch (a.route) {
       ExposureRoute.managedElsewhere => 'Managed elsewhere: ${a.owner ?? 'owner not named'}',
@@ -109,23 +111,24 @@ class AffectedApplicationsTable extends StatelessWidget {
 
 /// Every device with an exploited CVE open, with how many.
 class AffectedDevicesTable extends StatelessWidget {
-  const AffectedDevicesTable({super.key, required this.devices, required this.total});
+  const AffectedDevicesTable({super.key, required this.devices, required this.total, this.coverage});
 
   final List<ExposedDevice> devices;
+  final KevCoverage? coverage;
 
   /// How many devices have an exploited CVE open. More than [devices] holds when the server cut the list.
   final int total;
 
   @override
   Widget build(BuildContext context) {
-    if (devices.isEmpty) return const EmptyPanel('No device has an exploited CVE open.');
+    if (devices.isEmpty) return EmptyPanel(noKevDetections(coverage));
     return KintsugiTable(
       minWidth: 500,
       toolbar: _Toolbar(
         what: 'devices',
         hint: total > devices.length
-            ? 'The first ${devices.length} of $total devices with an exploited CVE open, worst first. Copy list holds these ${devices.length}. Press a name to open its report.'
-            : 'Every device with an exploited CVE open, worst first. Press a name to open its report.',
+            ? 'The first ${devices.length} of $total devices with open KEVs detected, worst first. Copy list holds these ${devices.length}. Press a name to open its report.'
+            : 'Devices with open KEVs detected, worst first. Press a name to open its report.',
         text: affectedDevicesText(devices),
       ),
       columns: const [

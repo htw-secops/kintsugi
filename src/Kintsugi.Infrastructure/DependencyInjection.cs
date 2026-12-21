@@ -3,7 +3,10 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Kintsugi.Application.Common.Interfaces;
+using Kintsugi.Application.Horizon.Queries.GetHorizonFleet;
+using Kintsugi.Application.Vulnerabilities.Queries.GetKevCoverageGaps;
 using Kintsugi.Application.ScriptApproval;
+using Kintsugi.Application.Vulnerabilities;
 using Kintsugi.Infrastructure.AgentPackages;
 using Kintsugi.Infrastructure.ScriptApproval;
 using Kintsugi.Infrastructure.Ai;
@@ -37,6 +40,7 @@ public static class DependencyInjection
 
         services.AddScoped<IUnitOfWork>(sp => sp.GetRequiredService<ApplicationDbContext>());
         services.AddScoped<IHostRepository, HostRepository>();
+        services.AddScoped<IHorizonFleetReader, HorizonFleetReader>();
         services.AddScoped<IPatchRepository, PatchRepository>();
         services.AddScoped<IPatchDeploymentRepository, PatchDeploymentRepository>();
         services.AddScoped<IPatchFailureRepository, PatchFailureRepository>();
@@ -54,6 +58,7 @@ public static class DependencyInjection
         services.TryAddSingleton(TimeProvider.System);
         services.AddScoped<IKevExposureRepository, KevExposureRepository>();
         services.AddScoped<ICveTreatmentRepository, CveTreatmentRepository>();
+        services.AddScoped<IKevCoverageGapReader, KevCoverageGapReader>();
         services.AddSingleton<IKevRefreshPublisher, KevRefreshPublisher>();
         services.AddHttpClient(Kintsugi.Infrastructure.EndOfLife.EndOfLifeCatalog.ClientName, client => client.Timeout = TimeSpan.FromSeconds(20));
         services.AddSingleton<IEndOfLifeCatalog, Kintsugi.Infrastructure.EndOfLife.EndOfLifeCatalog>();
@@ -92,6 +97,7 @@ public static class DependencyInjection
         services.AddScoped<ISoftwareTitleRepository, SoftwareTitleRepository>();
         services.AddScoped<IScriptSecretRepository, ScriptSecretRepository>();
         services.AddScoped<IPrinterRepository, PrinterRepository>();
+        services.AddScoped<IWifiNetworkRepository, WifiNetworkRepository>();
         services.AddScoped<IGitHubSettingsRepository, GitHubSettingsRepository>();
         // Scoped, and read per call by every GitHub client — see GitHubSettings for why none of them
         // may capture these values in a constructor any more.
@@ -247,7 +253,21 @@ public static class DependencyInjection
         // Two components each keeping their own tally would each stay under the limit and together
         // sail past it — and NVD answers that with 403s that read like an authentication failure.
         services.AddHttpClient<INvdClient, NvdClient>();
+        services.AddHttpClient<INvdKevClient, NvdClient>()
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
+            .RedactLoggedHeaders(_ => true);
+        services.AddMemoryCache();
+        services.AddSingleton<WindowsKevDocumentCache>();
+        services.AddHttpClient<IWindowsKevClient, WindowsKevClient>()
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+        services.AddHttpClient<OfficeKevClient>()
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+        services.AddHttpClient<WingetCatalogueClient>()
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+        services.AddSingleton<KevEvidenceStore>();
+        services.AddScoped<IAutomaticPatchGuard, AutomaticPatchGuard>();
         services.AddSingleton<NvdRateLimiter>();
+        services.AddSingleton<NvdSupplementRotation>();
         // OSV, for Linux distribution packages. Deliberately not behind NvdRateLimiter: that
         // limiter exists for NVD's per-address window, and OSV publishes no key and no limit.
         services.AddHttpClient<IOsvClient, OsvClient>();

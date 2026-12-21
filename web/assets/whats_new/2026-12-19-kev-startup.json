@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "fixed",
+      "text": "After a server restart, CVE Reporting waits for the first advisory checks to finish. Windows findings no longer disappear from the count while Microsoft records are still loading."
+    }
+  ]
+}

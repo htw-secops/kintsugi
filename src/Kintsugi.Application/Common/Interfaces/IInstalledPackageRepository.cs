@@ -12,6 +12,11 @@ namespace Kintsugi.Application.Common.Interfaces;
 /// </remarks>
 public interface IInstalledPackageRepository
 {
+    /// <summary>Committed with the inventory. A failed or partial report never advances its last complete time.</summary>
+    Task RecordInventoryAsync(Guid hostId, DateTimeOffset now, bool applicationsComplete, PackageScan packages,
+        IReadOnlyList<ReportedApplicationVersion> additionalVersions, bool? allUserProfilesScanned,
+        RecentUserProfileInventory? recentProfiles, WindowsPackageInventory? windowsPackages, CancellationToken cancellationToken);
+
     /// <summary>Replaces a host's whole package list. Agents report a full snapshot, so a
     /// package that has been removed disappears by not being in the new one.</summary>
     Task ReplaceForHostAsync(Guid hostId, IEnumerable<InstalledPackage> packages, CancellationToken cancellationToken);

@@ -31,7 +31,7 @@ public class MarkCveNotAffectedCommandHandler : IRequestHandler<MarkCveNotAffect
 
         // At once rather than at the next run: until NVD is asked again, which can be days for a large fleet, the
         // KEV backlog and the known-exploited pass would go on acting on the match this decision says is wrong.
-        await _repository.RemoveMatchesForCveAsync(mapping.Id, decision.CveId, cancellationToken);
+        await _repository.RemoveMatchesForCveAsync(decision, cancellationToken);
         try
         {
             await _unitOfWork.SaveChangesAsync(cancellationToken);

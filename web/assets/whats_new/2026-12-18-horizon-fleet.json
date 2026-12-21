@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "Horizon can now read Windows update coverage, outstanding patch failures and asset register matches from Kintsugi. The fleet summary contains counts only."
+    }
+  ]
+}

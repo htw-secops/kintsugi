@@ -1,5 +1,7 @@
 using System.Globalization;
+using System.Net;
 using System.Net.Http.Json;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Extensions.Logging;
 using Kintsugi.Application.Common.Exceptions;
@@ -24,6 +26,7 @@ public class KevCatalogClient : IKevCatalogClient
     /// </summary>
     public const string CatalogUrl = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json";
 
+    private static readonly JsonSerializerOptions JsonOptions = new() { AllowDuplicateProperties = false };
     private readonly HttpClient _httpClient;
     private readonly ILogger<KevCatalogClient> _logger;
 
@@ -41,9 +44,14 @@ public class KevCatalogClient : IKevCatalogClient
         KevCatalogResponse? response;
         try
         {
-            response = await _httpClient.GetFromJsonAsync<KevCatalogResponse>(CatalogUrl, cancellationToken);
+            using var message = await _httpClient.GetAsync(CatalogUrl, cancellationToken);
+            // A 206 is a successful HTTP response but cannot authorise a single withdrawal.
+            if (message.StatusCode != HttpStatusCode.OK)
+                throw new ExternalServiceException($"CISA answered {(int)message.StatusCode} for the KEV catalog.");
+
+            response = await message.Content.ReadFromJsonAsync<KevCatalogResponse>(JsonOptions, cancellationToken);
         }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException && !cancellationToken.IsCancellationRequested)
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException && !cancellationToken.IsCancellationRequested)
         {
             // Thrown rather than returned empty: the caller withdraws the exploited flag from CVEs
             // the catalog no longer lists, and "the download failed" must never be mistaken for
@@ -51,20 +59,20 @@ public class KevCatalogClient : IKevCatalogClient
             throw new ExternalServiceException($"Could not download the CISA KEV catalog: {ex.Message}", ex);
         }
 
-        if (response?.Vulnerabilities is null)
+        if (response?.Vulnerabilities is not { Count: > 0 } entries || response.Count != entries.Count)
         {
-            throw new ExternalServiceException("The CISA KEV catalog response contained no vulnerabilities.");
+            throw new ExternalServiceException("The CISA KEV catalog is empty or its declared count is missing or inconsistent.");
         }
 
-        var entries = new List<KevEntry>(response.Vulnerabilities.Count);
-        foreach (var entry in response.Vulnerabilities)
+        var parsed = new List<KevEntry>(entries.Count);
+        foreach (var entry in entries)
         {
-            if (string.IsNullOrWhiteSpace(entry.CveId))
+            if (string.IsNullOrWhiteSpace(entry?.CveId))
             {
-                continue;
+                throw new ExternalServiceException("Missing CISA KEV identifier.");
             }
 
-            entries.Add(new KevEntry(
+            parsed.Add(new KevEntry(
                 entry.CveId.Trim().ToUpperInvariant(),
                 entry.VendorProject,
                 entry.Product,
@@ -78,10 +86,12 @@ public class KevCatalogClient : IKevCatalogClient
                 entry.RequiredAction));
         }
 
+        var catalog = new KevCatalog(response.CatalogVersion, response.DateReleased, parsed);
+        catalog.Validate();
         _logger.LogInformation(
             "Downloaded the CISA KEV catalog: {Count} entries, version {Version}", entries.Count, response.CatalogVersion);
 
-        return new KevCatalog(response.CatalogVersion, ParseTimestamp(response.DateReleased), entries);
+        return catalog;
     }
 
     /// <summary>Catalog dates are bare <c>yyyy-MM-dd</c> with no zone. Read as UTC so a server west
@@ -91,15 +101,11 @@ public class KevCatalogClient : IKevCatalogClient
             ? new DateTimeOffset(date.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero)
             : null;
 
-    private static DateTimeOffset? ParseTimestamp(string? value) =>
-        DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var parsed)
-            ? parsed
-            : null;
-
     private record KevCatalogResponse(
         [property: JsonPropertyName("catalogVersion")] string? CatalogVersion,
-        [property: JsonPropertyName("dateReleased")] string? DateReleased,
-        [property: JsonPropertyName("vulnerabilities")] IReadOnlyList<KevCatalogEntry>? Vulnerabilities);
+        [property: JsonPropertyName("dateReleased")] DateTimeOffset? DateReleased,
+        [property: JsonPropertyName("count")] int? Count,
+        [property: JsonPropertyName("vulnerabilities")] IReadOnlyList<KevCatalogEntry?>? Vulnerabilities);
 
     private record KevCatalogEntry(
         [property: JsonPropertyName("cveID")] string? CveId,

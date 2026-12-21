@@ -1,9 +1,11 @@
+using System.Text.Json;
 using MediatR;
 using Kintsugi.Application.Common.Exceptions;
 using Kintsugi.Application.Common.Interfaces;
 using Kintsugi.Application.PatchFailures;
 using Kintsugi.Application.RestartPolicy;
 using Kintsugi.Application.UpgradePaths;
+using Kintsugi.Application.Vulnerabilities;
 using Kintsugi.Domain.Entities;
 using Kintsugi.Domain.Enums;
 
@@ -36,6 +38,16 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
     {
         var suggestedCheckInMinute = _loadBalancer.RecordCheckIn(request.SerialNumber, request.CheckInMinute);
 
+        // A heartbeat cannot renew a build that the agent no longer supplies. Derive from
+        // the incoming facts alone, even when the host retains older facts for display.
+        DateTimeOffset? osReported = OperatingSystemSubject.Derive(request.OperatingSystem, request.OperatingSystemId,
+            request.OperatingSystemVersionId)?.Version != null ? DateTimeOffset.UtcNow : null;
+        // Never inherit a component verdict from an earlier check-in or another OS.
+        bool? iis = osReported != null && string.IsNullOrWhiteSpace(request.OperatingSystemId) &&
+            PlatformBucket.From(request.OperatingSystem) == PlatformBucket.Windows &&
+            request.WindowsUpdateState is { ValueKind: JsonValueKind.Object } state &&
+            state.TryGetProperty("iisWebServerInstalled", out var feature) &&
+            feature.ValueKind is JsonValueKind.True or JsonValueKind.False ? feature.GetBoolean() : null;
         var existing = await _hostRepository.GetBySerialNumberAsync(request.SerialNumber, cancellationToken);
 
         if (existing is not null)
@@ -44,6 +56,7 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
             // this branch reaches the same unique index the insert below does.
             await ReclaimHostnameAsync(request.Hostname, existing.Id, cancellationToken);
 
+            var previousOs = OperatingSystemSubject.Derive(existing);
             existing.Reregister(
                 request.Hostname,
                 request.OperatingSystem,
@@ -55,6 +68,8 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
                 request.OperatingSystemVersionId,
                 request.RestartRequired,
                 request.RestartBecause);
+            await _hostRepository.RecordOperatingSystemAsync(existing.Id, osReported,
+                previousOs != OperatingSystemSubject.Derive(existing), iis, cancellationToken);
             existing.RecordLoggedInUser(request.LoggedInUser);
             existing.RecordWindowsUpdateState(request.WindowsUpdateState?.GetRawText());
             existing.RecordTrayRunning(request.TrayRunning);
@@ -105,6 +120,7 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
         host.RecordHeartbeat(HostStatus.Online);
 
         await _hostRepository.AddAsync(host, cancellationToken);
+        await _hostRepository.RecordOperatingSystemAsync(host.Id, osReported, systemChanged: false, iis, cancellationToken);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
         // A new server is in Manual, so this says "not now" until an administrator sets a mode or presses Do now.

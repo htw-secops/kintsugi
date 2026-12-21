@@ -89,6 +89,9 @@ const CHECKIN_SCHEDULE_PATH: &str = "/Library/Application Support/kintsugi-agent
 /// see `self_service`. Beside `checkin-schedule.json`, and readable by the per-user process for the
 /// same reason.
 const SELF_SERVICE_PATH: &str = "/Library/Application Support/kintsugi-agent/self-service.json";
+/// The Wi-Fi networks this agent wrote or adopted (`wifi::WifiState`), the only entries it may ever remove. Root's, mode
+/// 0600, and it holds no passphrase.
+const WIFI_STATE_PATH: &str = "/Library/Application Support/kintsugi-agent/wifi.json";
 
 /// Where the root LaunchDaemon's own job definition lives — `checkin_schedule` rewrites this file
 /// in place (and reloads it with launchd) whenever this host's assigned check-in minute changes,
@@ -331,6 +334,16 @@ impl Config {
         format!("{}/api/host-removed", self.api_base_url.trim_end_matches('/'))
     }
 
+    /// This Mac's Wi-Fi networks — see `wifi::run` and Kintsugi.WebApi/Controllers/WifiNetworksController.cs.
+    pub fn wifi_networks_url(&self) -> String {
+        format!("{}/api/wifi-networks", self.api_base_url.trim_end_matches('/'))
+    }
+
+    /// What the agent did with each Wi-Fi network it was served — see `wifi::report`.
+    pub fn wifi_results_url(&self) -> String {
+        format!("{}/api/wifi-results", self.api_base_url.trim_end_matches('/'))
+    }
+
     /// Tells the server which security agents (CrowdStrike Falcon, ...) this Mac has and how they are — see
     /// `security_agents::run` and Kintsugi.WebApi/Controllers/HostSecurityAgentsController.cs.
     pub fn security_agents_url(&self) -> String {
@@ -421,6 +434,11 @@ pub fn checkin_schedule_path() -> PathBuf {
 
 pub fn self_service_path() -> PathBuf {
     PathBuf::from(SELF_SERVICE_PATH)
+}
+
+/// See `wifi::WifiState`.
+pub fn wifi_state_path() -> PathBuf {
+    PathBuf::from(WIFI_STATE_PATH)
 }
 
 pub fn daemon_plist_path() -> PathBuf {

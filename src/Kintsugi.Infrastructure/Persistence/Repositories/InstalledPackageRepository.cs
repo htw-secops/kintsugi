@@ -31,11 +31,25 @@ public class InstalledPackageRepository : IInstalledPackageRepository
         _context = context;
     }
 
+    public async Task RecordInventoryAsync(Guid hostId, DateTimeOffset now, bool applicationsComplete, PackageScan packages,
+        IReadOnlyList<ReportedApplicationVersion> additionalVersions, bool? allUserProfilesScanned,
+        RecentUserProfileInventory? recentProfiles, WindowsPackageInventory? windowsPackages, CancellationToken cancellationToken)
+    {
+        var receipt = await _context.SoftwareInventoryReceipts.FindAsync([hostId], cancellationToken);
+        if (receipt == null)
+        {
+            receipt = new SoftwareInventoryReceipt(hostId);
+            _context.SoftwareInventoryReceipts.Add(receipt);
+        }
+        receipt.Record(now, applicationsComplete, packages, additionalVersions, allUserProfilesScanned, recentProfiles, windowsPackages);
+    }
+
     public async Task ReplaceForHostAsync(Guid hostId, IEnumerable<InstalledPackage> packages, CancellationToken cancellationToken)
     {
         // The KEV reader must never see an empty inventory between delete and insert. Preserve
         // unchanged rows and commit the delta with the host's inventory, including explicit clears.
-        static (string, string, string, bool?) Key(InstalledPackage p) => (p.Name, p.Version, p.Source, p.UpdateAvailable);
+        static (string, string, string, bool?, string?) Key(InstalledPackage p) =>
+            (p.Name, p.Version, p.Source, p.UpdateAvailable, p.UbuntuArchive);
         var pending = packages.DistinctBy(Key).ToDictionary(Key);
         var previous = await _context.InstalledPackages.Where(p => p.HostId == hostId).ToListAsync(cancellationToken);
         foreach (var package in previous)
@@ -55,23 +69,20 @@ public class InstalledPackageRepository : IInstalledPackageRepository
 
     public async Task<int> GetUnsupportedPackageHostCountAsync(CancellationToken cancellationToken)
     {
-        // Distinct distributions rather than distinct hosts in memory: the number of os-release
-        // pairs across a fleet is tiny, and each carries its own host count.
-        var byDistribution = await (
+        // One row per host and distinct archive claim. A derivative can have
+        // both supported and unsupported packages, and counts at most once.
+        var sources = await (
             from package in _context.InstalledPackages.AsNoTracking()
             join host in _context.Hosts.AsNoTracking() on package.HostId equals host.Id
             where host.DeletedAtUtc == null
-            group host.Id by new { host.OperatingSystemId, host.OperatingSystemVersionId } into grouped
             select new
             {
-                grouped.Key.OperatingSystemId,
-                grouped.Key.OperatingSystemVersionId,
-                HostCount = grouped.Distinct().Count()
-            }).ToListAsync(cancellationToken);
+                package.HostId, host.OperatingSystemId, host.OperatingSystemVersionId,
+                Archive = package.Source == "dpkg" ? package.UbuntuArchive : null
+            }).Distinct().ToListAsync(cancellationToken);
 
-        return byDistribution
-            .Where(d => OsvEcosystem.For(d.OperatingSystemId, d.OperatingSystemVersionId) is null)
-            .Sum(d => d.HostCount);
+        return sources.Where(s => OsvEcosystem.ForPackage(s.OperatingSystemId, s.OperatingSystemVersionId, s.Archive) == null)
+            .Select(s => s.HostId).Distinct().Count();
     }
 
     public async Task<IReadOnlyDictionary<PackageTriple, int>> GetHostCountsByTripleAsync(CancellationToken cancellationToken)
@@ -119,6 +130,7 @@ public class InstalledPackageRepository : IInstalledPackageRepository
             {
                 package.HostId,
                 package.Name,
+                UbuntuArchive = package.Source == "dpkg" ? package.UbuntuArchive : null,
                 package.Version,
                 host.OperatingSystemId,
                 host.OperatingSystemVersionId
@@ -129,7 +141,7 @@ public class InstalledPackageRepository : IInstalledPackageRepository
         return rows
             .Where(r =>
             {
-                var ecosystem = OsvEcosystem.For(r.OperatingSystemId, r.OperatingSystemVersionId);
+                var ecosystem = OsvEcosystem.ForPackage(r.OperatingSystemId, r.OperatingSystemVersionId, r.UbuntuArchive);
                 return ecosystem is not null && wanted.Contains(new PackageTriple(ecosystem, r.Name, r.Version));
             })
             .Select(r => r.HostId)
@@ -158,6 +170,7 @@ public class InstalledPackageRepository : IInstalledPackageRepository
             {
                 package.HostId,
                 package.Name,
+                UbuntuArchive = package.Source == "dpkg" ? package.UbuntuArchive : null,
                 package.Version,
                 package.UpdateAvailable,
                 host.OperatingSystemId,
@@ -167,7 +180,7 @@ public class InstalledPackageRepository : IInstalledPackageRepository
             .ToListAsync(cancellationToken);
 
         return rows
-            .Select(r => new { r.HostId, r.Name, r.Version, r.UpdateAvailable, Ecosystem = OsvEcosystem.For(r.OperatingSystemId, r.OperatingSystemVersionId) })
+            .Select(r => new { r.HostId, r.Name, r.Version, r.UpdateAvailable, Ecosystem = OsvEcosystem.ForPackage(r.OperatingSystemId, r.OperatingSystemVersionId, r.UbuntuArchive) })
             .Where(r => r.Ecosystem is not null)
             .Select(r => new HostPackageTriple(r.HostId, new PackageTriple(r.Ecosystem!, r.Name, r.Version), r.UpdateAvailable))
             .ToList();
@@ -188,21 +201,23 @@ public class InstalledPackageRepository : IInstalledPackageRepository
                 host.OperatingSystemId,
                 host.OperatingSystemVersionId,
                 package.Name,
+                UbuntuArchive = package.Source == "dpkg" ? package.UbuntuArchive : null,
                 package.Version
             } into grouped
             select new PackageGroup(
                 grouped.Key.OperatingSystemId,
                 grouped.Key.OperatingSystemVersionId,
                 grouped.Key.Name,
+                grouped.Key.UbuntuArchive,
                 grouped.Key.Version,
                 grouped.Distinct().Count()))
             .ToListAsync(cancellationToken);
 
     private static PackageTriple? Triple(PackageGroup group)
     {
-        var ecosystem = OsvEcosystem.For(group.OsId, group.OsVersionId);
+        var ecosystem = OsvEcosystem.ForPackage(group.OsId, group.OsVersionId, group.UbuntuArchive);
         return ecosystem is null ? null : new PackageTriple(ecosystem, group.Name, group.Version);
     }
 
-    private record PackageGroup(string? OsId, string? OsVersionId, string Name, string Version, int HostCount);
+    private record PackageGroup(string? OsId, string? OsVersionId, string Name, string? UbuntuArchive, string Version, int HostCount);
 }

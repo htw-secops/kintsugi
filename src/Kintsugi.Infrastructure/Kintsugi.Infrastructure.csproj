@@ -1,6 +1,7 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Kintsugi.Tests" />
     <ProjectReference Include="..\Kintsugi.Application\Kintsugi.Application.csproj" />
     <!-- IDataProtectionProvider, for DataProtectionBitLockerKeyProtector. The shared framework the API already runs on, not a package. -->
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
@@ -17,6 +18,11 @@
          then fails to compile against the two (CS1705). Drop it once Npgsql's own floor reaches 10.0.16. -->
     <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="10.0.16" />
     <PackageReference Include="Microsoft.Extensions.Http" Version="10.0.16" />
+    <!-- Read-only, bounded copy of Microsoft's public WinGet identity index. -->
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.16" />
+    <PackageReference Include="System.Security.Cryptography.Pkcs" Version="10.0.16" />
+    <!-- PKIX extension checking for the Marketplace signer's critical Microsoft application policies. -->
+    <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.4" />
   </ItemGroup>
 

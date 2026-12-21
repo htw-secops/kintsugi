@@ -7,6 +7,7 @@ import '../../core/widgets/panel.dart';
 import '../../core/widgets/text_bits.dart';
 import '../../domain/entities/autonomy.dart';
 import '../../domain/entities/exposed_application.dart';
+import '../vulnerabilities/kev_coverage_notice.dart';
 
 /// How many names each list shows. The rest are one click away on the page the names open.
 const mostExposedShown = 5;
@@ -22,7 +23,7 @@ class MostExposedCard extends StatelessWidget {
   final List<ExposedApplication>? applications;
   final List<ExposedDevice>? devices;
 
-  /// The daily KEV record, for the "checked every day" line. Null when it could not be loaded: the line is left out.
+  /// Current detections and the daily change, when comparable.
   final KevBacklog? kev;
 
   /// Opens a route of this app in a new tab.
@@ -68,7 +69,7 @@ class MostExposedCard extends StatelessWidget {
                       _Column(
                         title: 'Devices',
                         unit: 'exploited CVEs',
-                        empty: 'No device has an exploited CVE open.',
+                        empty: noKevDetections(kev?.currentCoverage),
                         rows: [
                           for (final d in devices!.take(mostExposedShown))
                             _Row(
@@ -92,19 +93,19 @@ class MostExposedCard extends StatelessWidget {
       );
 }
 
-/// The daily line: the server records the KEV backlog once a day, so this says when it last did and whether the
-/// number of devices with an exploited CVE open went up or down since the day before. With one record there is
-/// nothing to compare yet, and it says so rather than "no change".
+/// A drop in coverage must never look like a drop in exposure.
 String dailyCheckLine(KevBacklog kev) {
   final point = kev.today;
   if (point == null) return 'Waiting for a current Kintsugi KEV assessment.';
-  final today = point.devicesOpen;
-  final last = kev.series.isEmpty ? null : kev.series.last;
-  final base = 'Checked every day. ${DateFormat('yyyy-MM-dd').format(point.dateUtc)}: $today ${today == 1 ? 'device has' : 'devices have'} an exploited CVE open';
-  if (last == null) return '$base. The change shows from tomorrow.';
-  final change = today - last.devicesOpen;
-  if (change == 0) return '$base, the same as ${DateFormat('yyyy-MM-dd').format(last.dateUtc)}.';
-  return '$base, ${change > 0 ? '$change more' : '${-change} fewer'} than on ${DateFormat('yyyy-MM-dd').format(last.dateUtc)}.';
+  final base = '${DateFormat('yyyy-MM-dd').format(point.dateUtc)} · ${kevDetections(point.devicesOpen)}';
+  final trend = kev.trendPoints;
+  if (trend.isEmpty) return '$base ${kevCoverageLabel(kev.currentCoverage)}.';
+  if (trend.length < 2) return base;
+  final last = trend[trend.length - 2];
+  if (point.dateUtc.difference(last.dateUtc).inDays != 1) return base;
+  final change = point.devicesOpen - last.devicesOpen;
+  if (change == 0) return '$base Unchanged since yesterday.';
+  return '$base ${change > 0 ? '$change more' : '${-change} fewer'} than yesterday.';
 }
 
 class _Row {

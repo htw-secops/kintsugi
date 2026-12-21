@@ -16,7 +16,7 @@ Map<String, dynamic> _json({
   'impacted': impacted,
   'basis': basis,
   'headline': impacted
-      ? 'Impacted (assumed). Kintsugi cannot prove that no host is affected.'
+      ? 'Impact unknown. Kintsugi cannot rule out an affected device.'
       : 'Not impacted. Checked.',
   'reasons': impacted ? ['Kintsugi does not track Microsoft IIS.'] : <String>[],
   'evidence': [
@@ -145,7 +145,7 @@ void main() {
       return repo;
     }
 
-    testWidgets('shows IMPACTED, and the explanation only after a click', (
+    testWidgets('shows UNKNOWN for an unverified impact and explains it on click', (
       tester,
     ) async {
       final repo = await pump(tester, _json());
@@ -155,11 +155,12 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(repo.asked, 'CVE-2026-142748');
-      expect(find.text('IMPACTED'), findsOneWidget);
-      expect(find.text('ASSUMED'), findsOneWidget);
+      expect(find.text('UNKNOWN'), findsOneWidget);
+      expect(find.text('IMPACTED'), findsNothing);
+      expect(find.text('INSUFFICIENT EVIDENCE'), findsOneWidget);
       expect(find.text('Why this answer'), findsNothing);
 
-      await tester.tap(find.text('IMPACTED'));
+      await tester.tap(find.text('UNKNOWN'));
       await tester.pumpAndSettle();
 
       expect(find.text('Why this answer'), findsOneWidget);
@@ -237,7 +238,8 @@ void main() {
         expect(find.text('CVE-2026-1'), findsOneWidget);
         expect(find.text('CISA'), findsOneWidget);
         expect(find.text('VULNCHECK'), findsOneWidget);
-        expect(find.text('IMPACTED'), findsNWidgets(2));
+        expect(find.text('IMPACTED'), findsOneWidget);
+        expect(find.text('UNKNOWN'), findsOneWidget);
         expect(find.text('NOT IMPACTED'), findsOneWidget);
 
         await tester.tap(find.text('CVE-2026-1'));

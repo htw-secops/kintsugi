@@ -14,7 +14,11 @@ public class ExposureReportTests
     private static KevReading Reading(params KevDetection[] findings)
     {
         var stamp = new KevExposureRefresh();
-        stamp.Record(Now, Now, findings.Length);
+        stamp.Record(Now, Now, findings.Length, new KevCoverage
+        {
+            ManagedDevices = 3, AssessedDevices = 3, OperatingSystems = 3, AssessedOperatingSystems = 3,
+            CatalogueUtc = Now.AddMinutes(-6), AdvisoryUtc = Now
+        });
         return new(stamp, findings);
     }
 

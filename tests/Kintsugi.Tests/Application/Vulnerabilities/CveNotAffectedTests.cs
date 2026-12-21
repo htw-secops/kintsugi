@@ -55,18 +55,52 @@ public class CveNotAffectedTests
         context.Vulnerabilities.AddRange(flash, real);
 
         var mapping = CpeMapping.Discover(CpeSubjectKind.Application, "adobe acrobat (64-bit)", "Adobe Acrobat (64-bit)");
+        mapping.Confirm("adobe", "acrobat", CpeSuggestionSource.Manual);
         context.CpeMappings.Add(mapping);
         var newest = CpeAssessment.Queue(mapping.Id, "26.003.22210");
         var older = CpeAssessment.Queue(mapping.Id, "26.003.22182");
         newest.RecordAssessment(1, 1);
         older.RecordAssessment(2, 1);
         context.CpeAssessments.AddRange(newest, older);
+        var one = new Host("one", "S01");
+        var two = new Host("two", "S02");
+        context.AddRange(one, two, new InstalledApplication(one.Id, mapping.DisplayName, newest.Version),
+            new InstalledApplication(two.Id, mapping.DisplayName, older.Version));
+        var settings = VulnerabilitySettings.Create(true, null, null, null, null);
+        settings.RecordKevRefresh("sample");
+        var stamp = new KevExposureRefresh();
+        var now = DateTimeOffset.UtcNow;
+        stamp.Record(now, now, 2, new KevCoverage { CatalogueUtc = now });
+        context.AddRange(settings, stamp);
+        foreach (var (host, assessment) in new[] { (one, newest), (two, older) })
+        {
+            var row = HostKevExposure.Create(host.Id, Flash, now);
+            row.Seen(now, mapping.DisplayName, assessment.Version, products:
+                [new(mapping.DisplayName, assessment.Version, "nvd-kev", mapping.SubjectKey, mapping.Id, false, null, null)]);
+            context.Add(row);
+        }
         context.VulnerabilityMatches.AddRange(
             VulnerabilityMatch.Create(newest.Id, flash.Id),
             VulnerabilityMatch.Create(older.Id, flash.Id),
             VulnerabilityMatch.Create(older.Id, real.Id));
         await context.SaveChangesAsync();
         return (mapping, newest, older);
+    }
+
+    [Fact]
+    public async Task AnInstalledVersionWithOnlyAHistoricalCpeMatchIsNotExcluded()
+    {
+        await using var context = CreateContext();
+        var (mapping, newest, older) = await SeedAcrobatAsync(context);
+        var prior = await context.HostKevExposures.SingleAsync(e => e.InstalledVersion == older.Version);
+        prior.Seen(prior.LastSeenUtc.AddHours(-1), mapping.DisplayName, older.Version);
+        await context.SaveChangesAsync();
+        var handler = new MarkCveNotAffectedCommandHandler(new VulnerabilityRepository(context), context);
+        await handler.Handle(new(mapping.Id, Flash, "Review", "admin"), CancellationToken.None);
+        var decision = await context.CveNotAffected.SingleAsync();
+        Assert.True(decision.AppliesTo(mapping, newest.Version));
+        Assert.False(decision.AppliesTo(mapping, older.Version));
+        Assert.Equal(1, older.KnownExploitedCount);
     }
 
     [Fact]
@@ -84,6 +118,18 @@ public class CveNotAffectedTests
         Assert.Equal((1, 0), (older.MatchCount, older.KnownExploitedCount));
         var decision = Assert.Single(await context.CveNotAffected.ToListAsync());
         Assert.Equal((Flash, "admin@example.com"), (decision.CveId, decision.DecidedBy));
+        var repository = new VulnerabilityRepository(context);
+        var row = Assert.Single(await repository.GetNotAffectedListAsync(CancellationToken.None));
+        Assert.False(row.NeedsReview);
+        Assert.Equal(new[] { older.Version, newest.Version }, row.Versions);
+        Assert.True(decision.AppliesTo(mapping, newest.Version));
+        Assert.False(decision.AppliesTo(mapping, "9.4.2"));
+        Assert.Empty(await repository.GetNotAffectedCveIdsAsync(mapping.Id, "9.4.2", CancellationToken.None));
+        mapping.Confirm("another", "product", CpeSuggestionSource.Manual);
+        await context.SaveChangesAsync();
+        Assert.False(decision.AppliesTo(mapping, newest.Version));
+        Assert.True(Assert.Single(await repository.GetNotAffectedListAsync(CancellationToken.None)).NeedsReview);
+        Assert.Empty(await repository.GetNotAffectedCveIdsAsync(mapping.Id, newest.Version, CancellationToken.None));
 
         await Assert.ThrowsAsync<ConflictException>(() =>
             handler.Handle(new MarkCveNotAffectedCommand(mapping.Id, Flash, "again", "someone else"), CancellationToken.None));
@@ -170,7 +216,7 @@ public class CveNotAffectedTests
         repository.Setup(r => r.GetAssessmentsDueAsync(It.IsAny<int>(), It.IsAny<CancellationToken>())).ReturnsAsync(new[] { assessment });
         // Decided while NVD was being asked, as an administrator can during an hour-long run: the run must still drop it.
         var decided = false;
-        repository.Setup(r => r.GetNotAffectedCveIdsAsync(mapping.Id, It.IsAny<CancellationToken>()))
+        repository.Setup(r => r.GetNotAffectedCveIdsAsync(mapping.Id, assessment.Version, It.IsAny<CancellationToken>()))
             .ReturnsAsync(() => decided ? new HashSet<string> { Flash } : new HashSet<string>());
         repository.Setup(r => r.GetVulnerabilitiesByCveIdAsync(It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new Dictionary<string, Vulnerability>(StringComparer.OrdinalIgnoreCase));
@@ -178,8 +224,10 @@ public class CveNotAffectedTests
         repository.Setup(r => r.AddVulnerabilityAsync(It.IsAny<Vulnerability>(), It.IsAny<CancellationToken>()))
             .Callback<Vulnerability, CancellationToken>((v, _) => added.Add(v)).Returns(Task.CompletedTask);
         IReadOnlyCollection<Guid>? stored = null;
-        repository.Setup(r => r.ReplaceMatchesAsync(assessment.Id, It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<CancellationToken>()))
-            .Callback<Guid, IReadOnlyCollection<Guid>, CancellationToken>((_, ids, _) => stored = ids).Returns(Task.CompletedTask);
+        repository.Setup(r => r.ReplaceMatchesAsync(assessment.Id, It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<CancellationToken>(),
+                It.IsAny<DateTimeOffset?>(), It.IsAny<IReadOnlyDictionary<Guid, string?>?>()))
+            .Callback<Guid, IReadOnlyCollection<Guid>, CancellationToken, DateTimeOffset?, IReadOnlyDictionary<Guid, string?>?>(
+                (_, ids, _, _, _) => stored = ids).Returns(Task.CompletedTask);
         nvd.Setup(n => n.GetCvesForCpeAsync(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
             .Callback(() => decided = true)
             .ReturnsAsync(new[]

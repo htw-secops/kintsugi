@@ -1,7 +1,7 @@
 //! `kintsugi-agent.exe --preview-popups [--organisation "<name>"] [--logo <file.png>]`
 //!
 //! Shows every window this agent can put in front of a user, one after another, with example
-//! content: the notification-area popup, the updates prompt, the final notice, the progress window, the remote control consent
+//! content: the notification-area popup, the updates prompt, the final notice, the progress window, the update card, the remote control consent
 //! dialog, and the session banner with the support chat. It exists because none of them can be
 //! summoned on demand in the real flow — the prompt needs a due cycle with work pending, the consent
 //! dialog an administrator on the other end — and how they look is exactly what the tests cannot
@@ -24,7 +24,7 @@ use crate::chat_window::ChatWindow;
 use crate::self_service::Offer;
 use crate::tray_popup::{self, InstallState, Panel};
 use crate::restart_policy::Snooze;
-use crate::{dialogs, logging, popup, progress_window, restart_prompt, session_banner};
+use crate::{dialogs, logging, popup, progress_window, restart_prompt, session_banner, update_card};
 
 const EXAMPLE_APPS: [&str; 3] = ["Google Chrome", "Zoom Workplace", "7-Zip"];
 const EXAMPLE_REQUESTER: &str = "someone@example.com";
@@ -93,6 +93,9 @@ pub fn run(args: &[String]) -> Result<()> {
     }
     progress_window::hide();
 
+    logging::info("preview: the update card, in the corner, in its six states (the two without buttons for 4 seconds, the others until OK or 15 seconds)");
+    preview_update_cards();
+
     logging::info("preview: the remote control consent dialog");
     dialogs::confirm_remote_control(
         EXAMPLE_REQUESTER,
@@ -122,6 +125,40 @@ pub fn run(args: &[String]) -> Result<()> {
 
     logging::info("preview: done");
     Ok(())
+}
+
+/// The update card's six wordings in turn, in one window that is updated between them, as the tray does: the corner anchor
+/// follows each card's height.
+fn preview_update_cards() {
+    use crate::update_notice::Phase;
+
+    let phases = [Phase::Installing, Phase::Finishing, Phase::RestartNeeded, Phase::Completed, Phase::NotFinished, Phase::RolledBack];
+    let mut window: Option<popup::Modeless> = None;
+    for phase in phases {
+        let card = update_card::card_for(phase);
+        let has_buttons = !card.buttons.is_empty();
+        // SAFETY: this thread creates the window and pumps its messages (`pump_messages_for`) for as long as it exists.
+        unsafe {
+            match window.as_ref() {
+                Some(existing) => existing.update(card),
+                None => window = popup::Modeless::create_pinned(card, &Branding::current()),
+            }
+            let Some(card_window) = window.as_ref() else {
+                logging::warn("preview: could not create the update card");
+                return;
+            };
+            card_window.show_without_focus();
+            let shown = Instant::now();
+            let limit = Duration::from_secs(if has_buttons { 15 } else { 4 });
+            while shown.elapsed() < limit && (!has_buttons || card_window.is_visible()) {
+                pump_messages_for(Duration::from_millis(100));
+            }
+        }
+    }
+    if let Some(window) = window {
+        // SAFETY: as above.
+        unsafe { window.hide() };
+    }
 }
 
 /// The value following `flag` in `args`, if both are there.

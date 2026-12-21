@@ -76,7 +76,7 @@ public class DraftContainmentAdviceCommandHandler : IRequestHandler<DraftContain
             return new DraftContainmentAdviceResult(0, []);
         }
 
-        var plans = await _planner.PlanAsync(automatic.Select(v => v.CveId).ToList(), now, cancellationToken);
+        var plans = await _planner.PlanAsync(automatic, now, cancellationToken);
         var existing = (await _drafts.GetAllAsync(cancellationToken)).ToDictionary(d => d.CveId, StringComparer.OrdinalIgnoreCase);
 
         var candidates = automatic

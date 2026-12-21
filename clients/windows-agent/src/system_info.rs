@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::UdpSocket;
 use std::path::PathBuf;
 use std::process::Command;
@@ -579,58 +579,386 @@ const UNINSTALL_KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstal
 /// `firefox`, and the registry as `Mozilla Firefox 154.0.1 (x64 en-US)` — so the join has to be made
 /// on every key each side can offer.
 pub fn scan_installed_programs(managed_keys: &ManagedKeys) -> Vec<InstalledApp> {
-    let mut entries = Vec::new();
+    scan_program_inventory(managed_keys, None).apps
+}
 
+/// The extra versions carry no user identity, patch identifiers, upgrade targets or executable work.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ObservedVersion {
+    name: String,
+    version: String,
+    per_user: bool,
+    #[serde(skip)]
+    publisher: Option<String>,
+}
+
+/// Reporting evidence only. Neither the uninstall key nor a user identity belongs in this list.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApplicationPublisher {
+    name: String,
+    version: String,
+    per_user: bool,
+    publisher: String,
+}
+
+fn valid_publisher(value: &str) -> bool {
+    let s = value.trim();
+    !s.is_empty() && s.encode_utf16().count() <= 128 &&
+        !s.chars().any(|c| c.is_control() || matches!(c, '@' | '\\' | '/' | ':')) &&
+        !s.to_ascii_uppercase().contains("S-1-")
+}
+
+/// A package manager may own the primary row. Use the original installer's publisher
+/// only if every observed copy at this exact scope and version agrees.
+pub fn application_publishers(apps: &[InstalledApp], rows: &[ObservedVersion]) -> Vec<ApplicationPublisher> {
+    let names: HashMap<_, _> = apps.iter().map(|a| (a.name.trim().to_lowercase(), a.name.as_str())).collect();
+    let mut publishers = BTreeMap::new();
+    for row in rows {
+        let Some(&name) = names.get(&row.name.trim().to_lowercase()) else { continue };
+        let value = row.publisher.as_deref().filter(|s| valid_publisher(s)).map(str::trim);
+        let key = (name, row.version.as_str(), row.per_user);
+        let previous = publishers.entry(key).or_insert(value);
+        if *previous != value {
+            *previous = None;
+        }
+        if publishers.len() > 512 {
+            // Omit the optional evidence as a unit, never a truncated claim of agreement.
+            return Vec::new();
+        }
+    }
+    publishers.into_iter().filter_map(|((name, version, per_user), publisher)| {
+        Some(ApplicationPublisher { name: name.into(), version: version.into(), per_user, publisher: publisher?.into() })
+    }).collect()
+}
+
+pub struct ProgramInventory {
+    pub apps: Vec<InstalledApp>,
+    pub observations: Vec<ObservedVersion>,
+    pub windows_packages: crate::msix_inventory::WindowsPackageInventory,
+    pub loaded_user: bool,
+    pub complete: bool,
+    pub all_profiles_scanned: bool,
+    pub recent_profiles: Option<RecentUserProfileInventory>,
+}
+
+/// A separate, reporting-only wire shape. A previous observation can outlive a live application
+/// row, but must never create one, inherit this check-in's timestamp or supply a patch target.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentUserProfileInventory {
+    operating_system_version_id: String,
+    oldest_observed_utc: String,
+    all_profiles_covered: bool,
+    applications: Vec<ProfileApplication>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProfileApplication {
+    name: String,
+    version: String,
+    observed_utc: String,
+}
+
+// Bound both populated and empty profiles. Names and versions must also fit the server's
+// UTF-16 field limits. A partial profile is never cached as a successful observation.
+const MAX_CACHED_PROFILES: usize = 64;
+const MAX_CACHED_APPLICATIONS: usize = 512;
+const PROFILE_MAX_AGE: i64 = 24 * 60 * 60;
+
+type LoadedProfiles = HashMap<String, std::ops::Range<usize>>;
+
+#[derive(Clone, PartialEq)]
+struct ProfileList {
+    build: Option<String>,
+    // LocalProfileLoadTime changes even if a whole sign-in and sign-out occurred between scans.
+    // A missing stamp still permits a live scan, but prevents reuse after sign-out.
+    profiles: HashMap<String, Option<u64>>,
+}
+
+impl ProfileList {
+    fn read() -> Option<Self> {
+        let flags = KEY_READ | KEY_WOW64_64KEY;
+        let list = RegKey::predef(HKEY_LOCAL_MACHINE)
+            .open_subkey_with_flags(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList", flags).ok()?;
+        let mut profiles = HashMap::new();
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        for item in list.enum_keys() {
+            let sid = item.ok()?.to_ascii_uppercase();
+            if !is_user_hive_sid(&sid) {
+                continue;
+            }
+            // A backup or malformed profile key (for example SID.bak) cannot prove coverage.
+            if !valid_profile_sid(&sid) {
+                return None;
+            }
+            let load_time = list.open_subkey_with_flags(&sid, flags).ok().and_then(|key| {
+                let high: u32 = key.get_value("LocalProfileLoadTimeHigh").ok()?;
+                let low: u32 = key.get_value("LocalProfileLoadTimeLow").ok()?;
+                let stamp = (u64::from(high) << 32) | u64::from(low);
+                // FILETIME is in 100ns intervals since 1601. Keep every bit when comparing loads.
+                let seconds = (stamp / 10_000_000) as i64 - 11_644_473_600;
+                (0..=now).contains(&seconds).then_some(stamp)
+            });
+            profiles.insert(sid, load_time);
+        }
+        Some(Self { build: operating_system_build(), profiles })
+    }
+}
+
+fn valid_profile_sid(sid: &str) -> bool {
+    let Some(tail) = sid.strip_prefix("S-1-5-21-").or_else(|| sid.strip_prefix("S-1-12-1-")) else { return false };
+    tail.split('-').count() == 4 && tail.split('-').all(|part| {
+        part.len() <= 10 && part.bytes().all(|b| b.is_ascii_digit()) && part.parse::<u32>().is_ok()
+    })
+}
+
+struct ProfileObservation {
+    load_time: u64,
+    observed: i64,
+    // Also expire after a day of service time if the wall clock is set back.
+    captured: std::time::Instant,
+    applications: Vec<(String, String)>,
+}
+
+// Deliberately neither serializable nor shared with scan_installed_programs. Keys are local SIDs.
+#[derive(Default)]
+pub struct ProfileCache {
+    build: String,
+    profiles: HashMap<String, ProfileObservation>,
+}
+
+impl ProfileCache {
+    fn update(
+        &mut self,
+        before: Option<ProfileList>,
+        after: Option<ProfileList>,
+        loaded: &LoadedProfiles,
+        observations: &[ObservedVersion],
+        now: i64,
+    ) -> (bool, Option<RecentUserProfileInventory>) {
+        // Rebuild from the verified profile list. Removed profiles, failed scans, and a changed or
+        // unreadable build must not leave entries that a later successful check-in could resurrect.
+        let mut previous = std::mem::take(self);
+        let Some(list) = before.filter(|list| Some(list) == after.as_ref()) else { return (false, None) };
+        if loaded.keys().any(|sid| !list.profiles.contains_key(sid)) {
+            return (false, None);
+        }
+        // Both complete ProfileList reads agree and HKEY_USERS has no unmatched
+        // hive. A computer with no user profiles has no signed-out copies to check.
+        if list.profiles.is_empty() {
+            return (true, None);
+        }
+        let all_live = loaded.len() == list.profiles.len();
+        let Some(build) = list.build.filter(|build| build.split_once('.').is_some_and(|(major, revision)| {
+            major.parse::<u32>().is_ok() && revision.parse::<u32>().is_ok() && build.len() <= 21
+        })) else { return (all_live, None) };
+        if list.profiles.len() > MAX_CACHED_PROFILES {
+            return (all_live, None);
+        }
+
+        let mut profiles = HashMap::new();
+        let mut count = 0;
+        let mut oldest = None;
+        let mut covered = true;
+        let mut applications = BTreeMap::<(String, String), i64>::new();
+        for (sid, stamp) in list.profiles {
+            let observation = if let Some(range) = loaded.get(&sid) {
+                // A fresh scan always supersedes the old one, including a verified empty uninstall key.
+                let Some(load_time) = stamp else { continue };
+                let Some(rows) = observations.get(range.clone()) else { return (false, None) };
+                if rows.len() > MAX_CACHED_APPLICATIONS - count {
+                    return (all_live, None);
+                }
+                if !rows.iter().all(|row| row.per_user && valid_profile_field(&row.name, 255) && valid_profile_field(&row.version, 64)) {
+                    // One unreportable profile must not suppress other profiles' valid readings.
+                    covered = false;
+                    continue;
+                }
+                ProfileObservation {
+                    load_time,
+                    observed: now,
+                    captured: std::time::Instant::now(),
+                    applications: rows.iter().map(|row| (row.name.clone(), row.version.clone())).collect(),
+                }
+            } else {
+                let Some(old) = previous.profiles.remove(&sid).filter(|old| {
+                    previous.build == build && Some(old.load_time) == stamp
+                        && (0..PROFILE_MAX_AGE).contains(&now.saturating_sub(old.observed))
+                        && old.captured.elapsed().as_secs() < PROFILE_MAX_AGE as u64
+                }) else {
+                    covered = false;
+                    continue;
+                };
+                if old.applications.len() > MAX_CACHED_APPLICATIONS - count {
+                    return (all_live, None);
+                }
+                oldest = Some(oldest.map_or(old.observed, |at: i64| at.min(old.observed)));
+                // The oldest scan bounds aggregate coverage. A newer observation
+                // of this exact version can independently support a positive.
+                for app in &old.applications {
+                    let at = applications.entry(app.clone()).or_insert(old.observed);
+                    *at = (*at).max(old.observed);
+                }
+                old
+            };
+            count += observation.applications.len();
+            profiles.insert(sid, observation);
+        }
+        self.build = build.clone();
+        self.profiles = profiles;
+        let timestamp = |at| time::OffsetDateTime::from_unix_timestamp(at).ok()?
+            .format(&time::format_description::well_known::Rfc3339).ok();
+        let recent = oldest.and_then(|at| Some(RecentUserProfileInventory {
+            operating_system_version_id: build,
+            oldest_observed_utc: timestamp(at)?,
+            all_profiles_covered: covered,
+            applications: applications.into_iter().map(|((name, version), seen)| {
+                Some(ProfileApplication { name, version, observed_utc: timestamp(seen)? })
+            }).collect::<Option<Vec<_>>>()?,
+        }));
+        (all_live, recent)
+    }
+}
+
+fn valid_profile_field(value: &str, max: usize) -> bool {
+    value.len() <= 3 * max && !value.trim().is_empty() && value.encode_utf16().count() <= max && !value.chars().any(char::is_control)
+        && !value.contains(['\\', '@']) && !value.to_ascii_uppercase().contains("S-1-")
+}
+
+pub fn scan_program_inventory(managed_keys: &ManagedKeys, profile_cache: Option<&mut ProfileCache>) -> ProgramInventory {
+    let mut entries = Vec::new();
+    let mut complete = true;
+    let mut loaded = LoadedProfiles::new();
     for (root, flags) in [
         (HKEY_LOCAL_MACHINE, KEY_READ | KEY_WOW64_64KEY),
         (HKEY_LOCAL_MACHINE, KEY_READ | KEY_WOW64_32KEY),
         (HKEY_CURRENT_USER, KEY_READ),
     ] {
-        let key = match RegKey::predef(root).open_subkey_with_flags(UNINSTALL_KEY, flags) {
-            Ok(key) => key,
+        match RegKey::predef(root).open_subkey_with_flags(UNINSTALL_KEY, flags) {
+            Ok(key) => complete &= read_programs(&key, flags, root == HKEY_CURRENT_USER, &mut entries).0,
+            Err(err) if root == HKEY_CURRENT_USER && err.kind() == std::io::ErrorKind::NotFound => {}
             Err(err) => {
                 crate::logging::warn(&format!("could not read an uninstall registry view: {err}"));
-                continue;
-            }
-        };
-
-        for subkey_name in key.enum_keys().flatten() {
-            let Ok(subkey) = key.open_subkey_with_flags(&subkey_name, flags) else {
-                continue;
-            };
-
-            if let Some(mut entry) = read_uninstall_entry(&subkey, &subkey_name, managed_keys) {
-                entry.per_user = root == HKEY_CURRENT_USER;
-                entries.push(entry);
+                complete = false;
             }
         }
     }
 
-    // The agent runs as SYSTEM, so HKCU above is SYSTEM's own (nearly empty) hive. Every signed-in
-    // user's hive is loaded under HKEY_USERS, and per-user installs (Teams, VS Code user installs,
-    // ...) live there, so without this they keep showing whatever stale version a machine-wide
-    // entry — or nothing — says.
+    // SYSTEM sees signed-in users under HKEY_USERS. Do not mount other profiles, and never infer
+    // that a per-user installation has been removed just because its owner is signed out.
+    let before = profile_cache.as_ref().and_then(|_| ProfileList::read());
+    let observed_at = time::OffsetDateTime::now_utc().unix_timestamp();
+    let mut verified = true;
     if let Ok(users) = RegKey::predef(HKEY_USERS).open_subkey_with_flags("", KEY_READ) {
-        for sid in users.enum_keys().flatten() {
+        for item in users.enum_keys() {
+            let Ok(sid) = item else {
+                complete = false;
+                break;
+            };
             if !is_user_hive_sid(&sid) {
                 continue;
             }
-            let Ok(key) = users.open_subkey_with_flags(format!(r"{sid}\{UNINSTALL_KEY}"), KEY_READ) else {
-                continue;
-            };
-            for subkey_name in key.enum_keys().flatten() {
-                let Ok(subkey) = key.open_subkey_with_flags(&subkey_name, KEY_READ) else {
-                    continue;
-                };
-                if let Some(mut entry) = read_uninstall_entry(&subkey, &subkey_name, managed_keys) {
-                    entry.per_user = true;
-                    entries.push(entry);
+            let start = entries.len();
+            match users.open_subkey_with_flags(format!(r"{sid}\{UNINSTALL_KEY}"), KEY_READ) {
+                Ok(key) => {
+                    // RegEnumKeyEx is indexed. A concurrent install or removal can shift an
+                    // entry past the cursor without producing a registry error.
+                    let revision = || key.query_info().ok().map(|info| {
+                        (info.sub_keys, info.last_write_time.dwHighDateTime, info.last_write_time.dwLowDateTime)
+                    });
+                    let initial = before.as_ref().and_then(|_| revision());
+                    let (finished, values_read) = read_programs(&key, KEY_READ, true, &mut entries);
+                    complete &= finished;
+                    verified &= values_read && initial.is_some() && initial == revision();
                 }
+                // Missing uninstall key is a valid empty reading only while the hive itself exists.
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    verified &= users.open_subkey_with_flags(&sid, KEY_READ).is_ok();
+                }
+                Err(_) => complete = false,
             }
+            verified &= loaded.insert(sid.to_ascii_uppercase(), start..entries.len()).is_none();
+        }
+        if before.is_some() {
+            let still_loaded: std::io::Result<HashSet<_>> = users.enum_keys()
+                .filter(|item| item.as_ref().map_or(true, |sid| is_user_hive_sid(sid)))
+                .map(|item| item.map(|sid| sid.to_ascii_uppercase())).collect();
+            verified &= still_loaded.is_ok_and(|sids| sids.len() == loaded.len() && sids.iter().all(|sid| loaded.contains_key(sid)));
+        }
+    } else {
+        complete = false;
+    }
+    let (apps, observations) = reduce_programs(entries, managed_keys);
+    let (all_profiles_scanned, recent_profiles) = profile_cache.map_or((false, None), |cache| {
+        let after = if complete && verified { ProfileList::read() } else { None };
+        cache.update(before, after, &loaded, &observations, observed_at)
+    });
+    ProgramInventory { apps, observations, windows_packages: Default::default(), loaded_user: !loaded.is_empty(),
+        complete, all_profiles_scanned, recent_profiles }
+}
+
+// Keep the live application's existing best-effort handling of optional values. A failed value
+// read still disqualifies the profile from a completeness claim or subsequent reuse.
+fn read_programs(key: &RegKey, flags: u32, per_user: bool, entries: &mut Vec<UninstallEntry>) -> (bool, bool) {
+    let mut complete = true;
+    let mut values_read = true;
+    for item in key.enum_keys() {
+        let Ok(name) = item else {
+            complete = false;
+            break;
+        };
+        let Ok(subkey) = key.open_subkey_with_flags(&name, flags) else {
+            complete = false;
+            continue;
+        };
+        if let Some(mut entry) = read_uninstall_entry(&subkey, &name, &mut values_read) {
+            entry.per_user = per_user;
+            entries.push(entry);
         }
     }
+    (complete, values_read)
+}
 
-    keep_one_per_name(resolve_colliding_entries(entries))
+fn reduce_programs(entries: Vec<UninstallEntry>, managed: &ManagedKeys) -> (Vec<InstalledApp>, Vec<ObservedVersion>) {
+    // Keep observations in scan order so a profile's range still names its own rows, even when
+    // a manager claims some entries and the live inventory subsequently collapses duplicate names.
+    let mut observations = Vec::with_capacity(entries.len());
+    let mut remaining = Vec::new();
+    let mut indices = Vec::new();
+    for entry in entries {
+        observations.push(ObservedVersion {
+            name: entry.app.name.clone(), version: entry.app.version.clone(), per_user: entry.per_user,
+            publisher: entry.publisher.clone(),
+        });
+        let id = entry.app.application_identifier.as_deref().unwrap_or_default();
+        if !managed.claims(id, &entry.reported_name) && !managed.claims(id, &entry.app.name) {
+            indices.push(observations.len() - 1);
+            remaining.push(entry);
+        }
+    }
+    let remaining = resolve_colliding_entries(remaining);
+    for (index, entry) in indices.into_iter().zip(&remaining) {
+        if observations[index].name != entry.app.name {
+            observations[index].name.clone_from(&entry.app.name);
+        }
+    }
+    (keep_one_per_name(remaining), observations)
+}
+
+pub fn additional_versions(apps: &[InstalledApp], observed: Vec<ObservedVersion>) -> Vec<ObservedVersion> {
+    let mut primary = HashMap::new();
+    for app in apps {
+        primary.entry(app.name.trim().to_lowercase()).or_insert(app);
+    }
+    let mut seen = HashSet::new();
+    observed.into_iter().filter(|item| {
+        let key = item.name.trim().to_lowercase();
+        primary.get(&key).is_some_and(|app| app.version != item.version || item.per_user != app.per_user_only.unwrap_or(false))
+            && seen.insert((key, item.version.clone(), item.per_user))
+    }).collect()
 }
 
 /// Whether a `HKEY_USERS` subkey name is a real user's hive: not `.DEFAULT`, not the `_Classes`
@@ -731,8 +1059,19 @@ fn version_is_lower(candidate: &str, current: &str) -> bool {
 struct UninstallEntry {
     app: InstalledApp,
     reported_name: String,
+    publisher: Option<String>,
     /// Read from HKCU or from a signed-in user's hive rather than from HKLM. See [`keep_one_per_name`].
     per_user: bool,
+}
+
+fn optional_uninstall_value<T>(result: std::io::Result<T>, values_read: &mut bool) -> Option<T> {
+    match result {
+        Ok(value) => Some(value),
+        Err(err) => {
+            *values_read &= err.kind() == std::io::ErrorKind::NotFound;
+            None
+        }
+    }
 }
 
 /// Turns one uninstall-registry subkey into a reportable application, or `None` if it isn't one.
@@ -741,8 +1080,8 @@ struct UninstallEntry {
 /// entries, and every component an installer registered but hid. The filtering below is what the
 /// `com.apple.` bundle-identifier check is on macOS — without it this reports several hundred
 /// entries per host, most of them noise.
-fn read_uninstall_entry(subkey: &RegKey, subkey_name: &str, managed_keys: &ManagedKeys) -> Option<UninstallEntry> {
-    let reported_name: String = subkey.get_value("DisplayName").ok()?;
+fn read_uninstall_entry(subkey: &RegKey, subkey_name: &str, values_read: &mut bool) -> Option<UninstallEntry> {
+    let reported_name: String = optional_uninstall_value(subkey.get_value("DisplayName"), values_read)?;
     let reported_name = reported_name.trim().to_string();
     if reported_name.is_empty() {
         return None;
@@ -751,21 +1090,23 @@ fn read_uninstall_entry(subkey: &RegKey, subkey_name: &str, managed_keys: &Manag
     // SystemComponent=1 marks a component registered for uninstall bookkeeping but deliberately
     // hidden from Add/Remove Programs — a redistributable's internal entry, not an application. The one
     // exception is an Office 2010 suite's own Windows Installer product: see `is_office_2010_suite`.
-    if subkey.get_value::<u32, _>("SystemComponent").unwrap_or(0) == 1 && !is_office_2010_suite(subkey_name, &reported_name) {
+    if optional_uninstall_value(subkey.get_value::<u32, _>("SystemComponent"), values_read) == Some(1)
+        && !is_office_2010_suite(subkey_name, &reported_name) {
         return None;
     }
 
     // A ParentKeyName/ParentDisplayName marks a patch or language pack rolled up under another
     // entry; reporting it separately would show the same application several times at several
     // different versions.
-    if subkey.get_value::<String, _>("ParentKeyName").is_ok() || subkey.get_value::<String, _>("ParentDisplayName").is_ok() {
+    if optional_uninstall_value(subkey.get_value::<String, _>("ParentKeyName"), values_read).is_some()
+        || optional_uninstall_value(subkey.get_value::<String, _>("ParentDisplayName"), values_read).is_some() {
         return None;
     }
 
     // ReleaseType names a Windows servicing entry ("Security Update", "Hotfix", "Update Rollup").
     // Those are the OS's business — reported through the OS-update path (see `os_update`), not as
     // patchable applications.
-    if let Ok(release_type) = subkey.get_value::<String, _>("ReleaseType") {
+    if let Some(release_type) = optional_uninstall_value(subkey.get_value::<String, _>("ReleaseType"), values_read) {
         if !release_type.eq_ignore_ascii_case("Application") {
             return None;
         }
@@ -783,26 +1124,17 @@ fn read_uninstall_entry(subkey: &RegKey, subkey_name: &str, managed_keys: &Manag
     // Read before the name is settled, because the name is normalized *against* it — and read as
     // an `Option` rather than straight into the "unknown" fallback below, or a nameless version
     // would have that literal stripped out of the display name.
-    let display_version: Option<String> = subkey
-        .get_value("DisplayVersion")
-        .ok()
+    let display_version: Option<String> = optional_uninstall_value(subkey.get_value("DisplayVersion"), values_read)
         .map(|v: String| v.trim().to_string())
         .filter(|v| !v.is_empty());
 
     let name = display_name_without_version(&reported_name, display_version.as_deref());
 
-    // Asked under both spellings. A package manager's key set holds whatever *it* calls the
-    // application: winget correlating this same entry reports the registry's own unstripped
-    // `DisplayName`, while a catalog name ("LibreOffice") only ever matches the stripped one.
-    // Missing the join either way round is silent — it reports one install twice, which is two
-    // competing upgrade paths for it.
-    if managed_keys.claims(&application_identifier, &reported_name) || managed_keys.claims(&application_identifier, &name) {
-        return None;
-    }
-
     let version = display_version.unwrap_or_else(|| "unknown".to_string());
 
     Some(UninstallEntry {
+        // Optional vendor evidence never determines inventory completeness or patchability.
+        publisher: subkey.get_value::<String, _>("Publisher").ok().filter(|s| valid_publisher(s)),
         app: InstalledApp {
             name,
             version,
@@ -1002,7 +1334,7 @@ fn is_numeric_component(component: &str) -> bool {
 /// Name reported for winget's own entry, and the `packageManager` value every package it manages
 /// is tagged with. Must match `PackageManagerCatalog.Winget` on the backend exactly — that name is
 /// what the upgrade path's platform bucket is keyed by (see `PlatformBucket.ForPackageManager`).
-const WINGET_NAME: &str = "winget";
+pub(crate) const WINGET_NAME: &str = "winget";
 
 /// As above, for Chocolatey — matching `PackageManagerCatalog.Chocolatey`.
 const CHOCOLATEY_NAME: &str = "Chocolatey";
@@ -1422,6 +1754,44 @@ fn winget_rows(packages: Vec<WingetPackage>, per_user: &HashSet<String>) -> Pack
 const MSI_USER_DATA_KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\UserData";
 const LOCAL_SYSTEM_SID: &str = "S-1-5-18";
 
+/// Read only the machine installation corresponding to each already reported
+/// product code. No SID, cache path or other registry metadata is transmitted.
+/// Avoid Win32_Product, whose enumeration can trigger installer repairs.
+pub fn verified_installer_codes(apps: &[InstalledApp], publishers: &[ApplicationPublisher]) -> Vec<String> {
+    let path = format!(r"{MSI_USER_DATA_KEY}\{LOCAL_SYSTEM_SID}\Products");
+    let Ok(products) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(path, KEY_READ | KEY_WOW64_64KEY) else {
+        return Vec::new();
+    };
+    corroborated_products(apps, publishers, |packed| {
+        let props = products.open_subkey_with_flags(format!(r"{packed}\InstallProperties"), KEY_READ | KEY_WOW64_64KEY).ok()?;
+        Some((props.get_value("DisplayName").ok()?, props.get_value("DisplayVersion").ok()?, props.get_value("Publisher").ok()?))
+    })
+}
+
+fn corroborated_products(
+    apps: &[InstalledApp],
+    publishers: &[ApplicationPublisher],
+    mut properties: impl FnMut(&str) -> Option<(String, String, String)>,
+) -> Vec<String> {
+    if publishers.is_empty() || publishers.len() > 512 { return Vec::new(); }
+    let mut seen = HashSet::new();
+    let mut result = Vec::new();
+    for app in apps {
+        if !seen.insert(app.name.trim().to_lowercase()) || app.per_user_only == Some(true) || app.package_manager.is_some() {
+            continue;
+        }
+        let Some(id) = app.application_identifier.as_deref() else { continue };
+        let Some(packed) = packed_product_code(id) else { continue };
+        let Some(row) = publishers.iter().find(|p| !p.per_user && p.name == app.name && p.version == app.version) else { continue };
+        let Some((name, version, publisher)) = properties(&packed) else { continue };
+        if version.trim() == app.version && publisher.trim().eq_ignore_ascii_case(&row.publisher)
+            && (name.trim() == app.name || display_name_without_version(&name, Some(&version)) == app.name) {
+            result.push(id.to_owned());
+        }
+    }
+    result
+}
+
 /// Lowercased display names of the uninstall entries under HKLM that are Windows Installer products
 /// installed for one user, not for the machine.
 ///
@@ -1820,10 +2190,267 @@ mod tests {
         assert!(!is_user_hive_sid("S-1-5-18"));
         assert!(!is_user_hive_sid("S-1-5-19"));
         assert!(!is_user_hive_sid("S-1-5-20"));
+        assert!(valid_profile_sid("S-1-5-21-1-2-3-1001"));
+        assert!(valid_profile_sid("S-1-12-1-1-2-3-4"));
+        assert!(!valid_profile_sid("S-1-5-21-1-2-3-1001.bak"));
+        assert!(!valid_profile_sid("S-1-5-21-1-2-3"));
+        assert!(!valid_profile_sid("S-1-12-1-1-2-3-4294967296"));
     }
 
     fn entry(name: &str, version: &str, id: &str, per_user: bool) -> UninstallEntry {
-        UninstallEntry { app: app(name, version, id), reported_name: name.to_string(), per_user }
+        UninstallEntry { app: app(name, version, id), reported_name: name.to_string(), per_user, publisher: None }
+    }
+
+    #[test]
+    fn publishers_are_specific_to_one_version_and_scope_and_omit_conflicts() {
+        let mut machine = entry("Reader", "1.0", "local-key", false);
+        machine.publisher = Some("Example Inc.".into());
+        let mut user = entry("Reader", "1.0", "user-key", true);
+        user.publisher = Some("Another".into());
+        let mut old = entry("Reader", "0.9", "old-key", false);
+        old.publisher = Some("Earlier".into());
+        let (apps, mut observations) = reduce_programs(vec![machine, user, old], &ManagedKeys::default());
+        let rows = application_publishers(&apps, &observations);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(serde_json::to_value(&rows[1]).unwrap(), serde_json::json!({
+            "name": "Reader", "version": "1.0", "perUser": false, "publisher": "Example Inc."
+        }));
+        assert_eq!(rows[2].publisher, "Another");
+        observations.push(ObservedVersion {
+            name: "reader".into(), version: "1.0".into(), per_user: false, publisher: Some("Conflict".into()),
+        });
+        assert_eq!(application_publishers(&apps, &observations).len(), 2);
+        assert!(!serde_json::to_string(&observations).unwrap().contains("publisher"));
+        for bad in ["", "user@example.org", "domain\\user", "S-1-12-1-2", "bad\nkey", "https://example.test"] {
+            assert!(!valid_publisher(bad));
+        }
+        assert!(!valid_publisher(&"a".repeat(129)));
+    }
+
+    fn profile_list(profiles: &[(&str, u64)]) -> ProfileList {
+        ProfileList {
+            build: Some("26100.1234".into()),
+            profiles: profiles.iter().map(|&(sid, stamp)| (sid.to_string(), Some(stamp))).collect(),
+        }
+    }
+
+    fn profile_report(
+        cache: &mut ProfileCache,
+        list: &ProfileList,
+        loaded: &[(&str, std::ops::Range<usize>)],
+        rows: &[ObservedVersion],
+        now: i64,
+    ) -> (bool, Option<RecentUserProfileInventory>) {
+        let loaded = loaded.iter().map(|(sid, range)| (sid.to_string(), range.clone())).collect();
+        cache.update(Some(list.clone()), Some(list.clone()), &loaded, rows, now)
+    }
+
+    #[test]
+    fn signed_out_copies_keep_their_original_age_and_never_become_live_or_patchable() {
+        let mut cache = ProfileCache::default();
+        let list = profile_list(&[("A", 1), ("B", 2)]);
+        let mut managed = ManagedKeys::default();
+        managed.insert("Managed");
+        let (apps, rows) = reduce_programs(vec![
+            entry("Browser", "10", "machine", false),
+            entry("Managed", "2", "private-id", true),
+            entry("Browser", "1", "other-id", true),
+            entry("Other", "3", "third-id", true),
+        ], &managed);
+        assert_eq!(apps[0].application_identifier.as_deref(), Some("machine"));
+        assert_eq!(apps[0].version, "10");
+        let (live, recent) = profile_report(&mut cache, &list, &[("A", 1..3), ("B", 3..4)], &rows, 60);
+        assert!(live && recent.is_none());
+
+        // Only B signs in again. No identity, registry identifier or work from either profile
+        // can appear in the historical payload. A's manager-claimed and hidden copies both count.
+        let (live, recent) = profile_report(&mut cache, &list, &[("B", 3..4)], &rows, 120);
+        assert!(!live);
+        assert_eq!(serde_json::to_value(recent.unwrap()).unwrap(), serde_json::json!({
+            "operatingSystemVersionId": "26100.1234",
+            "oldestObservedUtc": "1970-01-01T00:01:00Z",
+            "allProfilesCovered": true,
+            "applications": [
+                {"name":"Browser","version":"1","observedUtc":"1970-01-01T00:01:00Z"},
+                {"name":"Managed","version":"2","observedUtc":"1970-01-01T00:01:00Z"}
+            ]
+        }));
+        for now in [180, 60 + PROFILE_MAX_AGE - 1] {
+            let (live, recent) = profile_report(&mut cache, &list, &[], &[], now);
+            let recent = recent.unwrap();
+            assert!(!live && recent.all_profiles_covered);
+            assert_eq!(recent.applications.len(), 3);
+            assert_eq!(recent.oldest_observed_utc, "1970-01-01T00:01:00Z");
+        }
+        let recent = profile_report(&mut cache, &list, &[], &[], 60 + PROFILE_MAX_AGE).1.unwrap();
+        assert!(!recent.all_profiles_covered);
+        assert_eq!(recent.applications.len(), 1);
+        assert_eq!(recent.oldest_observed_utc, "1970-01-01T00:02:00Z");
+        assert!(profile_report(&mut cache, &list, &[], &[], 120 + PROFILE_MAX_AGE).1.is_none());
+    }
+
+    #[test]
+    fn only_a_verified_empty_profile_list_without_loaded_users_is_complete() {
+        let mut cache = ProfileCache::default();
+        let empty = profile_list(&[]);
+        let (live, recent) = profile_report(&mut cache, &empty, &[], &[], 100);
+        assert!(live && recent.is_none());
+        assert!(!profile_report(&mut cache, &empty, &[("A", 0..0)], &[], 101).0);
+        assert!(!cache.update(None, None, &LoadedProfiles::new(), &[], 102).0);
+        assert!(!cache.update(Some(empty), Some(profile_list(&[("A", 1)])), &LoadedProfiles::new(), &[], 103).0);
+    }
+
+    #[test]
+    fn an_old_empty_profile_does_not_age_the_latest_observation_of_each_version() {
+        let mut cache = ProfileCache::default();
+        let list = profile_list(&[("A", 1), ("B", 2), ("C", 3)]);
+        let (_, rows) = reduce_programs(vec![entry("Editor", "1", "id", true)], &ManagedKeys::default());
+        profile_report(&mut cache, &list, &[("A", 0..0), ("B", 0..1)], &rows, 60);
+        profile_report(&mut cache, &list, &[("C", 0..1)], &rows, 23 * 3600);
+        let recent = profile_report(&mut cache, &list, &[], &[], PROFILE_MAX_AGE - 60).1.unwrap();
+        assert!(recent.all_profiles_covered);
+        assert_eq!(recent.oldest_observed_utc, "1970-01-01T00:01:00Z");
+        assert_eq!(recent.applications.len(), 1);
+        assert_eq!(recent.applications[0].observed_utc, "1970-01-01T23:00:00Z");
+    }
+
+    #[test]
+    fn no_sign_in_is_unknown_and_only_a_completed_empty_scan_can_replace_the_previous_reading() {
+        let mut cache = ProfileCache::default();
+        let list = profile_list(&[("A", 1)]);
+        let (live, recent) = profile_report(&mut cache, &list, &[], &[], 100);
+        assert!(!live && recent.is_none());
+        let (_, rows) = reduce_programs(vec![entry("Editor", "1", "id", true)], &ManagedKeys::default());
+        assert!(profile_report(&mut cache, &list, &[("A", 0..1)], &rows, 110).0);
+        let new_load = profile_list(&[("A", 2)]);
+        let (live, recent) = profile_report(&mut cache, &new_load, &[("A", 0..0)], &[], 120);
+        assert!(live && recent.is_none());
+        let recent = profile_report(&mut cache, &new_load, &[], &[], 130).1.unwrap();
+        assert!(recent.applications.is_empty() && recent.all_profiles_covered);
+        assert_eq!(recent.oldest_observed_utc, "1970-01-01T00:02:00Z");
+    }
+
+    #[test]
+    fn a_bad_replacement_drops_just_that_profiles_old_copy_and_keeps_coverage_partial() {
+        let mut cache = ProfileCache::default();
+        let list = profile_list(&[("A", 1), ("B", 2)]);
+        let (_, mut rows) = reduce_programs(vec![
+            entry("Editor", "1", "first", true), entry("Reader", "2", "second", true),
+        ], &ManagedKeys::default());
+        profile_report(&mut cache, &list, &[("A", 0..1), ("B", 1..2)], &rows, 100);
+        rows[0].name = "example@example.com".into();
+        profile_report(&mut cache, &list, &[("A", 0..1)], &rows, 110);
+        let recent = profile_report(&mut cache, &list, &[], &[], 120).1.unwrap();
+        assert!(!recent.all_profiles_covered);
+        assert_eq!(recent.applications.len(), 1);
+        assert_eq!(recent.applications.first().unwrap().name, "Reader");
+        // A hive without a matching ProfileList entry is a race or an unsupported profile.
+        let (live, recent) = profile_report(&mut cache, &list, &[("C", 0..0)], &[], 130);
+        assert!(!live && recent.is_none() && cache.profiles.is_empty());
+    }
+
+    #[test]
+    fn changed_or_unverified_profiles_cannot_resurrect_an_old_reading() {
+        let list = profile_list(&[("A", 1)]);
+        let mut changed_build = list.clone();
+        changed_build.build = Some("26100.1235".into());
+        let mut missing_build = list.clone();
+        missing_build.build = None;
+        let mut missing_stamp = list.clone();
+        missing_stamp.profiles.insert("A".into(), None);
+        for (current, now) in [
+            (profile_list(&[("B", 2)]), 120), // removed
+            (profile_list(&[("A", 2)]), 120), // signed in and out between scans
+            (missing_stamp, 120), (changed_build, 120), (missing_build, 120),
+            (list.clone(), 99), (list.clone(), 100 + PROFILE_MAX_AGE),
+        ] {
+            let mut cache = ProfileCache::default();
+            profile_report(&mut cache, &list, &[("A", 0..0)], &[], 100);
+            assert!(profile_report(&mut cache, &current, &[], &[], now).1.is_none());
+            assert!(profile_report(&mut cache, &list, &[], &[], 140).1.is_none());
+        }
+        for after in [None, Some(profile_list(&[("A", 2)]))] {
+            let mut cache = ProfileCache::default();
+            profile_report(&mut cache, &list, &[("A", 0..0)], &[], 100);
+            let (live, recent) = cache.update(Some(list.clone()), after, &LoadedProfiles::new(), &[], 110);
+            assert!(!live && recent.is_none() && cache.profiles.is_empty());
+        }
+    }
+
+    #[test]
+    fn bounded_cache_never_substitutes_a_truncated_profile_for_a_complete_scan() {
+        let list = profile_list(&[("A", 1), ("B", 2)]);
+        let mut cache = ProfileCache::default();
+        let mut rows: Vec<_> = (0..=MAX_CACHED_APPLICATIONS).map(|_| ObservedVersion {
+            name: "Reader".into(), version: "1".into(), per_user: true, publisher: None,
+        }).collect();
+        profile_report(&mut cache, &list, &[("A", 0..MAX_CACHED_APPLICATIONS)], &rows, 100);
+        assert_eq!(cache.profiles["A"].applications.len(), MAX_CACHED_APPLICATIONS);
+        assert!(profile_report(&mut cache, &list, &[("B", 0..1)], &rows, 110).1.is_none());
+        assert!(cache.profiles.is_empty());
+        profile_report(&mut cache, &list, &[("A", 0..rows.len())], &rows, 120);
+        assert!(cache.profiles.is_empty());
+        rows[0].version = "1".repeat(65);
+        profile_report(&mut cache, &list, &[("A", 0..1)], &rows, 130);
+        assert!(cache.profiles.is_empty());
+        let mut many = list.clone();
+        for i in 0..MAX_CACHED_PROFILES {
+            many.profiles.insert(i.to_string(), Some(1));
+        }
+        profile_report(&mut cache, &many, &[("A", 0..0)], &[], 140);
+        assert!(cache.profiles.is_empty());
+        assert!(!valid_profile_field(&"😀".repeat(128), 255));
+        assert!(!valid_profile_field(r"C:\Users\example\tool", 255));
+        assert!(!valid_profile_field("example@example.com", 255));
+        assert!(!valid_profile_field("Product S-1-5-21-1-2-3-1001", 255));
+    }
+
+    #[test]
+    fn an_unreadable_registry_value_is_not_a_missing_optional_value() {
+        use std::io::{Error, ErrorKind};
+        let mut verified = true;
+        let missing = || Err::<String, _>(Error::from(ErrorKind::NotFound));
+        assert!(optional_uninstall_value(missing(), &mut verified).is_none());
+        assert!(verified);
+        assert!(optional_uninstall_value::<String>(Err(Error::from(ErrorKind::PermissionDenied)), &mut verified).is_none());
+        assert!(optional_uninstall_value(missing(), &mut verified).is_none());
+        assert!(!verified);
+    }
+
+    #[test]
+    fn reporting_retains_hidden_user_versions_without_changing_the_upgrade_target() {
+        for claimed in [false, true] {
+            let mut keys = ManagedKeys::default();
+            if claimed {
+                keys.insert("Google Chrome");
+            }
+            let (mut apps, observed) = reduce_programs(vec![
+                entry("Google Chrome", "157.0", "machine", false),
+                entry("google chrome", "147.0", "private-id", true),
+                entry("Google Chrome", "147.0", "other-id", true),
+            ], &keys);
+            if claimed {
+                assert!(apps.is_empty());
+                apps.push(app("Google Chrome", "157.0", "Google.Chrome"));
+            }
+            assert_eq!(apps.len(), 1);
+            assert_eq!(apps[0].version, "157.0");
+            let extras = additional_versions(&apps, observed);
+            assert_eq!(serde_json::to_value(&extras).unwrap(), serde_json::json!([
+                {"name": "google chrome", "version": "147.0", "perUser": true}
+            ]));
+        }
+    }
+
+    #[test]
+    fn same_version_user_copy_is_evidence_for_later_signed_out_reports() {
+        let (apps, observed) = reduce_programs(vec![
+            entry("Browser", "1", "machine", false),
+            entry("Browser", "1", "other", true),
+        ], &ManagedKeys::default());
+        let extra = additional_versions(&apps, observed);
+        assert_eq!(extra.len(), 1);
+        assert!(extra[0].per_user);
     }
 
     #[test]
@@ -2312,6 +2939,36 @@ mod tests {
     }
 
     #[test]
+    fn installer_registration_must_corroborate_the_machine_copy_and_exact_publisher_and_version() {
+        let id = "{39F7F98F-3A8C-43B4-B6C3-778FB442B040}";
+        let installed = app("Example Editor", "2.1", id);
+        let pubs = [ApplicationPublisher {
+            name: installed.name.clone(), version: installed.version.clone(), per_user: false, publisher: "Example Inc.".into()
+        }];
+        let props = |code: &str| {
+            assert_eq!(code, "F89F7F93C8A34B346B3C77F84B240B04");
+            Some(("Example Editor 2.1".to_owned(), "2.1".to_owned(), "EXAMPLE INC.".to_owned()))
+        };
+        let apps = std::slice::from_ref(&installed);
+        assert_eq!(corroborated_products(apps, &pubs, props), vec![id.to_owned()]);
+        assert!(corroborated_products(apps, &[], |_| panic!("missing publisher")).is_empty());
+        assert!(corroborated_products(apps, &pubs, |_| None).is_empty());
+        for (name, version, publisher) in [
+            ("Example Editor", "2.0", "Example Inc."), ("Example Reader", "2.1", "Example Inc."),
+            ("Example Editor", "2.1", "Other Inc."), ("Example Editor 2.2", "2.1", "Example Inc."),
+        ] {
+            assert!(corroborated_products(apps, &pubs, |_| Some((name.into(), version.into(), publisher.into()))).is_empty());
+        }
+        let mut user = installed.clone();
+        user.per_user_only = Some(true);
+        let mut managed = installed.clone();
+        managed.package_manager = Some(WINGET_NAME.into());
+        for other in [user, managed, app("Example Editor", "2.1", "non-msi")] {
+            assert!(corroborated_products(&[other, installed.clone()], &pubs, |_| panic!("not a machine MSI")).is_empty());
+        }
+    }
+
+    #[test]
     fn only_a_product_registered_for_users_and_not_for_local_system_is_per_user() {
         assert!(is_installed_for_one_user_only(&["S-1-5-21-1-2-3-1001"]));
         assert!(!is_installed_for_one_user_only(&["S-1-5-18"]));
@@ -2473,6 +3130,39 @@ mod tests {
         assert_eq!(scan.apps.len(), 1);
         assert_eq!(scan.apps[0].package_manager.as_deref(), Some(WINGET_NAME));
         assert!(scan.managed_keys.claims("anything", "Windows Terminal"));
+    }
+
+    #[test]
+    fn provisioned_winget_row_keeps_the_independently_observed_signed_user_copy() {
+        use crate::msix_inventory::Families;
+
+        // Both scans see this exact registry key. WinGet suppresses the upgrade id
+        // and the AppX scan also sees a signed installation for a user.
+        let full = "Example.Runtime_1.0.0.0_x64__1111111111111";
+        let per_user = HashSet::from([appx_package_name(full).unwrap()]);
+        let package = WingetPackage {
+            name: "Example.Runtime".into(), version: "1.0.0.0".into(),
+            id: format!(r"MSIX\{full}"), available: None,
+        };
+        let scan = winget_rows(vec![package], &per_user);
+        let apps = &scan.apps;
+        assert_eq!(apps[0].per_user_only, Some(true));
+        assert!(apps[0].application_identifier.is_none());
+        let user = "FAMILY\tExample.Runtime_1111111111111\t1.0.0.0\n";
+        for kind in ["PROVISIONED", "FAMILY_PROVISIONED"] {
+            let report = Families::parse(&format!("{user}{kind}\t{full}\nDONE")).unwrap().bind(apps);
+            assert_eq!(serde_json::to_value(report).unwrap(), serde_json::json!({
+                "complete": true, "signedUserCopies": [], "families": [{
+                    "name": "Example.Runtime", "version": "1.0.0.0", "perUser": true, "family": "Example.Runtime_1111111111111"
+                }]
+            }));
+        }
+
+        for observation in ["", "FAMILY\tExample.Runtime_1111111111111\t2.0.0.0\n", "FAMILY\tExample.Runtime_2222222222222\t1.0.0.0\n"] {
+            let report = Families::parse(&format!("{observation}PROVISIONED\t{full}\nDONE")).unwrap().bind(apps);
+            assert_eq!(serde_json::to_value(&report).unwrap()["families"], serde_json::json!([]));
+            if !observation.is_empty() { assert!(!report.complete); }
+        }
     }
 
     #[test]
@@ -2744,6 +3434,7 @@ mod tests {
             },
             reported_name: reported_name.to_string(),
             per_user: false,
+            publisher: None,
         }
     }
 

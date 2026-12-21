@@ -14,6 +14,7 @@ public class InstalledApplicationConfiguration : IEntityTypeConfiguration<Instal
 
         builder.Property(a => a.Name).HasMaxLength(255).IsRequired();
         builder.Property(a => a.Version).HasMaxLength(64).IsRequired();
+        builder.Property(a => a.Publisher).HasMaxLength(128);
         builder.Property(a => a.ApplicationIdentifier).HasMaxLength(255);
 
         builder.HasIndex(a => a.Name);

@@ -6,9 +6,8 @@ using Kintsugi.Domain.Entities;
 namespace Kintsugi.Application.Hosts;
 
 /// <summary>
-/// Which CVEs each host is still exposed to, split into <b>unpatched</b> and <b>patched</b>. One place, so the
-/// Hosts list's counts and the KEV backlog cannot disagree about whether a host is exposed. Moved here from
-/// <c>GetHostsQueryHandler</c> unchanged.
+/// Which CVEs each host is still exposed to, split into <b>unpatched</b> and <b>patched</b>. These are
+/// general CVE counts on the Hosts list. Only the committed native ledger can establish a CISA detection.
 /// </summary>
 internal static class HostCveExposure
 {
@@ -142,46 +141,5 @@ internal static class HostCveExposure
         }
 
         set.UnionWith(cveIds);
-    }
-
-    /// <summary>
-    /// The exploited (KEV) CVE ids each host is exposed to, <b>patched side included</b>: every live host running an
-    /// affected version, whether or not Kintsugi thinks an update exists. That is the Vulnerabilities screen's rule
-    /// (every host at an affected version). A KEV with no vendor fix yet, or on an app whose upgrade path has a stale
-    /// <c>LatestVersion</c>, must stay in the backlog: those are the "why is it still open" cases.
-    /// </summary>
-    /// <remarks>The three match reads are narrowed to exploited CVEs in SQL, so a call does not load every match of
-    /// every severity. The per-installation split (<see cref="AddApplicationCveCounts"/> and its siblings) is the
-    /// Hosts list's own and is reused as is; here its two buckets are simply joined.</remarks>
-    internal static async Task<IReadOnlyDictionary<Guid, HashSet<string>>> LoadOpenExploitedAsync(
-        IReadOnlyList<Host> hosts,
-        IUpgradePathRepository upgradePaths,
-        IVulnerabilityRepository vulnerabilities,
-        IInstalledPackageRepository installedPackages,
-        CancellationToken cancellationToken,
-        bool includeVulnCheck = false)
-    {
-        var unpatched = new Dictionary<Guid, HashSet<string>>();
-        var patched = new Dictionary<Guid, HashSet<string>>();
-
-        var applicationMatches = await vulnerabilities.GetKnownExploitedApplicationCveMatchesAsync(cancellationToken);
-        var osMatches = await vulnerabilities.GetKnownExploitedOperatingSystemCveMatchesAsync(cancellationToken);
-        if (includeVulnCheck)
-        {
-            // Only VulnCheck lists some of these. A package match has no VulnCheck read, so Linux packages stay CISA-only.
-            applicationMatches = [.. applicationMatches, .. await vulnerabilities.GetVulnCheckListedApplicationCveMatchesAsync(cancellationToken)];
-            osMatches = [.. osMatches, .. await vulnerabilities.GetVulnCheckListedOperatingSystemCveMatchesAsync(cancellationToken)];
-        }
-
-        AddApplicationCveCounts(await upgradePaths.GetInstallationPatchStatusesAsync(cancellationToken), applicationMatches, unpatched, patched);
-        AddOperatingSystemCveCounts(hosts, osMatches, unpatched, patched);
-        await AddPackageCveCountsAsync(installedPackages, hosts, await vulnerabilities.GetKnownExploitedPackageCveMatchesAsync(cancellationToken), unpatched, patched, cancellationToken);
-
-        foreach (var (hostId, cveIds) in patched)
-        {
-            UnionInto(unpatched, hostId, cveIds.ToList());
-        }
-
-        return unpatched;
     }
 }

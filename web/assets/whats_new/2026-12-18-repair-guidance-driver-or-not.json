@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "improved",
+      "text": "Failed Updates: when Windows could not repair itself, or could not be upgraded from Kintsugi's ISO, the suggested fix now splits into two plain cases. If the output names a driver, the software it belongs to stopped the install, and CrowdStrike Falcon's CSBoot.sys is only an example of one. If it names no driver, nothing points at any software, so reset or reimage the PC."
+    }
+  ]
+}

@@ -2,6 +2,7 @@ using FluentValidation;
 using MediatR;
 using Kintsugi.Application.Common.Exceptions;
 using Kintsugi.Application.Common.Interfaces;
+using Kintsugi.Domain.Entities;
 
 namespace Kintsugi.Application.Vulnerabilities.Queries.GetCveRemediation;
 
@@ -23,10 +24,13 @@ public class GetCveRemediationQueryHandler : IRequestHandler<GetCveRemediationQu
     private readonly IVulnerabilityRepository _vulnerabilities;
     private readonly CveRemediationPlanner _planner;
     private readonly ICveContainmentDraftRepository _drafts;
+    private readonly IAssetRecordRepository _assets;
 
     public GetCveRemediationQueryHandler(
-        IVulnerabilityRepository vulnerabilities, CveRemediationPlanner planner, ICveContainmentDraftRepository drafts)
+        IVulnerabilityRepository vulnerabilities, CveRemediationPlanner planner, ICveContainmentDraftRepository drafts,
+        IAssetRecordRepository assets)
     {
+        _assets = assets;
         _vulnerabilities = vulnerabilities;
         _planner = planner;
         _drafts = drafts;
@@ -42,15 +46,31 @@ public class GetCveRemediationQueryHandler : IRequestHandler<GetCveRemediationQu
         }
 
         var now = DateTimeOffset.UtcNow;
-        var plan = (await _planner.PlanAsync([cveId], now, cancellationToken)).GetValueOrDefault(cveId) ?? CvePlan.Empty;
+        var plan = (await _planner.PlanAsync([vulnerability], now, cancellationToken)).GetValueOrDefault(cveId) ?? CvePlan.Empty;
 
         var automatic = vulnerability.KnownExploited
             || (vulnerability.CvssBaseScore is { } score && score >= Commands.PatchKnownExploited.PatchKnownExploitedCommand.CriticalScore);
-        // Known-exploited counts from CISA's date, Critical from NVD's publication date: the same clocks the hourly pass reads.
-        var from = !automatic ? null
-            : (vulnerability.KnownExploited ? vulnerability.KevDateAddedUtc : vulnerability.PublishedUtc) is { } start
-                ? start + Commands.PatchKnownExploited.PatchKnownExploitedCommand.ScheduleFirst
-                : (DateTimeOffset?)null;
+        // A KEV has one clock per device, so there is no fleet-wide start date.
+        var from = automatic && !vulnerability.KnownExploited && vulnerability.PublishedUtc is { } start
+            ? start + Commands.PatchKnownExploited.PatchKnownExploitedCommand.ScheduleFirst
+            : (DateTimeOffset?)null;
+
+        // The asset status is filled here, not in the planner, so Patch now and the containment-draft pass (the planner's
+        // other callers) do not pay for a register read. Keyed by serial as GetHostsQueryHandler does.
+        var assets = (await _assets.GetAllAsync(cancellationToken) ?? [])
+            .ToDictionary(r => r.SerialNumber, StringComparer.Ordinal);
+        var subjects = plan.Subjects.Select(s => s with
+        {
+            Statuses = s.Statuses.Select(c => c with
+            {
+                Hosts = c.Hosts?.Select(h => h with
+                {
+                    AssetStatus = h.SerialNumber is { } serial
+                        ? assets.GetValueOrDefault(AssetRecord.NormalizeSerial(serial))?.Status : null,
+                    SerialNumber = null,
+                }).ToList(),
+            }).ToList(),
+        }).ToList();
 
         var needsContainment = plan.NeedsContainment;
         var draft = await _drafts.GetAsync(cveId, cancellationToken);
@@ -62,12 +82,14 @@ public class GetCveRemediationQueryHandler : IRequestHandler<GetCveRemediationQu
             vulnerability.CveId,
             automatic,
             from,
-            plan.Subjects,
+            subjects,
             plan.Targets.Select(t => t.HostId).Distinct().Count(),
             needsContainment,
             needsContainment ? ContainmentRules.Steps(vulnerability, plan.Subjects) : [],
             vulnerability.NvdReferences.Select(r => new CveReferenceDto(r.Url, r.Tags)).ToList(),
             shown,
-            automatic && needsContainment && shown is null);
+            automatic && needsContainment && shown is null,
+            UsesDetectionClock: vulnerability.KnownExploited,
+            CoverageIncomplete: plan.CoverageIncomplete);
     }
 }

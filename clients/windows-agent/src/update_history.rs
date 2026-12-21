@@ -1,7 +1,7 @@
 //! Windows' own update history, sent to the server so the host page's Update history tab can show it.
 //!
-//! Read-only: `IUpdateSearcher.QueryHistory` through PowerShell, the newest [`MAX_ENTRIES`] entries, once an hour after
-//! the check-in. The whole list is sent every time and the server replaces what it had, so it needs no state here. A
+//! Read-only: `IUpdateSearcher.QueryHistory` through PowerShell, the newest [`MAX_ENTRIES`] entries, once per hourly
+//! check-in. The whole list is sent every time and the server replaces what it had, so it needs no persistent state. A
 //! failed install in it is what the server files, explains and retries (`UpdateHistoryFailureSync`, see "Windows' own
 //! update history" in src/CLAUDE.md), and the report is also what raises that retry, so an hourly send is needed even
 //! when nothing changed. Errors are logged and swallowed: nothing here may stop a check-in.
@@ -14,6 +14,30 @@ use serde::Serialize;
 use crate::config::Config;
 use crate::logging;
 use crate::os_update::{is_update_id, run_powershell_within, truncate_to_char_boundary, UTF8_OUTPUT};
+use crate::update_diagnostics::Scan;
+
+/// Scoped to a single scheduled pass. A clean scan can support a Framework
+/// confirmation only if history arrives within five minutes of registration.
+/// Keep the usual later send for other scans and failed registrations.
+#[derive(Default)]
+pub struct HourlyHistory {
+    attempted: bool,
+}
+
+impl HourlyHistory {
+    pub fn registered(&mut self, scan: Option<Scan>, available: Option<bool>, restart: Option<bool>, report: impl FnOnce()) {
+        if matches!(scan, Some(Scan { result_code: 2, updates_found: 0 })) && available == Some(false) && restart == Some(false) {
+            self.send_once(report);
+        }
+    }
+
+    pub fn send_once(&mut self, report: impl FnOnce()) {
+        if !self.attempted {
+            self.attempted = true;
+            report();
+        }
+    }
+}
 
 /// The server accepts 200; the newest 100 cover weeks of Windows Update.
 const MAX_ENTRIES: usize = 100;
@@ -22,13 +46,34 @@ const MAX_TITLE_BYTES: usize = 512;
 /// A COM query that hangs must not hold the service thread.
 const BUDGET: std::time::Duration = std::time::Duration::from_secs(2 * 60);
 
+// The history records attempts, including installations that have since been rolled back.
+// Ask Windows Update independently, from the local store only. Keep the optional lookup
+// separate so even a timeout still delivers the ordinary history and failure information.
+const INSTALLED_BUDGET: std::time::Duration = std::time::Duration::from_secs(15);
+const INSTALLED_SCRIPT: &str = r#"
+$ErrorActionPreference = 'Stop'
+$searcher = (New-Object -ComObject Microsoft.Update.Session).CreateUpdateSearcher()
+$searcher.Online = $false
+$result = $searcher.Search("IsInstalled=1 and Type='Software'")
+if ([int]$result.ResultCode -ne 2 -or $result.Warnings.Count -ne 0) { return }
+foreach ($u in $result.Updates) {
+  if ($u.Title -cnotmatch '\A20[0-9]{2}-(?:0[1-9]|1[0-2]) \.NET Framework Security Update \(KB([0-9]{6,8})\)\z') { continue }
+  if ($u.IsInstalled -ne $true -or $u.RebootRequired -ne $false) { continue }
+  if ($u.KBArticleIDs.Count -ne 1 -or $u.KBArticleIDs.Item(0) -cne $Matches[1]) { continue }
+  'I|{0}|{1}' -f $u.Identity.UpdateID, $u.Title
+}
+'DONE'
+"#;
+
 /// One line per entry: `H|<unix seconds>|<update id>|<operation>|<result code>|<0xHRESULT>|<title>`. The title is last
 /// because it is the only field that can hold a `|`.
 const SCRIPT: &str = r#"$ErrorActionPreference = 'Stop'
 $searcher = (New-Object -ComObject Microsoft.Update.Session).CreateUpdateSearcher()
 $count = [Math]::Min($searcher.GetTotalHistoryCount(), 100)
 if ($count -gt 0) {
-  foreach ($e in $searcher.QueryHistory(0, $count)) {
+  $history = $searcher.QueryHistory(0, $count)
+  if ($history.Count -ne $count) { 'INCOMPLETE' }
+  foreach ($e in $history) {
     $when = [DateTimeOffset]::new([DateTime]::SpecifyKind($e.Date, [DateTimeKind]::Utc)).ToUnixTimeSeconds()
     $id = ''
     try { $id = $e.UpdateIdentity.UpdateID } catch { }
@@ -50,6 +95,10 @@ struct Entry {
     result: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     error_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    installed_on_build: Option<String>,
+    #[serde(skip)]
+    zero_hresult: bool,
 }
 
 #[derive(Serialize)]
@@ -99,6 +148,8 @@ fn parse_line(line: &str) -> Option<Entry> {
         result,
         // A success carries no error; 0x00000000 is "no error" on the others too.
         error_code: (result != "SUCCEEDED" && is_hresult(&code) && code != "0X00000000").then(|| format!("0x{}", &code[2..])),
+        installed_on_build: None,
+        zero_hresult: code == "0X00000000",
     })
 }
 
@@ -107,10 +158,65 @@ fn is_hresult(code: &str) -> bool {
     code.strip_prefix("0X").is_some_and(|digits| (1..=16).contains(&digits.len()) && digits.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
+fn eligible(entry: &Entry) -> bool {
+    entry.operation == "INSTALL" && entry.result == "SUCCEEDED" && entry.zero_hresult && entry.update_id.is_some()
+        && entry.title.contains(" .NET Framework Security Update (KB")
+}
+
+fn confirm_installed(entries: &mut [Entry], output: &str, build: &str, boot: i64) {
+    let mut lines = output.lines();
+    if lines.next_back() != Some("DONE") {
+        return;
+    }
+    let mut installed = Vec::new();
+    for line in lines {
+        let Some((id, title)) = line.strip_prefix("I|").and_then(|item| item.split_once('|')) else { return };
+        if !is_update_id(id) || title.is_empty() || installed.len() >= MAX_ENTRIES {
+            return;
+        }
+        installed.push((id, title));
+    }
+    for entry in entries.iter_mut().filter(|e| eligible(e)) {
+        let Some(id) = &entry.update_id else { continue };
+        let Ok(when) = time::OffsetDateTime::parse(&entry.occurred_utc, &time::format_description::well_known::Rfc3339) else { continue };
+        let mut matches = installed.iter().filter(|(key, title)| id.eq_ignore_ascii_case(key) || entry.title == *title);
+        if let Some((key, title)) = matches.next() {
+            if when.unix_timestamp() < boot && id.eq_ignore_ascii_case(key) && entry.title == *title && matches.next().is_none() {
+                entry.installed_on_build = Some(build.to_string());
+            }
+        }
+    }
+}
+
+fn check_installed(entries: &mut [Entry]) {
+    if !entries.iter().any(eligible) || crate::os_update::restart_state(false).required != Some(false) {
+        return;
+    }
+    let Some(boot) = crate::system_info::last_boot_epoch() else { return };
+    let Some(build) = crate::system_info::operating_system_build() else { return };
+    let Ok(output) = run_powershell_within(&format!("{UTF8_OUTPUT}{INSTALLED_SCRIPT}"), INSTALLED_BUDGET) else { return };
+    if !output.status.success() || !output.stderr.is_empty() || crate::os_update::restart_state(false).required != Some(false)
+        || crate::system_info::operating_system_build().as_ref() != Some(&build) {
+        return;
+    }
+    if let Ok(result) = std::str::from_utf8(&output.stdout) {
+        confirm_installed(entries, result, &build, boot);
+    }
+}
+
+fn complete_history(text: &str, count: usize) -> bool {
+    text.lines().last() == Some("DONE") && text.lines().count() == count + 1 && !text.contains('\u{fffd}')
+}
+
 fn read() -> Result<Vec<Entry>> {
     let output = run_powershell_within(&format!("{UTF8_OUTPUT}{SCRIPT}"), BUDGET).context("could not read the Windows Update history")?;
     let text = String::from_utf8_lossy(&output.stdout);
-    parse(&text).with_context(|| format!("the Windows Update history read did not finish (exit {:?})", output.status.code()))
+    let mut entries = parse(&text).with_context(|| format!("the Windows Update history read did not finish (exit {:?})", output.status.code()))?;
+    // A line skipped by the best-effort history parser might be a later removal.
+    if output.status.success() && output.stderr.is_empty() && complete_history(&text, entries.len()) {
+        check_installed(&mut entries);
+    }
+    Ok(entries)
 }
 
 /// Reads the history and sends it. Never fails the caller.
@@ -133,6 +239,98 @@ mod tests {
     use super::*;
 
     const ID: &str = "0b7a5f26-3a5c-4c1a-9a47-6c1d8a8d9a11";
+    const FRAMEWORK: &str = "2026-12 .NET Framework Security Update (KB5137282)";
+
+    #[test]
+    fn clean_registration_sends_once_before_slow_work_and_never_replaces_that_history_later() {
+        let mut history = HourlyHistory::default();
+        let mut events = vec!["registered"];
+        let scan = Scan { result_code: 2, updates_found: 0 };
+        history.registered(Some(scan), Some(false), Some(false), || events.push("history"));
+        events.extend(["inventory", "maintenance", "download"]);
+        history.send_once(|| events.push("duplicate"));
+        assert_eq!(events, ["registered", "history", "inventory", "maintenance", "download"]);
+    }
+
+    #[test]
+    fn ordinary_history_keeps_its_fallback_on_failed_registration_or_ineligible_scan() {
+        let clean = Scan { result_code: 2, updates_found: 0 };
+        for (scan, available, restart) in [
+            (None, Some(false), Some(false)),
+            (Some(Scan { result_code: 3, ..clean }), Some(false), Some(false)),
+            (Some(Scan { updates_found: 1, ..clean }), Some(false), Some(false)),
+            (Some(clean), Some(true), Some(false)),
+            (Some(clean), None, Some(false)),
+            (Some(clean), Some(false), Some(true)),
+            (Some(clean), Some(false), None),
+        ] {
+            let mut history = HourlyHistory::default();
+            history.registered(scan, available, restart, || panic!("unexpected early report"));
+            let mut sent = 0;
+            history.send_once(|| sent += 1);
+            assert_eq!(sent, 1);
+        }
+        let mut failed_registration = HourlyHistory::default();
+        let mut sent = 0;
+        failed_registration.send_once(|| sent += 1);
+        assert_eq!(sent, 1);
+    }
+
+    #[test]
+    fn a_short_history_or_a_skipped_line_disables_confirmation_without_losing_the_history() {
+        let row = format!("H|1765700000|{ID}|1|2|0x00000000|{FRAMEWORK}");
+        assert!(complete_history(&format!("{row}\r\nDONE\r\n"), 1));
+        for text in [format!("INCOMPLETE\n{row}\nDONE"), format!("{row}\nH|broken\nDONE"),
+            format!("{row}\nDONE\ntrailing"), format!("{row}\u{fffd}\nDONE")] {
+            let rows = parse(&text).unwrap();
+            assert_eq!(rows.len(), 1);
+            assert!(!complete_history(&text, rows.len()));
+        }
+    }
+
+    #[test]
+    fn only_a_separate_installed_read_after_boot_can_corroborate_a_framework_update() {
+        let history = format!("H|1765700000|{ID}|1|2|0x00000000|{FRAMEWORK}\nDONE");
+        let mut rows = parse(&history).unwrap();
+        assert!(!serde_json::to_string(&rows).unwrap().contains("installedOnBuild"));
+        let installed = format!("I|{}|{FRAMEWORK}\r\nDONE\r\n", ID.to_ascii_uppercase());
+        confirm_installed(&mut rows, &installed, "26100.1234", 1765700001);
+        let json = serde_json::to_value(&rows).unwrap();
+        assert_eq!(json[0]["installedOnBuild"], "26100.1234");
+        assert!(json[0].get("zeroHresult").is_none());
+        assert!(INSTALLED_SCRIPT.contains("$searcher.Online = $false"));
+        assert!(INSTALLED_SCRIPT.contains("IsInstalled=1"));
+        assert!(INSTALLED_SCRIPT.contains("KBArticleIDs"));
+    }
+
+    #[test]
+    fn incomplete_or_ambiguous_installed_results_preserve_the_ordinary_history_only() {
+        let history = format!("H|1765700000|{ID}|1|2|0x00000000|{FRAMEWORK}\nDONE");
+        let row = format!("I|{ID}|{FRAMEWORK}");
+        for output in [
+            "DONE".to_string(), row.clone(), format!("{row}\nDONE\nunexpected"),
+            format!("{row}\nmalformed\nDONE"), format!("{row}\n{row}\nDONE"),
+            format!("{}\nDONE", row.replace("5137282", "5137283")),
+            format!("{}\nDONE", row.replace("0b7a5f26", "0b7a5f27")),
+            format!("{row}\n{}\nDONE", row.replace("0b7a5f26", "0b7a5f27")),
+        ] {
+            let mut rows = parse(&history).unwrap();
+            let before = rows.clone();
+            confirm_installed(&mut rows, &output, "26100.1234", 1765700001);
+            assert_eq!(rows, before);
+        }
+    }
+
+    #[test]
+    fn a_partial_failed_or_not_yet_rebooted_install_cannot_supply_proof() {
+        let installed = format!("I|{ID}|{FRAMEWORK}\nDONE");
+        for (op, result, code, boot) in [(1, 2, "0x00000000", 1765700000), (1, 3, "0x00000000", 1765700001),
+            (1, 2, "0x80070070", 1765700001), (1, 4, "0x80070070", 1765700001), (2, 2, "0x00000000", 1765700001)] {
+            let mut rows = parse(&format!("H|1765700000|{ID}|{op}|{result}|{code}|{FRAMEWORK}\nDONE")).unwrap();
+            confirm_installed(&mut rows, &installed, "26100.1234", boot);
+            assert!(rows[0].installed_on_build.is_none());
+        }
+    }
 
     #[test]
     fn a_failed_install_keeps_its_code_and_a_success_has_none() {

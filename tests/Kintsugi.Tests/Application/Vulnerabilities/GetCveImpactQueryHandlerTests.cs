@@ -20,6 +20,7 @@ public class GetCveImpactQueryHandlerTests
     private readonly List<CpeMapping> _mappings = new();
     private readonly Dictionary<Guid, AssessmentSummary> _summaries = new();
     private VulnerabilityFindingDto? _finding;
+    private bool _partial;
     private readonly Mock<IUpgradePathRepository> _paths = new();
     private readonly List<InstallationPatchStatus> _installs = new();
 
@@ -34,7 +35,9 @@ public class GetCveImpactQueryHandlerTests
             .ReturnsAsync(() => new VulnerabilityOverviewDto(
                 new VulnerabilitySummaryDto(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, null, null, null),
                 _finding is null ? Array.Empty<VulnerabilityFindingDto>() : new[] { _finding },
-                0, 1, _finding is null ? 0 : 1, Array.Empty<CveNotAffectedDto>()));
+                0, 1, _finding is null ? 0 : 1, Array.Empty<CveNotAffectedDto>(),
+                new KevCoverage { ManagedDevices = 1, AssessedDevices = _partial ? 0 : 1,
+                    CatalogueUtc = DateTimeOffset.UtcNow, AdvisoryUtc = DateTimeOffset.UtcNow }, true));
     }
 
     private Task<CveImpactDto> Run(string id = Cve) =>
@@ -58,7 +61,7 @@ public class GetCveImpactQueryHandlerTests
         var mapping = CpeMapping.Discover(CpeSubjectKind.Application, product.ToLowerInvariant(), product);
         mapping.Confirm(vendor, product, CpeSuggestionSource.Manual);
         _mappings.Add(mapping);
-        _summaries[mapping.Id] = new AssessmentSummary(0, 0, assessed ?? Later, error);
+        _summaries[mapping.Id] = new AssessmentSummary(0, 0, assessed ?? Later, error, assessed ?? Later);
     }
 
     private static VulnerabilityFindingDto Found(int hosts) =>
@@ -120,7 +123,7 @@ public class GetCveImpactQueryHandlerTests
 
         Assert.True(result.Impacted);
         Assert.Equal(CveImpactBasis.Assumed, result.Basis);
-        Assert.Contains(result.Reasons, r => r.Contains("does not track Microsoft IIS"));
+        Assert.Contains(result.Reasons, r => r.Contains("cannot verify every installed version of Microsoft IIS"));
         Assert.Contains(result.Evidence, e => e.Source == "Product" && e.Result == ImpactEvidenceResult.NotVisible);
     }
 
@@ -160,10 +163,25 @@ public class GetCveImpactQueryHandlerTests
     }
 
     [Fact]
-    public async Task EveryConditionMet_AndNoMatch_IsTheOnlyWayToANo()
+    public async Task PrefixPartialCoverageOrZeroInstallationsCannotCertifyAResult()
     {
         Listed(9.8, "Acme", "Widget");
         Track("acme", "widget_pro");
+        Assert.Equal(CveImpactBasis.Assumed, (await Run()).Basis);
+        Track("acme", "widget");
+        _partial = true;
+        _finding = Found(0);
+        Assert.Equal(CveImpactBasis.Assumed, (await Run()).Basis);
+        _partial = false;
+        _summaries[_mappings.Last().Id] = new AssessmentSummary(1, 1, Later, null, null);
+        Assert.Equal(CveImpactBasis.Assumed, (await Run()).Basis);
+    }
+
+    [Fact]
+    public async Task EveryConditionMet_AndNoMatch_IsTheOnlyWayToANo()
+    {
+        Listed(9.8, "Acme", "Widget");
+        Track("acme", "widget");
 
         var result = await Run();
 
@@ -189,7 +207,7 @@ public class GetCveImpactQueryHandlerTests
         v.ApplyVulnCheckEntry(DateTimeOffset.UtcNow, "Acme", "Widget", "Name", "Short.", false);
         v.ApplyNvdRecord("Description.", 9.8, "CVSS:3.1/AV:N", "CRITICAL", "3.1", DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);
         _rows[Cve] = v;
-        Track("acme", "widget_pro");
+        Track("acme", "widget");
 
         var result = await Run();
 
@@ -229,7 +247,15 @@ public class GetCveImpactListQueryHandlerTests
     {
         _vulnerabilities.Setup(r => r.GetKevAlertsAsync(It.IsAny<DateTimeOffset>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(rows);
-        return new GetCveImpactListQueryHandler(_vulnerabilities.Object, new FixedTime(Now))
+        var exposures = new Mock<IKevExposureRepository>();
+        var stamp = new KevExposureRefresh();
+        var findings = rows.Where(r => r.CveId == "CVE-2026-3").Select(r => new KevDetection(Guid.NewGuid(),
+            "S1", "host", Now, r.CveId, Now, "package", "1", Products:
+                [new KevProductEvidence("package", "1", "osv", null, null, false, null, null)])).ToList();
+        stamp.Record(Now, Now, findings.Count, new KevCoverage { CatalogueUtc = Now,
+            AdvisoryUtc = Now, ManagedDevices = 1, AssessedDevices = 1 });
+        exposures.Setup(r => r.ReadAsync(It.IsAny<CancellationToken>())).ReturnsAsync(new KevReading(stamp, findings));
+        return new GetCveImpactListQueryHandler(_vulnerabilities.Object, new FixedTime(Now), exposures.Object)
             .Handle(new GetCveImpactListQuery(), CancellationToken.None);
     }
 
@@ -240,7 +266,7 @@ public class GetCveImpactListQueryHandlerTests
         mapping.Confirm("acme", "widget", CpeSuggestionSource.Manual);
         _vulnerabilities.Setup(r => r.GetMappingsAsync(It.IsAny<CancellationToken>())).ReturnsAsync(new[] { mapping });
         _vulnerabilities.Setup(r => r.GetAssessmentSummariesAsync(It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new Dictionary<Guid, AssessmentSummary> { [mapping.Id] = new(0, 0, Now.AddHours(1), null) });
+            .ReturnsAsync(new Dictionary<Guid, AssessmentSummary> { [mapping.Id] = new(0, 0, Now, null, Now) });
         _vulnerabilities.Setup(r => r.GetFleetCveSourcesAsync(It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new[] { new FleetCveSource("CVE-2026-3", "package") });
 
@@ -262,7 +288,7 @@ public class GetCveImpactListQueryHandlerTests
         mapping.Confirm("acme", "widget", CpeSuggestionSource.Manual);
         _vulnerabilities.Setup(r => r.GetMappingsAsync(It.IsAny<CancellationToken>())).ReturnsAsync(new[] { mapping });
         _vulnerabilities.Setup(r => r.GetAssessmentSummariesAsync(It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new Dictionary<Guid, AssessmentSummary> { [mapping.Id] = new(0, 0, Now.AddHours(1), null) });
+            .ReturnsAsync(new Dictionary<Guid, AssessmentSummary> { [mapping.Id] = new(0, 0, Now, null, Now) });
         _vulnerabilities.Setup(r => r.GetFleetCveSourcesAsync(It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new[] { new FleetCveSource("CVE-2026-9", "application") });
 

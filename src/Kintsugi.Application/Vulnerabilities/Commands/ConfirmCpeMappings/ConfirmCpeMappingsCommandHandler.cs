@@ -1,5 +1,6 @@
 using MediatR;
 using Kintsugi.Application.Common.Interfaces;
+using Kintsugi.Domain.Entities;
 using Kintsugi.Domain.Enums;
 
 namespace Kintsugi.Application.Vulnerabilities.Commands.ConfirmCpeMappings;
@@ -40,6 +41,12 @@ public class ConfirmCpeMappingsCommandHandler : IRequestHandler<ConfirmCpeMappin
                     id,
                     mapping.DisplayName,
                     "Nothing is proposed for it yet — open the row and search NVD's dictionary."));
+                continue;
+            }
+
+            if (CpeComponentIdentity.IsConflict(mapping.SubjectKind, mapping.SubjectKey, mapping.Vendor, mapping.Product))
+            {
+                skipped.Add(new SkippedCpeMappingDto(id, mapping.DisplayName, CpeComponentIdentity.ReviewReason));
                 continue;
             }
 

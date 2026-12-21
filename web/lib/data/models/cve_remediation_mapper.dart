@@ -8,6 +8,8 @@ CveRemediation cveRemediationFromJson(Map<String, dynamic> json) => CveRemediati
       cveId: json['cveId'] as String? ?? '',
       automaticallyForced: json['automaticallyForced'] as bool? ?? false,
       forcedFromUtc: dateTimeFromJson(json['forcedFromUtc']),
+      usesDetectionClock: json['usesDetectionClock'] == true,
+      coverageIncomplete: json['coverageIncomplete'] == true,
       subjects: listFromJson(
         json['subjects'],
         (s) => SubjectRemediation(
@@ -20,6 +22,18 @@ CveRemediation cveRemediationFromJson(Map<String, dynamic> json) => CveRemediati
               status: _status(c['status']),
               hostCount: (c['hostCount'] as num?)?.toInt() ?? 0,
               owner: c['owner'] as String?,
+              // Absent or null from a server older than the host list, or for a package count.
+              hosts: listFromJson(
+                c['hosts'],
+                (h) => RemediationHost(
+                  hostId: h['hostId'] as String? ?? '',
+                  hostname: h['hostname'] as String? ?? '',
+                  lastLoggedInUser: h['lastLoggedInUser'] as String?,
+                  assignedShortName: h['assignedShortName'] as String?,
+                  lastSeenUtc: dateTimeFromJson(h['lastSeenUtc']),
+                  assetStatus: h['assetStatus'] as String?,
+                ),
+              ),
             ),
           ),
         ),
@@ -64,6 +78,7 @@ const _statusNames = [
   'ServerWindow',
   'DiskFull',
   'NoFixYet',
+  'ReviewFix',
 ];
 
 RemediationStatus _status(Object? raw) =>

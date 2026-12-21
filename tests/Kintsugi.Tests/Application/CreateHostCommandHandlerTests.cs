@@ -97,6 +97,40 @@ public class CreateHostCommandHandlerTests
         _unitOfWork.Verify(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Once);
     }
 
+    [Theory]
+    [InlineData("Windows 11 24H2 (26100)", "26100.122", "true", true)]
+    [InlineData("Windows 11 24H2 (26100)", "26100.122", "false", false)]
+    [InlineData("Windows 11 24H2 (26100)", "26100.122", "1", null)]
+    [InlineData("Windows 11 24H2 (26100)", "26200.122", "true", null)]
+    [InlineData("Windows 11 24H2 (26100)", null, "true", null)]
+    [InlineData("macOS 15.2", null, "true", null)]
+    public async Task IisRequiresAnExplicitBooleanOnTheSameWindowsRegistration(string os, string? version, string raw, bool? expected)
+    {
+        var host = new Host("test", "SERIAL-1", os, operatingSystemVersionId: version);
+        host.RecordWindowsUpdateState("""{"iisWebServerInstalled":true}""");
+        _hostRepository.Setup(r => r.GetBySerialNumberAsync(host.SerialNumber, It.IsAny<CancellationToken>())).ReturnsAsync(host);
+        using var json = System.Text.Json.JsonDocument.Parse("{\"iisWebServerInstalled\":" + raw + "}");
+        await CreateHandler().Handle(new("test", host.SerialNumber, OperatingSystem: os, OperatingSystemVersionId: version,
+            WindowsUpdateState: json.RootElement), CancellationToken.None);
+        _hostRepository.Verify(r => r.RecordOperatingSystemAsync(host.Id, It.IsAny<DateTimeOffset?>(),
+            It.IsAny<bool>(), expected, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Theory]
+    [InlineData("debian", "12", false)]
+    [InlineData("debian", "13", true)]
+    [InlineData("ubuntu", "24.04", true)]
+    public async Task ChangingDistributionOrReleaseInvalidatesEarlierSoftwareInventory(string distro, string version, bool changed)
+    {
+        var host = new Host("test", "SERIAL-1", "Linux", operatingSystemId: "debian", operatingSystemVersionId: "12");
+        _hostRepository.Setup(r => r.GetBySerialNumberAsync("SERIAL-1", It.IsAny<CancellationToken>())).ReturnsAsync(host);
+        await CreateHandler().Handle(new("test", "SERIAL-1", OperatingSystem: "Linux",
+            OperatingSystemId: distro, OperatingSystemVersionId: version), CancellationToken.None);
+
+        _hostRepository.Verify(r => r.RecordOperatingSystemAsync(host.Id, It.IsNotNull<DateTimeOffset?>(),
+            changed, null, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
     [Fact]
     public async Task Handle_PassesTheOsUpdateFieldsThrough_OnBothCreateAndReregister()
     {

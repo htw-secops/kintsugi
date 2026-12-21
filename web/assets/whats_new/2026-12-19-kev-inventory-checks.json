@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "improved",
+      "text": "CVE Reporting automatically checks applications against new KEV entries and separates current results from earlier inventory. The next Windows agent checks publishers and package identities and retries incomplete scans."
+    }
+  ]
+}

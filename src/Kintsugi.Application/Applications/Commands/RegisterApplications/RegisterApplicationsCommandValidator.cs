@@ -18,6 +18,13 @@ public class RegisterApplicationsCommandValidator : AbstractValidator<RegisterAp
             app.RuleFor(a => a.AvailableVersion).MaximumLength(64);
         });
 
+        RuleFor(x => x.AdditionalApplicationVersions).Must(items => items == null || items.Count <= MaxPackages);
+        RuleForEach(x => x.AdditionalApplicationVersions).NotNull().ChildRules(app =>
+        {
+            app.RuleFor(a => a.Name).NotEmpty().MaximumLength(255);
+            app.RuleFor(a => a.Version).NotEmpty().MaximumLength(64);
+        });
+
         // Deliberately generous, and deliberately *above* the agent's own cap.
         //
         // This is the same asymmetry ReportPatchFailureCommandValidator.MaxDetailsLength keeps
@@ -25,8 +32,8 @@ public class RegisterApplicationsCommandValidator : AbstractValidator<RegisterAp
         // list travels in the same request as the application inventory, so a report rejected for
         // being one package over the line would take the host's applications down with it and
         // leave the Applications screen quietly wrong. A large Debian desktop is around 2000
-        // source packages; the agents cap themselves at MAX_REPORTED_PACKAGES and truncate with a
-        // warning rather than risk the whole report. Raise this figure before raising theirs,
+        // source packages. New agents omit the package section if it would exceed
+        // MAX_REPORTED_PACKAGES. Raise this figure before raising theirs,
         // never after.
         RuleFor(x => x.Packages)
             .Must(packages => packages is null || packages.Count <= MaxPackages)

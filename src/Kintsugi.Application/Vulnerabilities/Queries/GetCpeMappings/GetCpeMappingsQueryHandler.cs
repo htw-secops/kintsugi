@@ -1,5 +1,6 @@
 using MediatR;
 using Kintsugi.Application.Common.Interfaces;
+using Kintsugi.Domain.Entities;
 using Kintsugi.Domain.Enums;
 
 namespace Kintsugi.Application.Vulnerabilities.Queries.GetCpeMappings;
@@ -85,7 +86,8 @@ public class GetCpeMappingsQueryHandler : IRequestHandler<GetCpeMappingsQuery, I
                 ? osVersions.TryGetValue(mapping.SubjectKey, out var found) ? found.OrderBy(v => v).ToList() : new List<string>()
                 : versionsBySubject.TryGetValue(mapping.SubjectKey, out var installed) ? installed.ToList() : new List<string>();
 
-            var summary = summaries.GetValueOrDefault(mapping.Id);
+            var conflict = CpeComponentIdentity.IsConflict(mapping.SubjectKind, mapping.SubjectKey, mapping.Vendor, mapping.Product);
+            var summary = conflict ? null : summaries.GetValueOrDefault(mapping.Id);
 
             result.Add(new CpeMappingDto(
                 mapping.Id,
@@ -103,11 +105,11 @@ public class GetCpeMappingsQueryHandler : IRequestHandler<GetCpeMappingsQuery, I
                 summary?.MatchCount ?? 0,
                 summary?.KnownExploitedCount ?? 0,
                 summary?.LastAssessedUtc,
-                summary?.LastError,
+                conflict ? CpeComponentIdentity.ReviewReason : summary?.LastError,
                 isOs ? osReasons.GetValueOrDefault(mapping.SubjectKey) : null,
                 confidence.Level,
                 confidence.Reason,
-                KevNameMatch.CountFor(mapping.Vendor, mapping.Product, kevNames)));
+                conflict ? 0 : KevNameMatch.CountFor(mapping.Vendor, mapping.Product, kevNames)));
         }
 
         // Suggested first, then a mapping that already puts devices on an exploited CVE (a wrong one shows up as

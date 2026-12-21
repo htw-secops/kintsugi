@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "fixed",
+      "text": "CVE Reporting now finds known-exploited Windows vulnerabilities in built-in components such as Remote Desktop, MSHTML and Desktop Window Manager from the device's Windows build. These used to stay under review. Vulnerabilities in optional roles such as IIS still need the device to report the role."
+    }
+  ]
+}

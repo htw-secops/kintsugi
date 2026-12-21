@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "fixed",
+      "text": "With the next Windows agent, CVE Reporting also checks signed Store apps installed for users when WinGet lists a different version. The original version stays under review until Windows confirms it."
+    }
+  ]
+}

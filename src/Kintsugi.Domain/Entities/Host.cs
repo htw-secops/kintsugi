@@ -236,6 +236,17 @@ public class Host : BaseEntity
     public DateTimeOffset? WuScanAtUtc { get; private set; }
     public int? WuScanResultCode { get; private set; }
     public int? WuScanUpdatesFound { get; private set; }
+
+    // The pending list is replaced in full. A later empty list cannot make an older
+    // installation evidence of a repair after a Framework update was offered again.
+    public DateTimeOffset? LastFrameworkOfferUtc { get; private set; }
+
+    public void ObserveFrameworkOffer(string title, DateTimeOffset reportedUtc)
+    {
+        if (title.Contains(".NET Framework Security Update (KB", StringComparison.OrdinalIgnoreCase) &&
+            (LastFrameworkOfferUtc == null || reportedUtc > LastFrameworkOfferUtc))
+            LastFrameworkOfferUtc = reportedUtc;
+    }
     public DateTimeOffset? WuLastDetectUtc { get; private set; }
 
     /// <summary>Longest WSUS address or target release kept. The columns are unbounded text, so this cut is the only limit.</summary>
@@ -473,6 +484,13 @@ public class Host : BaseEntity
 
         if (operatingSystem is not null)
         {
+            // An old revision can belong to a different release. Never borrow it across
+            // a change of OS identity, even when this particular agent omits the new facts.
+            if (!string.Equals(OperatingSystem, operatingSystem, StringComparison.OrdinalIgnoreCase))
+            {
+                OperatingSystemId = null;
+                OperatingSystemVersionId = null;
+            }
             OperatingSystem = operatingSystem;
         }
 

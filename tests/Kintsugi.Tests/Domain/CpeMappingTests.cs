@@ -71,6 +71,32 @@ public class CpeMappingTests
         Assert.Throws<DomainException>(() => AnApplication().ToCpeName("1.0"));
     }
 
+    [Theory]
+    [InlineData("microsoft", "visual_c++_redistributable", @"microsoft:visual_c\+\+_redistributable")]
+    [InlineData("intel", "driver_&_support_assistant", @"intel:driver_\&_support_assistant")]
+    [InlineData("a+b", "c@d", @"a\+b:c\@d")]
+    public void ConcreteAndDictionaryNamesQuoteTheSameLiteralComponents(string vendor, string product, string components)
+    {
+        var mapping = AnApplication();
+        mapping.Confirm(vendor, product, CpeSuggestionSource.Manual);
+        Assert.Equal($"cpe:2.3:a:{components}:*:*:*:*:*:*:*:*", CpeMapping.ToCpeMatchString("a", vendor, product));
+        Assert.Equal($@"cpe:2.3:a:{components}:1.2\+3:*:*:*:*:*:*:*", mapping.ToCpeName("1.2+3"));
+        Assert.Equal($@"cpe:2.3:a:{components}:\*:*:*:*:*:*:*:*", mapping.ToCpeName("*"));
+        Assert.Equal(product, mapping.Product);
+        Assert.Equal(vendor, mapping.Vendor);
+    }
+
+    [Fact]
+    public void ZoomBuildSuffixIsOnlyMetadataOnRecognizedDesktopReleases()
+    {
+        var mapping = AnApplication("Zoom Workplace (64-bit)");
+        mapping.Confirm("zoom", "workplace_desktop", CpeSuggestionSource.Manual);
+        Assert.Equal("cpe:2.3:a:zoom:workplace_desktop:6.2.0:*:*:*:*:*:*:*", mapping.ToCpeName("6.2.0 (12345)"));
+        Assert.Contains(@"6.2.0 \(beta\)", mapping.ToCpeName("6.2.0 (beta)"));
+        Assert.Equal("6.2.0 (12345)", CpeComponentIdentity.ReleaseVersion("zoom rooms", "zoom", "workplace_desktop", "6.2.0 (12345)"));
+        Assert.Equal("6.2.0 (12345)", CpeComponentIdentity.ReleaseVersion("zoom workplace", "zoom", "workplace", "6.2.0 (12345)"));
+    }
+
     [Fact]
     public void Suggest_DoesNotMakeASubjectAssessable()
     {
