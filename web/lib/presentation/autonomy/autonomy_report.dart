@@ -8,12 +8,15 @@ import 'autonomy_model.dart';
 /// faster) and never names a device, whatever else is ticked.
 enum ReportAudience { internal, customer }
 
-/// One question a customer asks and the answer to print under it.
+/// One question a customer asks and the answer to print under it. A [topic] is a heading with no answer: the questions
+/// after it are numbered under it (1, 1.1, 1.2, then 2, 2.1).
 class PolicyItem {
-  const PolicyItem(this.question, this.answer);
+  const PolicyItem(this.question, this.answer, {this.topic = false});
 
+  /// The question, or the heading for a topic.
   final String question;
   final String answer;
+  final bool topic;
 }
 
 /// The questions a customer's questionnaire usually asks. Every answer is something Kintsugi does; the administrator
@@ -685,13 +688,38 @@ ReportSection mostExposedSection(List<ExposedApplication>? apps, List<ExposedDev
   ]);
 }
 
-/// The security policy section: each item with a question is numbered 1, 2, 3 and printed with its answer under it.
+/// The number printed before each item, empty for an item that is left out (no question). A topic and a question that is
+/// before any topic are numbered 1, 2, 3; a question after a topic is numbered under it, 1.1, 1.2. The Report tab and the
+/// report both read it, so what is typed and what is printed agree.
+List<String> policyNumbers(List<PolicyItem> items) {
+  final numbers = <String>[];
+  var top = 0, sub = 0, inTopic = false;
+  for (final i in items) {
+    if (i.question.trim().isEmpty) {
+      numbers.add('');
+    } else if (i.topic) {
+      top++;
+      sub = 0;
+      inTopic = true;
+      numbers.add('$top.');
+    } else if (inTopic) {
+      numbers.add('$top.${++sub}');
+    } else {
+      numbers.add('${++top}.');
+    }
+  }
+  return numbers;
+}
+
+/// The security policy section: each item with a question is numbered, in bold, with its answer under it. A topic has
+/// no answer.
 ReportSection policySection(List<PolicyItem> items) {
-  final used = [for (final i in items) if (i.question.trim().isNotEmpty) i];
+  final numbers = policyNumbers(items);
   return ReportSection('Security policy and procedures', [
-    for (var n = 0; n < used.length; n++) ...[
-      ReportText('${n + 1}. ${used[n].question.trim()}', bold: true),
-      if (used[n].answer.trim().isNotEmpty) ReportText(used[n].answer.trim()),
-    ],
+    for (var k = 0; k < items.length; k++)
+      if (numbers[k].isNotEmpty) ...[
+        ReportText('${numbers[k]} ${items[k].question.trim()}', bold: true),
+        if (!items[k].topic && items[k].answer.trim().isNotEmpty) ReportText(items[k].answer.trim()),
+      ],
   ]);
 }

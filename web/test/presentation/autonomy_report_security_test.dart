@@ -215,6 +215,34 @@ void main() {
       ]);
     });
 
+    test('numbers a question under a topic 1.1, 1.2, and starts again at the next topic', () {
+      final blocks = policySection(const [
+        PolicyItem('Outstanding vulnerabilities', '', topic: true),
+        PolicyItem('What is outstanding?', 'Nothing critical.'),
+        PolicyItem('When will it be zero?', 'See the table.'),
+        PolicyItem('End of life', '', topic: true),
+        PolicyItem('Anything unsupported?', 'No.'),
+      ]).blocks.cast<ReportText>();
+
+      expect([for (final b in blocks) (b.text, b.bold)], [
+        ('1. Outstanding vulnerabilities', true),
+        ('1.1 What is outstanding?', true),
+        ('Nothing critical.', false),
+        ('1.2 When will it be zero?', true),
+        ('See the table.', false),
+        ('2. End of life', true),
+        ('2.1 Anything unsupported?', true),
+        ('No.', false),
+      ]);
+    });
+
+    test('a question before any topic is numbered 1, 2, and a topic carries on from it', () {
+      expect(
+        policyNumbers(const [PolicyItem('A?', ''), PolicyItem('B?', ''), PolicyItem('Topic', '', topic: true), PolicyItem('C?', '')]),
+        ['1.', '2.', '3.', '3.1'],
+      );
+    });
+
     test('leaves out an item with no question and numbers the rest without a gap', () {
       final blocks = policySection(const [
         PolicyItem('First?', 'A.'),

@@ -1136,12 +1136,26 @@ void main() {
       expect(find.text('5. Do you test backups?'), findsOneWidget);
       expect(find.text('Every quarter.'), findsWidgets);
 
+      await tester.ensureVisible(find.byKey(const Key('report-policy-add-topic')));
+      await tester.tap(find.byKey(const Key('report-policy-add-topic')));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const Key('report-policy-question-5')), 'Recovery');
+      await tester.ensureVisible(find.byKey(const Key('report-policy-add')));
+      await tester.tap(find.byKey(const Key('report-policy-add')));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const Key('report-policy-question-6')), 'How fast do you restore?');
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('report-policy-answer-5')), findsNothing); // a topic has no answer
+      expect(find.text('6. Recovery'), findsOneWidget);
+      expect(find.text('6.1 How fast do you restore?'), findsOneWidget);
+
       await tester.ensureVisible(find.byKey(const Key('report-policy-remove-0')));
       await tester.tap(find.byKey(const Key('report-policy-remove-0')));
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const Key('report-policy-question-4')), findsNothing);
       expect(find.text('4. Do you test backups?'), findsOneWidget);
+      expect(find.text('5. Recovery'), findsOneWidget);
     });
 
     testWidgets('what is written as commentary appears in the report', (tester) async {

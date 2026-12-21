@@ -102,11 +102,11 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
 
   /// The customer's questions and our answers, one pair of boxes each. Held here, not saved: the administrator checks them
   /// against their own policy each time.
-  final _policyRows = <({TextEditingController question, TextEditingController answer})>[
-    for (final i in defaultPolicyItems) (question: TextEditingController(text: i.question), answer: TextEditingController(text: i.answer)),
+  final _policyRows = <_PolicyRow>[
+    for (final i in defaultPolicyItems) _PolicyRow(TextEditingController(text: i.question), TextEditingController(text: i.answer)),
   ];
 
-  List<PolicyItem> get _policyItems => [for (final r in _policyRows) PolicyItem(r.question.text, r.answer.text)];
+  List<PolicyItem> get _policyItems => [for (final r in _policyRows) PolicyItem(r.question.text, r.answer.text, topic: r.topic)];
 
   ReportDocument _buildReport(Autonomy data, DateTime now) => buildAutonomyReport(
         data,
@@ -546,36 +546,44 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
               LabelledField(
                 label: 'Questions and answers for this customer',
                 hints: const [
-                  HintText('Numbered in the report in this order. An item with no question is left out. This is your policy, not Kintsugi\'s: check every answer before you send the report.'),
+                  HintText('Numbered in the report in this order; a question under a topic reads 1.1, 1.2. An item with no question is left out. This is your policy, not Kintsugi\'s: check every answer before you send the report.'),
                 ],
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   for (var i = 0; i < _policyRows.length; i++)
                     Padding(
-                      padding: const EdgeInsets.only(bottom: 10),
+                      padding: EdgeInsets.only(bottom: 10, top: _policyRows[i].topic && i > 0 ? 8 : 0),
                       child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                        SizedBox(width: 28, child: Padding(padding: const EdgeInsets.only(top: 10), child: Text('${i + 1}.'))),
+                        SizedBox(
+                          width: 40,
+                          child: Padding(
+                            padding: const EdgeInsets.only(top: 10),
+                            child: Text(policyNumbers(_policyItems)[i], style: TextStyle(fontWeight: _policyRows[i].topic ? FontWeight.bold : FontWeight.normal)),
+                          ),
+                        ),
                         Expanded(
                           child: Column(children: [
                             KintsugiTextField(
                               key: Key('report-policy-question-$i'),
                               controller: _policyRows[i].question,
-                              hintText: 'Question',
+                              hintText: _policyRows[i].topic ? 'Topic heading' : 'Question',
                               onChanged: (_) => setState(() {}),
                             ),
-                            const SizedBox(height: 6),
-                            KintsugiTextField(
-                              key: Key('report-policy-answer-$i'),
-                              controller: _policyRows[i].answer,
-                              hintText: 'Answer',
-                              minLines: 2,
-                              maxLines: 6,
-                              onChanged: (_) => setState(() {}),
-                            ),
+                            if (!_policyRows[i].topic) ...[
+                              const SizedBox(height: 6),
+                              KintsugiTextField(
+                                key: Key('report-policy-answer-$i'),
+                                controller: _policyRows[i].answer,
+                                hintText: 'Answer',
+                                minLines: 2,
+                                maxLines: 6,
+                                onChanged: (_) => setState(() {}),
+                              ),
+                            ],
                           ]),
                         ),
                         IconButton(
                           key: Key('report-policy-remove-$i'),
-                          tooltip: 'Remove this question',
+                          tooltip: _policyRows[i].topic ? 'Remove this topic' : 'Remove this question',
                           icon: const Icon(Icons.close),
                           onPressed: () => setState(() {
                             final r = _policyRows.removeAt(i);
@@ -585,11 +593,18 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
                         ),
                       ]),
                     ),
-                  SecondaryButton(
-                    key: const Key('report-policy-add'),
-                    label: '+ Add question',
-                    onPressed: () => setState(() => _policyRows.add((question: TextEditingController(), answer: TextEditingController()))),
-                  ),
+                  Wrap(spacing: 8, children: [
+                    SecondaryButton(
+                      key: const Key('report-policy-add-topic'),
+                      label: '+ Add topic',
+                      onPressed: () => setState(() => _policyRows.add(_PolicyRow(TextEditingController(), TextEditingController(), topic: true))),
+                    ),
+                    SecondaryButton(
+                      key: const Key('report-policy-add'),
+                      label: '+ Add question',
+                      onPressed: () => setState(() => _policyRows.add(_PolicyRow(TextEditingController(), TextEditingController()))),
+                    ),
+                  ]),
                 ]),
               ),
             ],
@@ -612,6 +627,15 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
       ReportPreview(document: document),
     ];
   }
+}
+
+/// One row of the security policy list: a topic heading, or a question with its answer. Owns its two boxes.
+class _PolicyRow {
+  _PolicyRow(this.question, this.answer, {this.topic = false});
+
+  final TextEditingController question;
+  final TextEditingController answer;
+  final bool topic;
 }
 
 class _TabButton extends StatelessWidget {

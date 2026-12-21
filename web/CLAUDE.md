@@ -1282,7 +1282,9 @@ drops "Why patching is slow" and "How to be faster" and **never names a device**
 days assessed the same way, so a drop in coverage never draws as a drop in exposure; with partial coverage it leaves the chart
 out and says why. The security policy section prints `policyItems`: question and answer pairs the Report tab prefills from
 `defaultPolicyItems`, and the administrator edits, removes or adds to (the + button) for each customer before downloading.
-They are held in the page, not saved. The report numbers the items with a question 1, 2, 3, bold, with the answer under
-each, and leaves out an item with no question. The
+They are held in the page, not saved. The report numbers the items with a question, bold, with the answer under
+each, and leaves out an item with no question. **"+ Add topic" adds a heading with no answer**: a question after a topic is
+numbered under it (1, 1.1, 1.2, then 2, 2.1), a question before any topic is 1, 2, 3. `policyNumbers` works the numbers out for
+both the Report tab and the report, so what is typed and what is printed cannot disagree. The
 defaults say only what Kintsugi does (the 48-hour clock, the NVD and KEV sources, owner, target date and interim control); the
 policy itself is the administrator's, so do not add a claim about a certification or a process Kintsugi cannot show.
