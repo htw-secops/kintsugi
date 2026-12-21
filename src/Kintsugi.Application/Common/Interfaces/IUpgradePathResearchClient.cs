@@ -77,7 +77,11 @@ public record UpgradePathScriptGenerationRequest(
     string? PromptOverride = null,
     // A custom software title's secret names, which the prompt lists as the KINTSUGI_SECRET_*
     // environment variables the script will be given. Empty for everything else.
-    IReadOnlyList<string>? SecretNames = null);
+    IReadOnlyList<string>? SecretNames = null,
+    // A Prohibited software title exists for (ApplicationName, Platform): the prompt then asks for a
+    // removal-only script, since an app being removed has no update feed worth researching. Set by whoever builds
+    // the request from the title repository (CustomTitleResearch.IsProhibitedAsync), never by the browser.
+    bool RemovalOnly = false);
 
 /// <param name="Status">Never <see cref="UpgradePathStatus.Failed"/> — a failed call is an
 /// exception, not a result; this is only ever <see cref="UpgradePathStatus.Found"/> (a usable

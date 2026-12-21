@@ -92,7 +92,8 @@ public class GetUpgradePathPromptQueryHandler : IRequestHandler<GetUpgradePathPr
         var prompt = _researchClient.BuildDefaultPrompt(
             new UpgradePathScriptGenerationRequest(
                 researchItem.ApplicationName, researchItem.Platform, researchItem.KnownVersions, researchItem.ApplicationIdentifier,
-                SecretNames: await CustomTitleResearch.SecretNamesAsync(_softwareTitles, researchItem.ApplicationName, researchItem.Platform, cancellationToken)));
+                SecretNames: await CustomTitleResearch.SecretNamesAsync(_softwareTitles, researchItem.ApplicationName, researchItem.Platform, cancellationToken),
+                RemovalOnly: await CustomTitleResearch.IsProhibitedAsync(_softwareTitles, researchItem.ApplicationName, researchItem.Platform, cancellationToken)));
 
         prompt += await BuildRepairBriefAsync(request.PatchFailureId, researchItem.ApplicationName, researchItem.Platform, cancellationToken);
 

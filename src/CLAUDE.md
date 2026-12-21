@@ -3318,6 +3318,22 @@ end-user title. It refuses Kintsugi's own names, a package manager's name, and a
 `SoftwareTitleScripts.ResolveAsync` on a transient title that is never added. Hosts with it installed outside the winning
 manager are counted as `outsideHostCount` and not covered: two titles detecting one name would serve two uninstall rows.
 
+**Prohibit also drafts the removal script (IP-1296).** Confirming Prohibit on a **custom** option whose script is
+`Missing` starts the same background refresh "Send to AI" uses (`StartUpgradePathRefreshCommand`, no second research path), so
+the title reaches **Unsigned** by itself; a person still reviews and signs, and nothing is ever signed automatically. It never
+starts for a package-manager title, nor for Unsigned, Ready or NoActionMode (that would overwrite an existing, maybe signed,
+script). The budget and provider are checked up front, as `StartUpgradePathScanCommandHandler` does, because they otherwise fail only
+inside the background run: if research cannot start (`AiBudgetReachedException`, none configured, one already running) the prohibit still
+succeeds and `SoftwareScreenDto.ResearchNote` (set by this POST only) says why. **The prompt then asks for a removal-only
+script**: whenever a Prohibited title exists for (name, platform bucket), `UpgradePathScriptGenerationRequest.RemovalOnly` is set by
+`CustomTitleResearch.IsProhibitedAsync`, inside `ResearchApplicationUpgradePathCommandHandler` (so the fleet scan, a refresh and a repair
+draft all agree) and by `GetUpgradePathPromptQueryHandler` (so `GET /api/upgrade-paths/prompt` shows the same text). The section tells the
+model `--uninstall` is the job and not to answer `NO_RELIABLE_METHOD`, `--update-version` prints the highest known version (no network),
+`--update` and `--install` write a reason to stderr and exit 1, and, for a package-family-shaped name on Windows
+(`PackageFamilyName`), to remove the Appx package for all users and its provisioned copy by exact name, never deleting the
+uninstall registry entry until every component is verified gone. The flag reads the end-user title when both roles share a name
+(`shortcut:` in `IsProhibitedAsync`). The Flutter dialog shows the note as a snackbar after it closes; it composes no prompt text.
+
 **Known limits.** Per-user-only installers and Appx registration for the current user need a custom
 script; Homebrew `pkg` casks need `sudo` and fail. A classic-confinement snap is installed with
 `--classic` (the Snap script reads the confinement from `snap info` first), which is the wider grant

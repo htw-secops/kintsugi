@@ -233,7 +233,8 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   not. `ScriptSecretSummaryDto` has no value field on purpose: secret values are write-only.
   `ProhibitPreviewDto` and `ProhibitOptionDto` (IP-1265, the Applications screen's Prohibit button) are read by
   `prohibitPreviewFromJson`; `source` crosses as `"packageManager"` or `"custom"`, and `scriptState` by name, an unknown
-  one reading as not ready. The POST body is the name and the OS only: the plan is recomputed on the server.
+  one reading as not ready. The POST body is the name and the OS only: the plan is recomputed on the server. The POST's
+  `SoftwareScreenDto.ResearchNote` (IP-1296, null on every other route) is read by `softwareOverviewFromJson` as `researchNote`.
   `SoftwareTitleDto.waitForPrinters` (IP-1092) is read by `softwareTitleFromJson` as false when absent, and
   the update body (`SoftwareRepositoryImpl.update`) and `SoftwareTitleDraft.toJson` always send it, because
   the server reads a missing `waitForPrinters` on a save as false and would clear it. No agent sees it: it

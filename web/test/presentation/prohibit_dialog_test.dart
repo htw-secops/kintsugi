@@ -17,6 +17,7 @@ class _Software implements SoftwareRepository {
   final ProhibitPreview preview;
   final prohibits = <String>[];
   ApiException? refuse;
+  String? researchNote;
 
   @override
   Future<ProhibitPreview> prohibitPreview(String applicationName) async => preview;
@@ -25,7 +26,7 @@ class _Software implements SoftwareRepository {
   Future<SoftwareOverview> prohibit(String applicationName, String operatingSystem) async {
     if (refuse case final error?) throw error;
     prohibits.add('$applicationName|$operatingSystem');
-    return const SoftwareOverview(titles: [], secrets: []);
+    return SoftwareOverview(titles: const [], secrets: const [], researchNote: researchNote);
   }
 
   @override
@@ -59,6 +60,9 @@ Map<String, Object?> _custom(String os, int hosts, {String script = 'Missing'}) 
       'scriptState': script,
       'existingTitleId': null,
     };
+
+/// What a custom title with no script is told (IP-1296): the server starts the research when this is confirmed.
+const _draftsNow = 'Kintsugi drafts a removal script now; review and sign it on Software when it is ready.';
 
 void main() {
   late _Software software;
@@ -127,7 +131,7 @@ void main() {
     expect(find.text('macOS (12 PCs)'), findsOneWidget);
     expect(find.text('Linux (1 PC)'), findsOneWidget);
     expect(find.text('Removes Example Assistant with its own script from 12 PCs.'), findsOneWidget);
-    expect(find.text('There is no script yet; run Find Upgrade Paths first.'), findsOneWidget);
+    expect(find.text(_draftsNow), findsOneWidget);
     expect(find.text('Prohibit on macOS'), findsOneWidget);
 
     await tester.tap(find.text('Linux (1 PC)'));
@@ -168,6 +172,46 @@ void main() {
       expect(find.text('Removal starts at each PC\'s next hourly check-in.'), findsNothing);
     });
   }
+
+  testWidgets('a custom title with no script says Kintsugi drafts the removal script, and not the old advice', (tester) async {
+    await open(tester, _preview(options: [_custom('Windows', 2)]));
+
+    expect(find.text(_draftsNow), findsOneWidget);
+    expect(find.text('There is no script yet; run Find Upgrade Paths first.'), findsNothing);
+    expect(find.text('Removal starts at each PC\'s next hourly check-in.'), findsNothing);
+  });
+
+  testWidgets('a package-manager title with no script keeps the old advice: nothing is drafted for it', (tester) async {
+    await open(tester, _preview(options: [_winget(outside: 0, covered: 374, script: 'Missing')]));
+
+    expect(find.text('There is no script yet; run Find Upgrade Paths first.'), findsOneWidget);
+    expect(find.text(_draftsNow), findsNothing);
+  });
+
+  testWidgets('confirming closes the dialog as before, and says nothing when the research started', (tester) async {
+    await open(tester, _preview(options: [_custom('Windows', 2)]));
+
+    await tester.tap(find.text('Prohibit on Windows'));
+    await tester.pumpAndSettle();
+
+    expect(software.prohibits, ['Example Assistant|Windows']);
+    expect(result, isTrue);
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.byType(SnackBar), findsNothing);
+  });
+
+  testWidgets('when the server says the research did not start, the dialog still closes and the sentence is shown', (tester) async {
+    const note = 'Research for the removal script did not start: one is already running for this application.';
+    await open(tester, _preview(options: [_custom('Windows', 2)]));
+    software.researchNote = note;
+
+    await tester.tap(find.text('Prohibit on Windows'));
+    await tester.pumpAndSettle();
+
+    expect(result, isTrue);
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.text(note), findsOneWidget);
+  });
 
   testWidgets('a custom Unsigned script points at this row\'s Review and sign', (tester) async {
     await open(tester, _preview(options: [_custom('Windows', 2, script: 'Unsigned')]));
