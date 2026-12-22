@@ -260,18 +260,19 @@ agent repairs these itself, from a signed list.
 
 - **The list** is `src/Kintsugi.WebApi/AptRepair/apt-repair-list.json` on the server, a file in the repository (a change is a
   pull request; there is no screen). `GET /api/apt-repair-list` signs it per request with the artifact-signing key and
-  returns `{content, signature}`. The root service caches it at each check-in on an apt host (`apt_repair::fetch`) and
+  returns `{content, signature}`. The text carries `"kind": "apt-repair-list"` and a `version` that every change to the file raises: the agent refuses a text of another kind (the artifact key signs other documents too) and, at fetch, a version lower than the one it holds (a replay). Raise `version` in the same pull request as any change. The root service caches it at each check-in on an apt host (`apt_repair::fetch`) and
   **re-verifies the signature at every use** (`load_verified`), so a file edited on disk is ignored.
 - **When**: only when `os_update::refresh_package_lists`'s `apt-get update` failed or printed `W:`/`E:` lines, and the list
   and an identity are present. After a repair that changed something, `apt-get update` runs once more.
+- **The agent bounds what the text can say**: a `sources` rule needs a non-empty `match` and `inFilesMatching`, and a `replaceWith` that is `https://` and then no whitespace, control or bracket (it cannot add a line or `[trusted=yes]`); a key rule needs 40-hex fingerprints. A rule that fails is dropped and logged.
 - **A source** matching a `sources` entry, in a file whose path contains `inFilesMatching`, is rewritten (whole addresses only:
   `https://google.com` does not touch `https://google.com.au`) after the file is copied to `<file>.kintsugi-<yyyymmdd>` (inert
   to apt, which reads only `.list` and `.sources`).
 - **A key** for `NO_PUBKEY`, `EXPKEYSIG`, `EXPIRED` or `is not signed` naming a host in `keys` is downloaded over https
-  (that host only, 1 MiB at most), and **accepted only if every primary key in the download has a pinned fingerprint**. The
+  (that host only, 1 MiB at most), and **accepted only if every primary key in the download has a pinned fingerprint and every packet is a public-keyring packet** (tags 6, 14, 13, 17, 2, 12 and 10; a secret key, tag 5 or 7, beside the pinned one would be trusted by a verifier that reads it, so any other tag is refused, as is a key body over 0xFFFF bytes). The
   fingerprint is computed from the OpenPGP packets (`primary_fingerprints`, version 4 keys, SHA-1 written in the file), so it
   needs no `gpg`; anything it cannot read is refused. It is written to **every** `signed-by` keyring that a source for that
-  host names, dearmored unless the name ends `.asc`, `0644`, and **only inside `/usr/share/keyrings`, `/etc/apt/keyrings` or
+  host names, **except a keyring a source for another host also names, or that `dpkg -S` says a package owns** (reported, left alone), dearmored unless the name ends `.asc`, `0644`, and **only inside `/usr/share/keyrings`, `/etc/apt/keyrings` or
   `/etc/apt/trusted.gpg.d`** (`keyring_path_is_allowed`). Nothing else under `/etc/apt` is touched.
 - **Not on the list**: reported as "apt source X fails: <first error line>" and left alone, once per distinct message.
 - **Events**: each fix and each report is an `AptRepair` host event (`HostEventKind.AptRepair`, through the health-events
@@ -290,11 +291,11 @@ Shane's "both" (22 Dec):
   `Host.RunningKernel` and `KernelPackages.IsInstalledNotRunning` drops a kernel package (source `linux`, `linux-hwe-*`,
   `linux-oem-*`, `linux-signed*`, `linux-meta*`; binary `linux-image-*`, `linux-modules-*`, `linux-headers-*`) from the KEV
   inventory when its version's ABI (`6.8.0-138` from `6.8.0-138.150~22.04.1`, or `6.8.0.138.150` for a meta package) differs from
-  the running ABI. An unknown running kernel, or a version it cannot read, counts as before.
-- **The device removes the rest.** After a successful `os_update::install` on an apt host, **only with no restart pending and never
-  on a server**, `kernel_cleanup::after_install` keeps three ABIs, whatever the flavour: the running one, the newest installed, and
-  the newest below the running one (the fallback); every other `linux-image-`, `linux-image-unsigned-`, `linux-modules-`,
-  `linux-modules-extra-` and `linux-headers-` package is a candidate. **Simulate first**: `apt-get -s purge <candidates>`, and only if
+  the running ABI **only on a host where some installed kernel package's version carries the running ABI** (`IsHidden`): Debian's source `linux` is "6.1.119-1" against a running 6.1.0-28, so there nothing is hidden. An unknown running kernel, or a version it cannot read, counts as before.
+- **The device removes the rest.** After a successful `os_update::install` on an apt host, **only with no restart pending and only when
+  `server_answer()` is `Some(false)`** (a failed systemctl read is no purge), `kernel_cleanup::after_install` keeps three ABIs, whatever the flavour: the running one, the newest installed, and
+  the newest below the running one (the fallback); every other `linux-*` package whose name carries a different ABI is a candidate, so a dependant such as
+  `linux-modules-iwlwifi-<abi>` or `linux-objects-nvidia-*-<abi>` goes with its kernel. **Simulate first**: `apt-get -s purge <candidates>`, and only if
   its `Remv`/`Purg` lines name nothing outside the candidates does `apt-get -y purge` run. A running kernel whose ABI cannot be
   read keeps everything. A package with no `N.N.N-N` ABI in its name (`linux-image-generic`, a Raspberry Pi kernel) is never a
   candidate. This is the one place the agent removes packages: `autoremove` is still never run.

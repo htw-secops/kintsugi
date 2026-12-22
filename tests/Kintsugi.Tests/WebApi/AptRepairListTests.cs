@@ -23,6 +23,9 @@ public class AptRepairListTests : IClassFixture<ControllerRouteGateTests.RouteTa
     public void TheSeedNamesHttpsSourcesAndPinsEveryKeyToFortyHexCharacters()
     {
         using var document = JsonDocument.Parse(Seed());
+        // The kind and a version that only goes up: the agent refuses a text of another kind and an older version (IP-1340 review).
+        Assert.Equal("apt-repair-list", document.RootElement.GetProperty("kind").GetString());
+        Assert.True(document.RootElement.GetProperty("version").GetInt32() >= 1);
         var sources = document.RootElement.GetProperty("sources").EnumerateArray().ToList();
         var keys = document.RootElement.GetProperty("keys").EnumerateArray().ToList();
         Assert.NotEmpty(sources);
@@ -30,7 +33,9 @@ public class AptRepairListTests : IClassFixture<ControllerRouteGateTests.RouteTa
 
         foreach (var source in sources)
         {
-            Assert.StartsWith("https://", source.GetProperty("replaceWith").GetString());
+            var replaceWith = source.GetProperty("replaceWith").GetString()!;
+            Assert.StartsWith("https://", replaceWith);
+            Assert.DoesNotContain(replaceWith, char.IsWhiteSpace);
             Assert.False(string.IsNullOrWhiteSpace(source.GetProperty("match").GetString()));
             Assert.False(string.IsNullOrWhiteSpace(source.GetProperty("inFilesMatching").GetString()));
         }

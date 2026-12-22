@@ -38,6 +38,20 @@ public static partial class KernelPackages
         return !string.Equals(running, installed, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// Whether to hide the package: <see cref="IsInstalledNotRunning"/>, **and** some installed kernel package's version carries
+    /// the running kernel's ABI (<paramref name="installedKernelVersions"/>). The agent reports source packages, and a source's
+    /// version need not carry the ABI at all: Debian 12's source <c>linux</c> is "6.1.119-1" while the running kernel is
+    /// 6.1.0-28-amd64, so the two never match and every kernel finding, the running kernel's included, would be hidden. Hiding
+    /// is only safe once the running kernel is seen in this host's own packages; otherwise every kernel package is counted.
+    /// </summary>
+    public static bool IsHidden(string? name, string? version, string? runningKernel, IEnumerable<string?> installedKernelVersions) =>
+        IsInstalledNotRunning(name, version, runningKernel) && CarriesRunningAbi(runningKernel, installedKernelVersions);
+
+    /// <summary>True when any of the versions has the running kernel's ABI.</summary>
+    public static bool CarriesRunningAbi(string? runningKernel, IEnumerable<string?> installedKernelVersions) =>
+        Abi(runningKernel) is { } running && installedKernelVersions.Any(v => string.Equals(Abi(v), running, StringComparison.Ordinal));
+
     [GeneratedRegex(@"^(\d+)\.(\d+)\.(\d+)[-.](\d+)(?![0-9A-Za-z])")]
     private static partial Regex AbiPattern();
 }
