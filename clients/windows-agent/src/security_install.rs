@@ -167,20 +167,7 @@ impl core::Platform for WindowsPlatform<'_> {
     }
 
     fn check_installer_signature(&self, installer: &Path) -> Result<(), String> {
-        // The path is the one `new_download_file` made (no quote in it). SimpleName is the certificate's CN alone, so the
-        // comma inside "CrowdStrike, Inc." cannot be mistaken for a separator.
-        let script = format!(
-            "{}$s = Get-AuthenticodeSignature -LiteralPath '{}'\nWrite-Output (\"status=\" + $s.Status)\nif ($s.SignerCertificate) {{ Write-Output (\"signer=\" + $s.SignerCertificate.GetNameInfo('SimpleName', $false)) }}\n",
-            os_update::UTF8_OUTPUT,
-            installer.display()
-        );
-        let output = os_update::run_powershell_within(&script, SIGNATURE_CHECK_BUDGET).map_err(|e| format!("the signature could not be read: {e}"))?;
-        let text = String::from_utf8_lossy(&output.stdout);
-        if signature_is_crowdstrikes(&text) {
-            Ok(())
-        } else {
-            Err(format!("Windows did not report a valid CrowdStrike signature ({})", text.trim().replace('\n', "; ")))
-        }
+        crowdstrike_signature_ok(installer)
     }
 
     fn run_installer(&self, installer: &Path, customer_id: &Secret, provisioning_token: Option<&Secret>, timeout: Duration) -> InstallRun {
@@ -263,6 +250,29 @@ impl Http for WindowsHttp<'_> {
             return Err("the installer is bigger than it was said to be".to_string());
         }
         Ok(())
+    }
+}
+
+/// Whether Windows reports a valid Authenticode signature by CrowdStrike, Inc. on `installer`. The path is put inside single quotes
+/// in a PowerShell command, so one that holds a quote, or is not an absolute path, is refused. Used for the installer this agent
+/// downloads and, since IP-1342, for Falcon's own cached uninstaller before it runs as SYSTEM (`falcon_uninstall`).
+pub(crate) fn crowdstrike_signature_ok(installer: &Path) -> Result<(), String> {
+    let shown = installer.display().to_string();
+    if shown.contains('\'') || shown.contains('\n') || !installer.is_absolute() {
+        return Err("the path is not one a signature can be read from".to_string());
+    }
+    // SimpleName is the certificate's CN alone, so the comma inside "CrowdStrike, Inc." cannot be mistaken for a separator.
+    let script = format!(
+        "{}$s = Get-AuthenticodeSignature -LiteralPath '{}'\nWrite-Output (\"status=\" + $s.Status)\nif ($s.SignerCertificate) {{ Write-Output (\"signer=\" + $s.SignerCertificate.GetNameInfo('SimpleName', $false)) }}\n",
+        os_update::UTF8_OUTPUT,
+        shown
+    );
+    let output = os_update::run_powershell_within(&script, SIGNATURE_CHECK_BUDGET).map_err(|e| format!("the signature could not be read: {e}"))?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    if signature_is_crowdstrikes(&text) {
+        Ok(())
+    } else {
+        Err(format!("Windows did not report a valid CrowdStrike signature ({})", text.trim().replace('\n', "; ")))
     }
 }
 

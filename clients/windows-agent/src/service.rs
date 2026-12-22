@@ -718,6 +718,7 @@ impl Agent {
                 // The policy as cached before this check-in refreshes it: a target changed on the server shows here one
                 // check-in after the tick acts on it.
                 state.pending_feature_upgrade = crate::feature_update::report(&self.feature_update_context(target_release.as_deref()));
+                state.repair_install = crate::repair_install::report();
                 state
             });
         // Before the registration, so NinjaOne's copy is current even when the server cannot be reached.
