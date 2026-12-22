@@ -139,7 +139,7 @@ public class HostVendorVerdictReader
             var mine = rows.Where(r => r.Release == codename && packages.Contains(r.SourcePackage)).ToList();
             if (mine.Count == 0) continue;
             var chosen = mine.OrderBy(r => Rank(r.Status)).First();
-            if (UbuntuRelease.UpgradeThatClears(codename, mine.Concat(rows.Where(r => r.Release != codename)).ToList()) is { } u)
+            if (UbuntuRelease.UpgradeThatClears(codename, rows) is { } u)
                 upgrades.Add((new(cve, chosen.Status, u.Status,
                     $"Release upgrade needed: Ubuntu fixed {cve} in {u.Version} but not in {UbuntuRelease.VersionOf(codename)} (status {chosen.Status})"),
                     u.Version));

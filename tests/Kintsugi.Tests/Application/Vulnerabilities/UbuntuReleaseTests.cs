@@ -42,6 +42,15 @@ public class UbuntuReleaseTests
     public void Describe_UsesTheCardsWording(string status, string? version, string expected) =>
         Assert.Equal(expected, UbuntuRelease.Describe(status, version));
 
+    internal static byte[] Fixture()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "Kintsugi.sln")))
+            directory = directory.Parent;
+        return File.ReadAllBytes(Path.Combine(
+            directory!.FullName, "tests", "Kintsugi.Tests", "Infrastructure", "Fixtures", "ubuntu-cve-2024-9680.json"));
+    }
+
     private static DistroCveStatus Row(string release, string status, string package = "mozjs91") =>
         DistroCveStatus.Create("CVE-2024-9680", "ubuntu", release, package, status, null, DateTimeOffset.UtcNow);
 
@@ -75,4 +84,28 @@ public class UbuntuReleaseTests
     [Fact]
     public void UpgradeThatClears_IsNothing_ForTheNewestRelease() =>
         Assert.Null(UbuntuRelease.UpgradeThatClears("resolute", [Row("resolute", "ignored")]));
+
+    [Fact]
+    public void UpgradeThatClears_IgnoresALaterRowForAPackageAlreadyNotAffectedOnThisRelease() =>
+        // firefox is not-affected on jammy too, so its noble row says nothing about the package the host is stuck on.
+        Assert.Null(UbuntuRelease.UpgradeThatClears(
+            "jammy", [Row("jammy", "ignored"), Row("jammy", "not-affected", "firefox"), Row("noble", "not-affected", "firefox")]));
+
+    [Fact]
+    public void UpgradeThatClears_DoesNotFire_WhenAnyPackageOnTheLaterReleaseIsIgnoredDeferredOrNeeded()
+    {
+        foreach (var blocker in new[] { "ignored", "deferred", "needed" })
+            Assert.Null(UbuntuRelease.UpgradeThatClears(
+                "jammy", [Row("jammy", "ignored"), Row("noble", "released", "foo"), Row("noble", blocker, "mozjs115")]));
+    }
+
+    [Fact]
+    public void UpgradeThatClears_IsNothingForTheSavedRealCve20249680()
+    {
+        var rows = Kintsugi.Infrastructure.Vulnerabilities.UbuntuCveClient.Parse(Fixture())
+            .Select(r => DistroCveStatus.Create("CVE-2024-9680", "ubuntu", r.Release, r.SourcePackage, r.Status, r.FixedVersion, DateTimeOffset.UtcNow))
+            .ToList();
+
+        Assert.Null(UbuntuRelease.UpgradeThatClears("jammy", rows));
+    }
 }

@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "fixed",
+      "text": "\"Release upgrade needed\" on a Linux device now appears only when a newer Ubuntu release really fixes the vulnerability, not just because one unrelated package there is unaffected. The device page also says it is report only. Where Ubuntu has decided not to fix a package on any release, the finding's Ubuntu status says so instead."
+    }
+  ]
+}

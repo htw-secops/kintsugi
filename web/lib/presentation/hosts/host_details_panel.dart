@@ -867,6 +867,7 @@ class _KevSectionState extends State<_KevSection> {
                   children: [
                     Text(data.releaseUpgrade!.summary),
                     for (final line in data.releaseUpgrade!.cves) HintText(line),
+                    const HintText('Report only: Kintsugi never runs a release upgrade.'),
                   ],
                 ),
               ),
