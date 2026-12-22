@@ -57,7 +57,24 @@ public interface IInstalledPackageRepository
     /// </summary>
     Task<IReadOnlyList<HostPackageTriple>> GetHostPackageTriplesAsync(
         IReadOnlyCollection<string> names, IReadOnlyCollection<string> versions, CancellationToken cancellationToken);
+
+    /// <summary>The distinct (ecosystem, source package, version) triples these hosts have installed — the
+    /// same resolution as <see cref="GetDistinctPackageTriplesAsync"/>, narrowed to the hosts. For the Linux
+    /// re-check (IP-1341), which assesses only what a patch run just changed.</summary>
+    Task<IReadOnlyList<PackageTriple>> GetPackageTriplesForHostsAsync(
+        IReadOnlyCollection<Guid> hostIds, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Linux hosts that reported <c>ReportOperatingSystemPatchedCommand</c> after <paramref name="sinceUtc"/> and
+    /// then reported their packages (IP-1341): the patch ran, and the inventory that shows what it changed has
+    /// arrived. A host whose packages have not yet arrived is left for a later pass.
+    /// </summary>
+    Task<IReadOnlyList<HostPatchedAt>> GetLinuxHostsPatchedThenReportedPackagesAsync(
+        DateTimeOffset sinceUtc, CancellationToken cancellationToken);
 }
+
+/// <summary>A host and when its latest operating-system patch report arrived.</summary>
+public record HostPatchedAt(Guid HostId, DateTimeOffset PatchedUtc);
 
 /// <param name="Ecosystem">The OSV ecosystem, resolved from the host's os-release facts by
 /// <c>OsvEcosystem.For</c> — e.g. <c>Ubuntu:24.04</c>.</param>

@@ -975,6 +975,14 @@ of ~280 hosts). The column is "Asset status", never the register's product name 
 the deployment's choice). The assigned person is the short name only: the full name stays on the recorded Reveal path.
 A distribution-package count has no host rows (it is counted by package triple), so it shows only its sentence.
 
+**A Linux finding says why it is still open (IP-1341).** The server sends Ubuntu's own status for a package finding as `vendorStatuses`
+on a CVE Reporting finding (`VendorStatus`, one line per LTS release and source package, shown under "Affected") and as
+`vendorVerdict` on a device's known-exploited row (`HostExploited`, `host_exploited_mapper.dart`), with its own wording in `line`:
+the client never works a verdict out. `noVendorFix` adds "no fix available from the vendor" so a deferred or ignored CVE is not read
+as a failed patch run. A device's `releaseUpgrade` ("Release upgrade needed") shows at the top of its known-exploited section, and a
+`notAffected` row stays listed but is not counted in the CISA KEV badge. The Autonomy page's `ReleaseUpgrade` cause is report only:
+`patchNowConnected`/`patchNowOffline` are 0, so it has no Patch now.
+
 **The second half of the screen is what it cannot see.** `unmappedSubjectCount` and
 `unassessableHostCount` are headline numbers, `_CoverageNotice` spells them out in words, and an
 empty findings table says which of the *three* empties it is — "nothing installed here is in
