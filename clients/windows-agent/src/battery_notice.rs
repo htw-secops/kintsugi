@@ -93,6 +93,19 @@ pub(crate) fn next_hold(since: Option<u64>, held_by_battery: bool, on_battery: b
     Some(since.unwrap_or(now))
 }
 
+/// Whether Windows updates wait on this PC: the check-in's search found one (`None`, unreadable, counts as none, so a failing
+/// search never nags), it offers a feature upgrade, or the patching policy's target release is set and not reached. The last
+/// is what a PC held by the feature upgrade's repair has: Windows Update offers it nothing, so the search finds nothing, yet
+/// the repair waits for mains (IP-1333 review).
+pub(crate) fn updates_waiting(
+    search_found: Option<bool>,
+    upgrade_offered: bool,
+    target: Option<crate::feature_update::Release>,
+    current: Option<crate::feature_update::Release>,
+) -> bool {
+    search_found == Some(true) || upgrade_offered || target.is_some_and(|target| current.is_some_and(|current| current < target))
+}
+
 /// A repair that waits because the PC is on battery says so here, so a PC held only by a repair is told too.
 pub(crate) fn note_held() {
     tick(true, true, now_epoch());
@@ -103,6 +116,10 @@ pub fn take_notice() -> Option<crate::restart_prompt::Notice> {
     let _guard = STATE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut state = State::load();
     state.battery_hold_since?;
+    // One OK answers whichever notice's card is up, and the Downloads warning's answer starts the hour before files are deleted.
+    if crate::disk_cleanup::warning_awaits_answer() {
+        return None;
+    }
     let now = now_epoch();
     // The tick is hourly; the charger may have gone in since.
     if !crate::update_download::battery().is_some_and(|(on_battery, _)| on_battery) {
@@ -193,6 +210,28 @@ mod tests {
         assert_eq!(next_hold(Some(100), true, false, 5000), None, "plugged in");
         assert_eq!(next_hold(Some(100), false, true, 5000), None, "nothing waiting, or the disk is what holds it");
         assert_eq!(next_hold(None, false, true, 5000), None);
+    }
+
+    #[test]
+    fn a_hold_stamped_by_a_repair_survives_the_next_hourly_pass() {
+        // Hour 0: the repair waits on battery and notes it. Hour 1: the pass sees an unreached target as waiting, so the
+        // hold keeps its first time instead of being cleared and restamped (which would never reach an hour).
+        let first = next_hold(None, true, true, 1000);
+        let next_pass = next_hold(first, true, true, 1000 + HOUR);
+        let repair_again = next_hold(next_pass, true, true, 1000 + HOUR + 5);
+        assert_eq!(repair_again, Some(1000));
+        assert!(should_show(repair_again, 1000 + HOUR, NOON, None, true));
+    }
+
+    #[test]
+    fn a_target_not_yet_reached_counts_as_updates_waiting() {
+        let target = Some((26, 2));
+        assert!(updates_waiting(None, false, target, Some((25, 2))), "the repair's PC: nothing offered, target not reached");
+        assert!(!updates_waiting(None, false, target, Some((26, 2))), "reached");
+        assert!(!updates_waiting(Some(false), false, target, None), "current unreadable: not assumed behind");
+        assert!(!updates_waiting(None, false, None, Some((25, 2))), "no target");
+        assert!(updates_waiting(Some(true), false, None, None));
+        assert!(updates_waiting(None, true, None, None));
     }
 
     #[test]

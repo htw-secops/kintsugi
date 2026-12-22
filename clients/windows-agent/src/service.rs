@@ -922,7 +922,13 @@ impl Agent {
         }
         let on_battery = update_download::battery().is_some_and(|(on_battery, _)| on_battery);
         let room = update_download::free_bytes_on_system_drive().is_none_or(|free| free >= update_download::MIN_FREE_BYTES);
-        let waiting = self.os_update_waiting == Some(true) || !self.offered_upgrades.is_empty();
+        let target = cached_target_release().as_deref().and_then(crate::feature_update::parse_release);
+        let waiting = crate::battery_notice::updates_waiting(
+            self.os_update_waiting,
+            !self.offered_upgrades.is_empty(),
+            target,
+            crate::feature_update::current_release(),
+        );
         crate::battery_notice::tick(on_battery && room && waiting, on_battery, now_epoch());
     }
 

@@ -182,17 +182,21 @@ pub fn tick() {
         return;
     }
 
-    let mut next = if manage { take(&mut Registry::au(), state.clone()) } else { give_back(&mut Registry::au(), state.clone()) };
-    if manage {
-        // Only with a target to reach: without one a deferral or a pin is somebody's choice, not something in the way.
-        if let Some(target) = policy.windows_target_release.as_deref().and_then(crate::feature_update::parse_release) {
-            next = clear_feature_blocks(&mut Registry::windows_update(), next, target);
-        }
-    } else {
-        next = restore_feature_blocks(&mut Registry::windows_update(), next);
-    }
+    let next = if manage { take(&mut Registry::au(), state.clone()) } else { give_back(&mut Registry::au(), state.clone()) };
+    let target = policy.windows_target_release.as_deref().and_then(crate::feature_update::parse_release);
+    let next = feature_step(&mut Registry::windows_update(), next, manage, target);
     if next != state {
         next.save();
+    }
+}
+
+/// The feature-update half of a tick: clear the deferral and older pin while managing with a target to reach; otherwise
+/// (management off, or the target cleared) put back what was deleted, because without a target a deferral or a pin is
+/// somebody's choice and not something in the way.
+fn feature_step(values: &mut dyn TypedValues, state: State, manage: bool, target: Option<crate::feature_update::Release>) -> State {
+    match (manage, target) {
+        (true, Some(target)) => clear_feature_blocks(values, state, target),
+        _ => restore_feature_blocks(values, state),
     }
 }
 
@@ -550,6 +554,27 @@ mod tests {
         let mut unreadable = pinned("next year");
         assert_eq!(clear_feature_blocks(&mut unreadable, State::default(), TARGET), State::default());
         assert_eq!(unreadable.values.len(), 3);
+    }
+
+    #[test]
+    fn clearing_the_target_while_managing_puts_the_deleted_values_back() {
+        let mut values = pinned("25H2");
+        let state = feature_step(&mut values, State::default(), true, Some(TARGET));
+        assert!(values.values.is_empty());
+
+        // Still managed, target cleared: the pin was somebody's choice after all.
+        let state = feature_step(&mut values, state, true, None);
+        assert_eq!(state, State::default());
+        assert_eq!(values.read("TargetReleaseVersionInfo"), Some(t("25H2")));
+        // And nothing is cleared again without a target.
+        assert_eq!(feature_step(&mut values, State::default(), true, None), State::default());
+        assert_eq!(values.values.len(), 3);
+
+        // Management off puts back too.
+        let mut values = pinned("25H2");
+        let state = feature_step(&mut values, State::default(), true, Some(TARGET));
+        assert_eq!(feature_step(&mut values, state, false, Some(TARGET)), State::default());
+        assert_eq!(values.values.len(), 3);
     }
 
     #[test]
