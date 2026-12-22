@@ -83,6 +83,12 @@ public class SignServerWrittenScriptsCommandHandler
                 continue;
             }
 
+            if (ScriptPackedPayloadCheck.Analyze(current, language) is { } packed)
+            {
+                notes.Add($"{platform}: this build's script was not signed: {packed}");
+                continue;
+            }
+
             var signature = _artifactSigningService.Sign(current)!;
             foreach (var row in ours)
             {

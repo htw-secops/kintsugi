@@ -101,6 +101,12 @@ public class SignUpgradePathScriptCommandHandler : IRequestHandler<SignUpgradePa
             throw new DomainException(download.Reason!);
         }
 
+        // A script that carries a packed payload is blocked by antivirus before it runs (IP-1337).
+        if (ScriptPackedPayloadCheck.Analyze(existing.Script, ScriptLanguages.For(existing.Platform)) is { } packed)
+        {
+            throw new DomainException(packed);
+        }
+
         // Signed here, right before the save that makes this signature reachable by an agent at
         // all, over exactly what's already persisted — never over unsaved editor content — so a
         // signature only ever vouches for what a later read (and so a later execution) will see.

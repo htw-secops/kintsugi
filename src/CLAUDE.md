@@ -39,6 +39,14 @@ function calls and cannot tell a check runs before the install. Two limits to kn
 for the Script path only), and a repair that goes wrong keeps the original valid script with the finding in its
 notes rather than discarding it. `ScriptDownloadCheckReviewTests` holds the scripts that once slipped through.
 
+**A script that hides its code in a packed blob cannot be signed here.** `ScriptPackedPayloadCheck` sits beside the
+download check, in the same three places (a person's Sign, the server-written scripts' signing, and the AI's repair
+pass), and refuses a script that has `FromBase64String` together with `GZipStream`, `DeflateStream` or
+`IO.Compression`, or runs PowerShell with `-EncodedCommand`/`-enc`/`-ec`/`-e` and a base64 word of 100 characters or
+more. Why: on 19 Dec 2026 antivirus (an AMSI verdict, "ScriptContainedMaliciousContent") blocked a repair script whose
+new lines were a gzip blob decoded at run time, before a line of it ran. Comments are removed with the download
+check's own reader first, so a packed word in a comment is not code; base64 alone (a certificate) passes.
+
 **A script that stops mid-statement cannot be signed, saved, adopted or blessed.** `ScriptSyntaxCheck` runs at
 each of those and on every AI draft (in `ValidateScriptAsync`, so the repair pass is told). For PowerShell it is an
 in-process scan for unclosed braces, brackets, parentheses, strings, here-strings and comments and a last statement
