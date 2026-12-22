@@ -91,50 +91,76 @@ public class AdvanceFalconRepairRoutesCommandHandler : IRequestHandler<AdvanceFa
         // the failure stays saved (the Falcon ids are saved straight after each create), and what it had not saved is dropped.
         foreach (var id in (await _routes.GetOpenAsync(cancellationToken)).Select(r => r.Id).ToList())
         {
-            var route = await _routes.GetByIdAsync(id, cancellationToken);
-            if (route is null)
+            // Twice at most: an administrator's cancel or close saved after this pass read the route makes the save fail (the route's xmin), and the
+            // pass then reloads the route and decides again, so it can never overwrite what the administrator did.
+            for (var attempt = 1; attempt <= 2; attempt++)
             {
-                continue;
-            }
+                var route = await _routes.GetByIdAsync(id, cancellationToken);
+                if (route is null)
+                {
+                    break;
+                }
 
-            var before = route.State;
-            var beforeError = route.LastError;
-            try
-            {
+                var before = route.State;
+                var beforeError = route.LastError;
                 try
                 {
-                    await StepAsync(route, notes, cancellationToken);
-                }
-                catch (FalconRepairFatalException ex) when (route.State == State.Requested)
-                {
-                    // A missing scope, or a precedence list that is not what it must be: retrying will not fix it.
-                    await FailAsync(route, ex.Message, cancellationToken);
-                }
-                catch (ExternalServiceException ex)
-                {
-                    route.NoteProblem(ex.Message);
-                }
+                    try
+                    {
+                        await StepAsync(route, notes, cancellationToken);
+                    }
+                    catch (FalconRepairFatalException ex) when (route.State == State.Requested)
+                    {
+                        // A missing scope, or a precedence list that is not what it must be: retrying will not fix it.
+                        await FailAsync(route, ex.Message, cancellationToken);
+                    }
+                    catch (ExternalServiceException ex)
+                    {
+                        route.NoteProblem(ex.Message);
+                    }
 
-                if (route.State != before || route.LastError != beforeError)
-                {
-                    advanced++;
-                    notes.Add($"Repair route {route.Id}: {before} -> {route.State}{(route.LastError is null ? string.Empty : " (" + route.LastError + ")")}");
-                }
+                    await _unitOfWork.SaveChangesAsync(cancellationToken);
+                    if (route.State != before || route.LastError != beforeError)
+                    {
+                        advanced++;
+                        notes.Add($"Repair route {route.Id}: {before} -> {route.State}{(route.LastError is null ? string.Empty : " (" + route.LastError + ")")}");
+                    }
 
-                await _unitOfWork.SaveChangesAsync(cancellationToken);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception ex)
-            {
-                _routes.DiscardUnsavedChanges();
-                notes.Add($"Repair route {id} failed unexpectedly and is tried again next pass: {ex.GetType().Name}");
+                    break;
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    _routes.DiscardUnsavedChanges();
+                    if (IsConcurrencyConflict(ex) && attempt == 1)
+                    {
+                        continue;
+                    }
+
+                    notes.Add($"Repair route {id} failed unexpectedly and is tried again next pass: {ex.GetType().Name}");
+                    break;
+                }
             }
         }
 
         return new FalconRepairRouteRunResult(advanced, notes);
+    }
+
+    /// <summary>EF's <c>DbUpdateConcurrencyException</c>, recognised by name because this layer does not reference EF.</summary>
+    private static bool IsConcurrencyConflict(Exception ex)
+    {
+        for (Exception? e = ex; e is not null; e = e.InnerException)
+        {
+            if (e.GetType().Name == "DbUpdateConcurrencyException")
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private async Task StepAsync(FalconRepairRoute route, List<string> notes, CancellationToken ct)
@@ -250,6 +276,9 @@ public class AdvanceFalconRepairRoutesCommandHandler : IRequestHandler<AdvanceFa
             route.ForgetUninstallCollection();
             return;
         }
+
+        // From the moment a PC claims the request, Falcon may be gone whatever answer comes back: remembered before the request is forgotten.
+        route.RecordUninstallClaimed(found.ClaimedUtc);
 
         switch (found.EffectiveStatusAt(now))
         {
@@ -379,6 +408,7 @@ public class AdvanceFalconRepairRoutesCommandHandler : IRequestHandler<AdvanceFa
             return true;
         }
 
+        route.RecordUninstallClaimed(collection.ClaimedUtc);
         switch (collection.EffectiveStatusAt(now))
         {
             case LogCollectionStatus.Requested:
@@ -429,13 +459,51 @@ public class AdvanceFalconRepairRoutesCommandHandler : IRequestHandler<AdvanceFa
         await AlertAsync(route, "CrowdStrike was removed from the PC and the route has stopped. Kintsugi is putting it back.", ct);
     }
 
+    /// <summary>
+    /// A PC took the uninstall request and the route has no answer: Falcon may be gone. The route is not closed on a guess. A report made after the claim
+    /// settles it: Missing is an uninstall (recorded, the reinstall queued, the people told); Ok, once the uninstaller's own time has passed, means it was
+    /// never removed or is back, and the route closes. Until one of those, it stays open and alerts after 24 hours, then daily (IP-1342 third review).
+    /// </summary>
+    private async Task WatchUnknownUninstallAsync(FalconRepairRoute route, DateTimeOffset claimed, DateTimeOffset now, CancellationToken ct)
+    {
+        var row = (await _agents.GetForHostAsync(route.HostId, ct))
+            .FirstOrDefault(r => string.Equals(r.Provider, FalconTagging.FalconTag.Provider, StringComparison.OrdinalIgnoreCase));
+        if (row is { Status: SecurityAgentStatus.Missing } && row.CheckedAtUtc > claimed)
+        {
+            await RecordLateUninstallAsync(route, now, "The PC reports no CrowdStrike, so it was removed although the answer never arrived: it is being put back.", ct);
+            await QueueReinstallAsync(route, now, ct);
+            return;
+        }
+
+        if (row is { Status: SecurityAgentStatus.Ok } && row.CheckedAtUtc > claimed + FalconRepairRoute.UninstallSettleGrace)
+        {
+            route.MarkReinstallDone();
+            await _events.FalconRepairRouteAsync(route.HostId, null, "The PC reports CrowdStrike ok after the uninstall request, so it was not removed (or is back).", now, ct);
+            return;
+        }
+
+        if (now - claimed > FalconRepairRoute.UnknownUninstallAlertAfter && (route.ReinstallAlertedUtc is not { } last || now - last >= FalconRepairRoute.ReinstallAlertEvery))
+        {
+            route.NoteReinstallAlert(now);
+            await AlertAsync(route, "The PC took the CrowdStrike uninstall request and has not said whether CrowdStrike was removed. It has sent no security report since. Check it.", ct);
+        }
+    }
+
     /// <summary>Done when the reinstall job is Verified, or Falcon reports ok again after the uninstall (somebody put it back by hand). Otherwise the
     /// route stays open and the people are told, at most once a day, that this PC has no CrowdStrike.</summary>
     private async Task WatchReinstallAsync(FalconRepairRoute route, DateTimeOffset now, CancellationToken ct)
     {
         if (route.UninstalledUtc is not { } uninstalled)
         {
-            route.MarkReinstallDone();
+            if (route.UninstallClaimedUtc is { } claimed)
+            {
+                await WatchUnknownUninstallAsync(route, claimed, now, ct);
+            }
+            else
+            {
+                route.MarkReinstallDone(); // no PC ever took the request: nothing was removed
+            }
+
             return;
         }
 

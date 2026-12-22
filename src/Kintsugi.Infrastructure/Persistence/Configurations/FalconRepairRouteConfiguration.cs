@@ -17,6 +17,9 @@ public class FalconRepairRouteConfiguration : IEntityTypeConfiguration<FalconRep
         builder.Property(r => r.FalconDeviceIdBefore).HasMaxLength(128);
         builder.Property(r => r.SensorVersionBefore).HasMaxLength(64);
         builder.Property(r => r.RequestedBy).HasMaxLength(FalconRepairRoute.MaxRequestedByLength).IsRequired();
+        // Postgres' own row version (the system column xmin) as the concurrency token: a pass can never overwrite an administrator's cancel or close that
+        // was saved after the pass read the route, whatever the lock did. The save then fails and the pass reloads and decides again (IP-1342 third review).
+        builder.Property<uint>("xmin").HasColumnType("xid").ValueGeneratedOnAddOrUpdate().IsConcurrencyToken();
         builder.Property(r => r.ClosedBy).HasMaxLength(FalconRepairRoute.MaxRequestedByLength);
         builder.Property(r => r.LastError).HasMaxLength(FalconRepairRoute.MaxErrorLength);
         builder.HasIndex(r => new { r.HostId, r.RequestedAtUtc });
