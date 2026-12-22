@@ -1940,6 +1940,8 @@ pub fn run_loop(shutdown: Arc<AtomicBool>) {
                     agent.tick_repair_install();
                     agent.tick_feature_update();
                     agent.predownload_windows_updates();
+                    // After the pre-download, whose low-disk hold it reads: reserved storage off while short of space.
+                    crate::reserved_storage::tick();
                     history.send_once(|| agent.report_update_history());
                 }
                 agent.report_security_agents();
