@@ -193,8 +193,8 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   a contract with the server's analyzer: `notify` (`MCE|CMC|NMI|PCIe|BOOT|INIT|other`), section `kind`
   (`processor|memory|pcie|firmware-crashlog|other`), section `severity` (`recoverable|fatal|corrected|
   informational`), action `outcome` (`done|skipped|deferred|failed`; `deferred` is not counted as tried by `DeviceRepairLadder.StepResult`) and the action names `memory-test`,
-  `device-updates`, `maker-bios`, `system-repair` and `repair-install` (`hardware_check::MEMORY_TEST`/`DEVICE_UPDATES`/`MAKER_BIOS`/
-  `SYSTEM_REPAIR`/`REPAIR_INSTALL`, against `LogCollection`'s `…Action` constants and the writer's switch in
+  `device-updates`, `maker-bios`, `system-repair`, `repair-install` and `falcon-uninstall` (`hardware_check::MEMORY_TEST`/`DEVICE_UPDATES`/`MAKER_BIOS`/
+  `SYSTEM_REPAIR`/`REPAIR_INSTALL`/`FALCON_UNINSTALL`, against `LogCollection`'s `…Action` constants and the writer's switch in
   `DeviceInvestigationWriter.Automated`). The size coupling: the agent holds
   `hardware` under `hardware_check::MAX_HARDWARE_BYTES` (32 KB), and `LogPayload.Sanitise` drops a larger
   one, so raise the server's figure first.

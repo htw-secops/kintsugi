@@ -964,6 +964,8 @@ impl Agent {
     pub fn report_security_agents(&self) {
         if self.identity.is_some() {
             security_agents::run(&self.client, &self.config, &self.serial_number);
+            // The CrowdStrike repair route (IP-1342) ends its hold on the install switch once Falcon reports ok again.
+            security_agents::cached().iter().for_each(|entries| crate::falcon_uninstall::after_probe(entries));
         }
     }
 
