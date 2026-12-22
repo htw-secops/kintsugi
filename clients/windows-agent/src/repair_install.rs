@@ -618,7 +618,7 @@ fn is_setup_code_rollback(because: &str) -> bool {
 /// named (the one retry, `setup_code_retry`, already given) says plainly that it rolled back twice and needs a person.
 fn rollback_note(because: &str, setup_code_retry_given: bool) -> String {
     if setup_code_retry_given && is_setup_code_rollback(because) {
-        format!("an in-place repair install rolled back twice with the same ISO ({because}); it is not tried again and this PC needs a person: replace or reimage it")
+        format!("an in-place repair install rolled back twice ({because}); it is not tried again and this PC needs a person: replace or reimage it")
     } else {
         format!("an in-place repair install was tried and did not take ({because}); it is not tried again with the same ISO")
     }

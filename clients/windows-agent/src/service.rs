@@ -705,8 +705,8 @@ impl Agent {
         }
         // IP-1334: an update installed before a restart and offered again after it rolled back; CBS's log says which step failed.
         if let Some(status) = os_update_status.as_ref().filter(|_| self.identity.is_some()) {
-            let offered: Vec<String> = status.offered_ids.iter().chain(status.upgrades.iter().map(|(id, _)| id)).cloned().collect();
-            if let Some(text) = os_update::settle_pending_after_restart(&offered) {
+            // Not the feature upgrades' ids: one that rolled back is `feature_update`'s and `repair_install`'s to report.
+            if let Some(text) = os_update::settle_pending_after_restart(&status.offered_ids) {
                 os_update::report_failed(&self.client, &self.config, &self.serial_number, &anyhow::anyhow!("{text}"));
             }
         }
@@ -906,7 +906,7 @@ impl Agent {
 
     /// Moves an in-place repair install of Windows on, if one is wanted or under way — see `repair_install`. Its
     /// download and setup run on a thread of their own, so this returns at once.
-    pub fn tick_repair_install(&self) {
+    pub fn tick_repair_install(&mut self) {
         let target = policy::load_cached(&config::policy_cache_path()).and_then(|policy| policy.windows_target_release);
         let gate = crate::repair_install::Gate {
             target_release: target.as_deref(),
@@ -914,18 +914,44 @@ impl Agent {
             is_server: system_info::is_server(),
         };
         let repaired = crate::repair_install::tick(&self.config, self.identity.as_ref(), gate);
-        // IP-1334: a repair just recorded as REPAIRED has the pending updates installed now, as the silent pass does, rather than
-        // at a later hourly pass. Same hold as the pass (no identity, a server, a self-update waiting), nothing shown.
+        // IP-1334: a repair just recorded as REPAIRED has the pending Windows updates installed now, the cumulative update included,
+        // rather than at the tray's next cycle. Same hold as the silent pass (no identity, a server, a self-update waiting) and not
+        // in maintenance mode.
         let hold = silent_pass_hold(self.identity.is_some(), system_info::is_server(), || config::self_update_restart_marker_path().exists());
-        if install_straight_after_repair(repaired, &hold) {
-            logging::info("the repair install took; installing the pending Windows updates that need no restart now");
-            match os_update::check() {
-                Ok(status) => install_windows_updates_without_restart(&status.no_restart),
-                Err(err) => logging::warn(&format!("could not check for Windows updates after the repair install: {err:#}")),
-            }
+        if install_straight_after_repair(repaired, &hold, self.in_maintenance) {
+            self.install_os_updates_after_repair();
         }
         // After a restart: whether a maker BIOS the hardware check staged took, and BitLocker back on. No network.
         crate::maker_bios::tick();
+    }
+
+    /// The install a collected Windows forced run does (`install_os_update_unattended`), minus its restart: the repair install's
+    /// restart has just settled, and a restart for these updates is the restart policy's, on its own hourly schedule
+    /// (`os_update::reboot_pending` stays true). `RequestHandler::install_os_updates` keeps the PC awake, puts priority updates first,
+    /// repairs and retries a failure, reports either outcome, and never installs a feature upgrade, so `tick_feature_update` still
+    /// runs after it as usual. It shows the tray's update progress card, which is progress, not a warning. A refusal, or a failure
+    /// that left a restart to make, is only logged: a failure is already reported, and the next install tries again.
+    fn install_os_updates_after_repair(&mut self) {
+        match os_update::check() {
+            Ok(status) if status.available => {}
+            Ok(_) => {
+                logging::info("the repair install took, and no Windows update is pending");
+                return;
+            }
+            Err(err) => {
+                logging::warn(&format!("could not check for Windows updates after the repair install: {err:#}"));
+                return;
+            }
+        }
+        logging::info("the repair install took; installing the pending Windows updates now");
+        match RequestHandler::install_os_updates(self) {
+            Ok(outcome) => logging::info(&format!("Windows updates installed after the repair install (restart needed: {})", outcome.reboot_required)),
+            Err(err) if os_update::is_restart_refusal(&err) => logging::info(&format!("Windows updates were not installed after the repair install: {err:#}")),
+            Err(err) if os_update::failure_needs_restart(&err) => {
+                logging::error(&format!("some Windows updates failed after the repair install, and one that installed needs a restart: {err:#}"))
+            }
+            Err(err) => logging::error(&format!("could not install Windows updates after the repair install: {err:#}")),
+        }
     }
 
     /// Starts a Windows feature upgrade, if the patching policy names a newer release than this PC's and nothing comes
@@ -1482,9 +1508,10 @@ impl crate::server_patch::Steps for WindowsServerRun<'_> {
 }
 
 /// Whether the tick that recorded a repair install as REPAIRED installs the pending Windows updates at once (IP-1334): yes
-/// whenever the silent pass itself would run, so nothing it holds back (a server, a self-update waiting) is installed here.
-fn install_straight_after_repair(repaired: bool, hold: &SilentPassHold) -> bool {
-    repaired && matches!(hold, SilentPassHold::Run)
+/// whenever the silent pass itself would run, so nothing it holds back (a server, a self-update waiting) is installed here,
+/// and never in maintenance mode.
+fn install_straight_after_repair(repaired: bool, hold: &SilentPassHold, in_maintenance: bool) -> bool {
+    repaired && matches!(hold, SilentPassHold::Run) && !in_maintenance
 }
 
 /// The silent pass's Windows updates: those Windows says never restart, each tried once per
@@ -2393,10 +2420,11 @@ mod tests {
     /// run; nothing else does, and nothing the pass holds back does.
     #[test]
     fn a_repair_recorded_as_repaired_installs_the_updates_now() {
-        assert!(install_straight_after_repair(true, &SilentPassHold::Run));
-        assert!(!install_straight_after_repair(false, &SilentPassHold::Run), "no repair settled this tick");
-        assert!(!install_straight_after_repair(true, &SilentPassHold::Quiet), "no identity");
-        assert!(!install_straight_after_repair(true, &SilentPassHold::Skip("a server")), "held like the pass");
+        assert!(install_straight_after_repair(true, &SilentPassHold::Run, false));
+        assert!(!install_straight_after_repair(false, &SilentPassHold::Run, false), "no repair settled this tick");
+        assert!(!install_straight_after_repair(true, &SilentPassHold::Quiet, false), "no identity");
+        assert!(!install_straight_after_repair(true, &SilentPassHold::Skip("a server"), false), "held like the pass");
+        assert!(!install_straight_after_repair(true, &SilentPassHold::Run, true), "maintenance mode");
     }
 
     fn empty_pc_with_an_update() -> UnattendedOsInputs {
