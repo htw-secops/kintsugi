@@ -20,8 +20,11 @@
 //! therefore derives one from `api_base_url` when none is stored: the same address with the port
 //! swapped between 8443 and 443 (https only, any other port derives nothing). The derived address is
 //! used exactly where a stored one is, for a check-in that cannot reach the primary and for
-//! enrolment (`enrol_send`: a connect failure or timeout is retried once there; an answer of any
-//! kind, including a rejection, is not).
+//! enrolment (`enrol_send`: a connect failure or timeout is retried once there, but only at an https
+//! address on the same host, since the enrolment token goes with it; an answer of any kind, including a
+//! rejection, is not retried). A TLS handshake failure counts as a connect failure in `reqwest`, so a
+//! certificate error on 8443 is retried on 443 too; that is accepted, because the retry runs the same
+//! certificate checks.
 //!
 //! The same module is in clients/macos-agent/src/api_address.rs and clients/linux-agent/src/api_address.rs;
 //! keep the three in step.
@@ -105,7 +108,8 @@ pub fn fallback_for(config: &Config) -> Option<String> {
 }
 
 /// Whether a send failed because the server could not be reached at all (nothing connected, or nothing
-/// answered in time), as opposed to the server answering with an error.
+/// answered in time), as opposed to the server answering with an error. A TLS handshake failure is reported
+/// by `reqwest` as a connect error, so it counts here, on purpose: the retry is held to the same checks.
 pub fn unreachable(err: &reqwest::Error) -> bool {
     err.is_connect() || err.is_timeout()
 }
@@ -124,7 +128,10 @@ pub fn enrol_send<R>(
         Err(err) if unreachable(&err) => err,
         Err(err) => return Err(err),
     };
-    let Some(fallback) = fallback_for(config) else {
+    // The enrolment token goes to whatever address this picks, so a stored fallback somebody wrote by hand
+    // (plain http, or another host) is not used for it: only https on the same host, as `follow` requires of
+    // an address the server names. A derived fallback always passes.
+    let Some(fallback) = fallback_for(config).filter(|fallback| same_server(&config.api_base_url, fallback)) else {
         return Err(err);
     };
 
@@ -492,6 +499,32 @@ mod tests {
         // Port 9000 derives nothing, so a connect failure is final.
         assert!(enrol_send(&config("https://patch.example.test:9000", None), &path, |_| -> std::result::Result<(), reqwest::Error> { *tried.borrow_mut() += 1; Err(refused()) }).is_err());
         assert_eq!(*tried.borrow(), 3);
+    }
+
+    #[test]
+    fn enrolment_never_retries_at_a_hand_written_http_or_other_host_fallback() {
+        let path = temp_config("enrol-unsafe", "");
+        for unsafe_fallback in ["http://patch.example.test", "https://elsewhere.example.test", "http://elsewhere.example.test:8443"] {
+            let tried = RefCell::new(Vec::new());
+            let result = enrol_send(&config(OLD, Some(unsafe_fallback)), &path, |c| -> std::result::Result<(), reqwest::Error> {
+                tried.borrow_mut().push(c.api_base_url.clone());
+                Err(refused())
+            });
+            assert!(result.is_err());
+            assert_eq!(*tried.borrow(), vec![OLD.to_string()], "{unsafe_fallback} must not receive the enrolment token");
+        }
+    }
+
+    #[test]
+    fn enrolment_retries_at_a_stored_https_fallback_on_the_same_host() {
+        let path = temp_config("enrol-stored", "");
+        let tried = RefCell::new(Vec::new());
+        let result = enrol_send(&config(OLD, Some("https://patch.example.test:9443")), &path, |c| {
+            tried.borrow_mut().push(c.api_base_url.clone());
+            if c.api_base_url == OLD { Err(refused()) } else { Ok(()) }
+        });
+        assert!(result.is_ok());
+        assert_eq!(tried.borrow().len(), 2);
     }
 
     #[test]

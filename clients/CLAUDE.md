@@ -1004,7 +1004,11 @@ what its platform forced.
   `api_address::fallback_for` therefore derives one when none is stored: the same address with its port swapped between
   8443 and 443 (https only; any other port derives nothing; `PATCHING_AGENT_API_BASE_URL` set derives nothing). It is
   used wherever a stored one is, and for enrolment too (`identity::enroll` through `api_address::enrol_send`): a connect
-  failure or timeout is retried once at the fallback, a TLS or HTTP error answer is not, since the server answered. When
+  failure or timeout is retried once at the fallback, but only at an https address on the same host (`same_server`), because the
+  enrolment token goes with it: a hand-written `http://` or other-host `fallback_api_base_url` is never used for enrolment.
+  An HTTP answer, including a rejection, is not retried, since the server answered. A TLS handshake failure is a connect
+  error in `reqwest`, so a certificate error on 8443 is retried on 443; accepted on purpose, as the retry runs the same
+  certificate checks. When
   the fallback answers, both addresses are stored as after a check-in.
 
 ## Operating-system facts for the vulnerability assessment
