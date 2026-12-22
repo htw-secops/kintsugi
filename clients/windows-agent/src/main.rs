@@ -54,6 +54,7 @@ mod restart_config;
 mod restart_policy;
 mod restart_prompt;
 mod restart_watch;
+mod reserved_storage;
 mod retry_state;
 mod remote_control;
 mod remote_desktop;

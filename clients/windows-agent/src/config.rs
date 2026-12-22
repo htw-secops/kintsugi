@@ -553,6 +553,12 @@ pub fn windows_update_policy_path() -> PathBuf {
     program_data_root().join("windows-update-policy.json")
 }
 
+/// `{ turned_off_at }` while Kintsugi has Windows' reserved storage turned off for an update short of space — see
+/// `reserved_storage`. Written by the service only; read on removal to put it back (IP-1335).
+pub fn reserved_storage_path() -> PathBuf {
+    program_data_root().join("reserved-storage.json")
+}
+
 /// The last Windows install the tray's update card tells people about (`update_notice::Record`), written by the service
 /// only (IP-1278).
 pub fn update_notice_path() -> PathBuf {

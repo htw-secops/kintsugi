@@ -361,6 +361,7 @@ pub fn run(report_to: Option<(&reqwest::blocking::Client, &Config, &str)>) {
             for update in &updates {
                 crate::logging::info(&format!("update pre-download: {:?}: {}", update.state, update.title));
             }
+            crate::reserved_storage::note_download_pass(updates.iter().any(|u| u.state == DownloadState::Blocked(Blocked::LowDisk)));
             if let Some((client, config, serial_number)) = report_to {
                 if let Err(err) = report(client, config, serial_number, &updates) {
                     crate::logging::warn(&format!("could not report the update downloads to the server: {err:#}"));
