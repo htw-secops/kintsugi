@@ -85,13 +85,10 @@ const RESET_SECS: u32 = 86_400;
 const RESTART_DELAYS_MS: [u32; 3] = [60_000, 60_000, 300_000];
 
 /// Whether `sc qfailure`'s output already holds [`RESET_SECS`] and the three restart delays, in that order. Only the
-/// numbers are read, so it does not depend on the language Windows prints the labels in.
+/// numbers (whole words) are read, so it does not depend on the language Windows prints the labels in.
 pub fn failure_actions_current(qfailure: &str) -> bool {
-    let numbers: Vec<u32> = qfailure
-        .split(|c: char| !c.is_ascii_digit())
-        .filter(|part| !part.is_empty())
-        .filter_map(|part| part.parse().ok())
-        .collect();
+    // Whole words only: "QueryServiceConfig2" must not read as a 2.
+    let numbers: Vec<u32> = qfailure.split_whitespace().filter_map(|word| word.parse().ok()).collect();
     let mut expected = vec![RESET_SECS];
     expected.extend_from_slice(&RESTART_DELAYS_MS);
     numbers == expected
