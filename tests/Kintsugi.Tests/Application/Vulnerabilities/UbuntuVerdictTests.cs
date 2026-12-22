@@ -227,6 +227,17 @@ public class UbuntuVerdictTests
     }
 
     [Fact]
+    public async Task AHostWhoseOwnPackageIsNotIgnoredOrDeferred_IsNotFlagged_ByAnotherPackagesStatus()
+    {
+        // jammy: foo ignored, bar pending; noble: foo released. The host has only bar, which Ubuntu may still fix on 22.04.
+        var (reader, host) = ReaderWith("CVE-2026-8", "bar", "Ubuntu:22.04",
+            [Row("CVE-2026-8", "jammy", "ignored", "foo"), Row("CVE-2026-8", "jammy", "pending", "bar"),
+             Row("CVE-2026-8", "noble", "released", "foo", "2.0-1")]);
+
+        Assert.Null((await reader.ForHostAsync(host, "ubuntu", "22.04", [], Ct)).ReleaseUpgrade);
+    }
+
+    [Fact]
     public async Task TheRealCve20249680_Mozjs91On2204_NeedsNoReleaseUpgrade_BecauseNoblesMozjsAreIgnoredToo()
     {
         // Saved real response: firefox is not-affected on jammy and noble, mozjs91 is ignored on jammy and gone on noble,

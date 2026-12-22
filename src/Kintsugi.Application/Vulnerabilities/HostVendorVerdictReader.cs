@@ -139,6 +139,10 @@ public class HostVendorVerdictReader
             var mine = rows.Where(r => r.Release == codename && packages.Contains(r.SourcePackage)).ToList();
             if (mine.Count == 0) continue;
             var chosen = mine.OrderBy(r => Rank(r.Status)).First();
+            // Only a host whose own packages Ubuntu will not fix on this release: Rank puts released, needed and pending
+            // ahead of ignored and deferred, so none of this host's packages is in those states. Without this, another
+            // package of the CVE that the host does not have could meet the rule's check for it.
+            if (chosen.Status is not ("ignored" or "deferred")) continue;
             if (UbuntuRelease.UpgradeThatClears(codename, rows) is { } u)
                 upgrades.Add((new(cve, chosen.Status, u.Status,
                     $"Release upgrade needed: Ubuntu fixed {cve} in {u.Version} but not in {UbuntuRelease.VersionOf(codename)} (status {chosen.Status})"),
