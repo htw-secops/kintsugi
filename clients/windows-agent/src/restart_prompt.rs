@@ -886,8 +886,8 @@ mod tests {
         let told = view_for(&Action::HeadsUp, &notice, &state, 2_000);
         let reminded = view_for(&Action::Notify, &notice, &state, 2_000);
 
-        // The restart is the deadline (7 days after it became necessary) and then the 5-minute countdown.
-        let expected = Some(1_000 + 7 * 86_400 + 5 * 60);
+        // The restart is the deadline itself (7 days after it became necessary); the countdown runs before it.
+        let expected = Some(1_000 + 7 * 86_400);
         assert!(matches!(told, PromptView::Notify { restart_at, heads_up: true, .. } if restart_at == expected), "{told:?}");
         assert!(matches!(reminded, PromptView::Notify { restart_at, heads_up: false, .. } if restart_at == expected), "{reminded:?}");
         assert!(matches!(view_for(&Action::Notify, &standard, &state, 2_000), PromptView::Notify { restart_at: None, .. }));

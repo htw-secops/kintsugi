@@ -829,6 +829,8 @@ impl Agent {
 
         // How the last restart cycle ended, if the server has not been told. Best-effort, like the line above.
         restart_watch::report_to_server(&self.client, &self.config, &self.serial_number);
+        // A PC the restart policy has stopped restarting (three restarts that changed nothing), filed once on Failed Updates.
+        os_update::report_loop_hold(&self.client, &self.config, &self.serial_number);
 
         // An administrator's request for this PC's event log, if one is waiting. Best-effort and
         // read-only: it never fails the check-in, and with nothing pending it is one cheap GET.
@@ -1185,7 +1187,7 @@ impl Agent {
         match queue::restart_decision(true, &crate::presence::logged_on_sessions()) {
             queue::RestartDecision::RestartIn(delay) => {
                 logging::info(&format!("restarting in {delay}s to finish the forced run's Windows update"));
-                if let Err(err) = os_update::restart(delay) {
+                if let Err(err) = os_update::restart(delay, os_update::Origin::Policy) {
                     logging::error(&format!("could not restart after the forced run's Windows update: {err:#}"));
                 }
             }
@@ -1271,7 +1273,7 @@ impl Agent {
         match queue::restart_decision(true, &sessions) {
             queue::RestartDecision::RestartIn(delay) => {
                 logging::info(&format!("restarting in {delay}s to finish the Windows update installed with nobody logged on"));
-                if let Err(err) = os_update::restart(delay) {
+                if let Err(err) = os_update::restart(delay, os_update::Origin::Policy) {
                     logging::error(&format!("could not restart after the Windows update installed with nobody logged on: {err:#}"));
                 }
             }
@@ -1454,7 +1456,8 @@ impl crate::server_patch::Steps for WindowsServerRun<'_> {
     }
 
     fn restart(&mut self) -> bool {
-        match os_update::restart(SERVER_RUN_RESTART_DELAY_SECS) {
+        // Not the restart policy's: a server patch run orders its own, so the loop guard neither counts nor refuses it.
+        match os_update::restart(SERVER_RUN_RESTART_DELAY_SECS, os_update::Origin::Person) {
             Ok(()) => true,
             Err(err) => {
                 logging::error(&format!("server patch run: could not restart: {err:#}"));
@@ -1595,6 +1598,9 @@ impl RequestHandler for Agent {
         // administrator asking for the PC's Windows updates now asks for its upgrade too. Here, where both the tray's poll
         // and the unattended one collect it, and in the service, which owns the state file. Only the pause: the upgrade
         // still waits for everything else `feature_update::decide` and its host checks wait for.
+        if feature_update_requested(&runs) {
+            os_update::clear_loop_hold();
+        }
         if feature_update_requested(&runs) && crate::feature_update::lift_retry_pause() {
             self.feature_update_now = true;
         }
@@ -1653,7 +1659,8 @@ impl RequestHandler for Agent {
     }
 
     fn restart_host(&mut self, delay_seconds: u64) -> Result<()> {
-        os_update::restart(delay_seconds)
+        // The service answers `queue::RequestKind::Restart` (a forced run's restart, decided by `queue::restart_decision`).
+        os_update::restart(delay_seconds, os_update::Origin::Policy)
     }
 
     /// Every session on the host, read from session 0 — the service is the one place that can see
@@ -1902,6 +1909,8 @@ pub fn run_loop(shutdown: Arc<AtomicBool>) {
     let mut next_forced_poll_at = now_epoch() + UNATTENDED_FORCED_POLL_INTERVAL;
     // The restart policy and the tray's prompt requests have a thread of their own, so a long check-in or patch
     // above cannot hold up a person's "I'm busy".
+    // A restart loop guard that held on a build the PC has since moved off (an update installed while the service was down).
+    os_update::clear_loop_hold_if_build_changed();
     restart_watch::spawn_worker(shutdown.clone());
     // Readings run on threads of their own, one at a time, so nothing below waits for Windows' location service.
     let mut location_scheduler = crate::location::Scheduler::default();

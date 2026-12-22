@@ -12,8 +12,8 @@
 //!    restart silently. Allowed even while snoozed: asleep is the point of "tonight".
 //! 2. **Notify.** Otherwise a prompt: Restart now, or Snooze (1h, 4h, tonight), at most once per
 //!    `reminder_minutes`. A restart or shutdown the person does themselves ends the cycle.
-//! 3. **Deadline** `deadline_hours` after `required_at`: a final warning for `final_warning_minutes`, then a
-//!    countdown of `countdown_minutes` that cannot be dismissed, then the restart.
+//! 3. **Deadline** `deadline_hours` after `required_at`: the restart. The final warning appears `final_warning_minutes`
+//!    before it, and a countdown that cannot be dismissed runs for its last `countdown_minutes`.
 //! 4. **Never during a call or presentation** (`defer_during_calls`): when the deadline arrives in one, the
 //!    deadline moves once by `call_grace_minutes`; after that the schedule runs regardless.
 //! 5. **One "I'm busy" extension** of `busy_extension_hours` per cycle (none when it is 0), refused once used or once the
@@ -23,7 +23,8 @@
 //! 7. **Excluded** hosts (servers, meeting rooms) get nothing: no prompt and no restart.
 //!
 //! Every number is a field of [`RestartPolicy`]; its `Default` holds the agreed values and is replaced by the
-//! server's policy later. Feature upgrades are not part of this policy.
+//! server's policy later. A staged feature upgrade is a pending restart like any other and is restarted by this policy on the
+//! same schedule.
 //!
 //! Times are Unix seconds. `local_minute_of_day` is the device's local time (0..1440), supplied by the
 //! caller, because quiet hours are the person's night and not UTC's.
@@ -355,21 +356,22 @@ impl RestartPolicy {
                 due = self.deadline(state);
             }
         }
-        // Once: the deadline, or the end of its countdown, arrived in a call or a presentation.
-        // The grace counts from now when that is later than the deadline, so it is always the full length.
-        if input.now >= due && in_call && !state.call_grace_used {
+        // Once: the countdown was about to start (or is running) in a call or a presentation. The grace counts from
+        // now when that is later than the countdown's start, so it is always the full length.
+        let countdown = i64::from(self.countdown_minutes) * MINUTE;
+        if input.now >= due - countdown && in_call && !state.call_grace_used {
             state.call_grace_used = true;
-            state.late_seconds += input.now - due;
+            state.late_seconds += input.now - (due - countdown);
             due = self.deadline(state);
         }
 
-        let countdown = i64::from(self.countdown_minutes) * MINUTE;
-        if input.now >= due + countdown {
+        // The restart is at the deadline itself; the countdown runs for its last minutes, the final warning before that.
+        if input.now >= due {
             state.restart_issued = Some(Method::Forced);
             return decision(Action::ForceRestart);
         }
-        if input.now >= due {
-            return decision(Action::Countdown { restart_at: due + countdown });
+        if input.now >= due - countdown {
+            return decision(Action::Countdown { restart_at: due });
         }
         if input.now >= due - i64::from(self.final_warning_minutes) * MINUTE {
             return decision(Action::FinalWarning { restart_at: due });
@@ -402,9 +404,9 @@ impl RestartPolicy {
         decision(Action::Notify)
     }
 
-    /// When the restart will happen if nothing intervenes: the deadline, and then the countdown.
+    /// When the restart will happen if nothing intervenes: the deadline. The countdown runs before it.
     pub fn restart_time(&self, state: &RestartState) -> i64 {
-        self.deadline(state) + i64::from(self.countdown_minutes) * MINUTE
+        self.deadline(state)
     }
 
     /// Whether the reminders name the time of the restart: for an advance-notice host.
@@ -437,7 +439,7 @@ impl RestartPolicy {
         if state.extension_used {
             return Err(ExtensionRefused::AlreadyUsed);
         }
-        if state.outcome.is_some() || now >= self.deadline(state) {
+        if state.outcome.is_some() || now >= self.deadline(state) - i64::from(self.countdown_minutes) * MINUTE {
             return Err(ExtensionRefused::TooLate);
         }
         state.extension_used = true;
@@ -580,45 +582,50 @@ mod tests {
 
         assert_eq!(p.step(&mut state, &inputs(due - 31 * MINUTE)).action, Action::Nothing);
         assert_eq!(p.step(&mut state, &inputs(due - 29 * MINUTE)).action, Action::FinalWarning { restart_at: due });
-        assert_eq!(p.step(&mut state, &inputs(due + MINUTE)).action, Action::Countdown { restart_at: due + 5 * MINUTE });
-        assert_eq!(p.step(&mut state, &inputs(due + 5 * MINUTE)).action, Action::ForceRestart);
+        assert_eq!(p.step(&mut state, &inputs(due - 4 * MINUTE)).action, Action::Countdown { restart_at: due });
+        assert_eq!(p.step(&mut state, &inputs(due)).action, Action::ForceRestart, "the restart is at the deadline itself");
 
         let ended = Inputs { ended: Some(UserEnd::Restart), ..inputs(due + 10 * MINUTE) };
         p.step(&mut state, &ended);
         assert_eq!(p.report(&state).method, Some(Method::Forced), "a restart this agent ordered is forced, not the person's");
     }
 
-    /// Camera or microphone in use at the deadline: one 30-minute grace, then the restart.
+    /// Camera or microphone in use when the countdown would start: one 30-minute grace, then the schedule runs regardless.
     #[test]
-    fn a_call_at_the_deadline_gets_one_grace_and_then_the_schedule_runs_regardless() {
+    fn a_call_when_the_countdown_would_start_gets_one_grace_and_then_the_schedule_runs_regardless() {
         let p = policy();
         let mut state = RestartState::new(REQUIRED_AT);
         let due = deadline();
         let in_call = |now| Inputs { in_call_or_presenting: true, ..inputs(now) };
 
         p.step(&mut state, &inputs(REQUIRED_AT));
-        assert_eq!(p.step(&mut state, &in_call(due)).action, Action::FinalWarning { restart_at: due + 30 * MINUTE }, "the deadline moved, not the restart");
+        assert_eq!(p.step(&mut state, &in_call(due - 5 * MINUTE)).action, Action::Notify, "held: no countdown, the warning is 30 minutes off again");
         assert!(state.call_grace_used);
-        assert_eq!(p.step(&mut state, &in_call(due + 29 * MINUTE)).action, Action::FinalWarning { restart_at: due + 30 * MINUTE });
+        assert_eq!(p.deadline(&state), due + 30 * MINUTE, "the restart moved by the grace");
+        assert_eq!(p.step(&mut state, &in_call(due)).action, Action::FinalWarning { restart_at: due + 30 * MINUTE });
+        assert_eq!(p.step(&mut state, &in_call(due + 24 * MINUTE)).action, Action::FinalWarning { restart_at: due + 30 * MINUTE });
         // The grace is over and the call goes on: the countdown starts, and the restart follows it.
-        assert_eq!(p.step(&mut state, &in_call(due + 31 * MINUTE)).action, Action::Countdown { restart_at: due + 35 * MINUTE });
-        assert_eq!(p.step(&mut state, &in_call(due + 36 * MINUTE)).action, Action::ForceRestart);
+        assert_eq!(p.step(&mut state, &in_call(due + 26 * MINUTE)).action, Action::Countdown { restart_at: due + 30 * MINUTE });
+        assert_eq!(p.step(&mut state, &in_call(due + 30 * MINUTE)).action, Action::ForceRestart);
         assert_eq!(p.report(&state).call_grace_used, true);
     }
 
-    /// A call that starts during the countdown still gets the full grace, counted from now, not from the old deadline.
+    /// A call that starts during the countdown still gets the full grace, counted from the countdown's start and then from now.
     #[test]
-    fn the_call_grace_counts_from_now_when_the_call_starts_after_the_deadline() {
+    fn the_call_grace_counts_from_now_when_the_call_starts_after_the_countdown_began() {
         let p = policy();
         let mut state = RestartState::new(REQUIRED_AT);
         let due = deadline();
         let in_call = |now| Inputs { in_call_or_presenting: true, ..inputs(now) };
 
         p.step(&mut state, &inputs(REQUIRED_AT));
-        assert!(matches!(p.step(&mut state, &inputs(due + 4 * MINUTE)).action, Action::Countdown { .. }));
-        let now = due + 4 * MINUTE + 30;
-        assert_eq!(p.step(&mut state, &in_call(now)).action, Action::FinalWarning { restart_at: now + 30 * MINUTE });
-        assert_eq!(p.step(&mut state, &in_call(now + 29 * MINUTE)).action, Action::FinalWarning { restart_at: now + 30 * MINUTE });
+        assert!(matches!(p.step(&mut state, &inputs(due - 2 * MINUTE)).action, Action::Countdown { .. }));
+        let now = due - MINUTE;
+        // 4 minutes into the countdown: the restart moves by those 4 minutes and the 30 of grace.
+        assert_eq!(p.step(&mut state, &in_call(now)).action, Action::Notify);
+        assert_eq!(p.deadline(&state), now + 35 * MINUTE);
+        assert_eq!(p.step(&mut state, &in_call(now + 6 * MINUTE)).action, Action::FinalWarning { restart_at: now + 35 * MINUTE });
+        assert_eq!(p.step(&mut state, &in_call(now + 29 * MINUTE)).action, Action::FinalWarning { restart_at: now + 35 * MINUTE });
         assert!(matches!(p.step(&mut state, &in_call(now + 31 * MINUTE)).action, Action::Countdown { .. }));
     }
 
@@ -634,8 +641,8 @@ mod tests {
         // Without the extension, the countdown and the restart follow as usual.
         let mut state = RestartState::new(REQUIRED_AT);
         p.step(&mut state, &inputs(now));
-        assert!(matches!(p.step(&mut state, &inputs(now + 31 * MINUTE)).action, Action::Countdown { .. }));
-        assert_eq!(p.step(&mut state, &inputs(now + 36 * MINUTE)).action, Action::ForceRestart);
+        assert!(matches!(p.step(&mut state, &inputs(now + 26 * MINUTE)).action, Action::Countdown { .. }));
+        assert_eq!(p.step(&mut state, &inputs(now + 30 * MINUTE)).action, Action::ForceRestart);
     }
 
     #[test]
@@ -645,8 +652,8 @@ mod tests {
         let due = deadline();
 
         p.step(&mut state, &inputs(REQUIRED_AT));
-        let in_call = Inputs { in_call_or_presenting: true, ..inputs(due) };
-        assert_eq!(p.step(&mut state, &in_call).action, Action::Countdown { restart_at: due + 5 * MINUTE });
+        let in_call = Inputs { in_call_or_presenting: true, ..inputs(due - MINUTE) };
+        assert_eq!(p.step(&mut state, &in_call).action, Action::Countdown { restart_at: due });
         assert!(!state.call_grace_used);
     }
 
@@ -666,7 +673,8 @@ mod tests {
         assert!(p.report(&state).extension_used);
 
         let mut late = RestartState::new(REQUIRED_AT);
-        assert_eq!(p.request_busy_extension(&mut late, due), Err(ExtensionRefused::TooLate), "the countdown has started");
+        assert_eq!(p.request_busy_extension(&mut late, due - 5 * MINUTE), Err(ExtensionRefused::TooLate), "the countdown has started");
+        assert_eq!(p.request_busy_extension(&mut late, due - 5 * MINUTE - 1), Ok(due + DAY), "a second before it, there is still time");
         let mut finished = RestartState::new(REQUIRED_AT);
         finished.outcome = Some(Method::User);
         assert_eq!(p.request_busy_extension(&mut finished, due - HOUR), Err(ExtensionRefused::TooLate));
@@ -791,10 +799,10 @@ mod tests {
         let due = p.deadline(&state);
 
         assert_eq!(due, REQUIRED_AT + 7 * DAY, "the department's own deadline");
-        assert_eq!(p.restart_time(&state), due + 5 * MINUTE);
+        assert_eq!(p.restart_time(&state), due, "the countdown runs before the deadline, not after it");
         assert!(matches!(p.step(&mut state, &inputs(due - 10 * MINUTE)).action, Action::FinalWarning { .. }));
-        assert!(matches!(p.step(&mut state, &inputs(due + MINUTE)).action, Action::Countdown { .. }));
-        assert_eq!(p.step(&mut state, &inputs(due + 5 * MINUTE)).action, Action::ForceRestart);
+        assert!(matches!(p.step(&mut state, &inputs(due - 3 * MINUTE)).action, Action::Countdown { .. }));
+        assert_eq!(p.step(&mut state, &inputs(due)).action, Action::ForceRestart);
     }
 
     #[test]
@@ -816,5 +824,32 @@ mod tests {
         assert_eq!(Treatment::parse("advance-notice"), Treatment::AdvanceNotice);
         assert_eq!(Treatment::parse("exempt"), Treatment::Exempt);
         assert_eq!(Treatment::parse("something new"), Treatment::Standard, "an unknown word is the standard policy, never a skip");
+    }
+
+    /// One hour in total: a notice at the start, the final warning at T-30, the countdown from T-5, the restart at T.
+    #[test]
+    fn an_hour_in_total_with_a_30_minute_warning_and_a_5_minute_countdown_before_the_restart() {
+        let p = RestartPolicy { deadline_hours: 1, final_warning_minutes: 30, countdown_minutes: 5, ..policy() };
+        let mut state = RestartState::new(REQUIRED_AT);
+        let t = |minutes: i64| inputs(REQUIRED_AT + minutes * MINUTE);
+
+        assert_eq!(p.step(&mut state, &t(0)).action, Action::Notify, "the notice");
+        assert_eq!(p.step(&mut state, &t(29)).action, Action::Nothing, "reminded recently");
+        assert_eq!(p.step(&mut state, &t(30)).action, Action::FinalWarning { restart_at: REQUIRED_AT + HOUR });
+        assert_eq!(p.step(&mut state, &t(54)).action, Action::FinalWarning { restart_at: REQUIRED_AT + HOUR });
+        assert_eq!(p.step(&mut state, &t(55)).action, Action::Countdown { restart_at: REQUIRED_AT + HOUR });
+        assert_eq!(p.step(&mut state, &t(59)).action, Action::Countdown { restart_at: REQUIRED_AT + HOUR });
+        assert_eq!(p.step(&mut state, &t(60)).action, Action::ForceRestart);
+        assert_eq!(p.restart_time(&RestartState::new(REQUIRED_AT)), REQUIRED_AT + HOUR);
+    }
+
+    /// A final warning shorter than the countdown has no phase of its own: the countdown starts first.
+    #[test]
+    fn a_final_warning_shorter_than_the_countdown_is_simply_skipped() {
+        let p = RestartPolicy { deadline_hours: 1, final_warning_minutes: 5, countdown_minutes: 10, ..policy() };
+        let mut state = RestartState::new(REQUIRED_AT);
+        p.step(&mut state, &inputs(REQUIRED_AT));
+        assert_eq!(p.step(&mut state, &inputs(REQUIRED_AT + 49 * MINUTE)).action, Action::Nothing);
+        assert_eq!(p.step(&mut state, &inputs(REQUIRED_AT + 50 * MINUTE)).action, Action::Countdown { restart_at: REQUIRED_AT + HOUR });
     }
 }

@@ -523,6 +523,12 @@ pub fn feature_update_state_path() -> PathBuf {
     program_data_root().join("feature-update.json")
 }
 
+/// How many times the restart policy has restarted this PC for the same pending update, and whether it has stopped — see
+/// `os_update::LoopState`. Written by the service only.
+pub fn restart_loop_path() -> PathBuf {
+    program_data_root().join("restart-loop.json")
+}
+
 /// A PC Windows Update offers no feature upgrade: what Windows' verdict said and what was done about it — see
 /// `feature_repair`. Written by the service only.
 pub fn feature_upgrade_repair_path() -> PathBuf {

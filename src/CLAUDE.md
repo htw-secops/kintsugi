@@ -3015,6 +3015,10 @@ whether a call or presentation holds a restart back once. The values and their l
 `AdminSettingsController` (`[RequireAdminSession]`, outside nginx's agent regex), which saves the policy and replaces
 its department rules in one request. The agent can read none of it and write nothing.
 
+**The restart happens at the deadline itself** (the next Windows agent): the final warning and the countdown run in the
+minutes before it, instead of the countdown starting at the deadline. With a 1-hour deadline, a 30-minute warning and a
+5-minute countdown a PC restarts one hour after its updates finish; an older agent keeps the old timing (65 minutes).
+
 **`MaxUptimeDays` makes a PC up too long need a restart** (0, the default and the migration's value, is off; at most 90).
 It is set apart from the numbers (`SetMaxUptimeDays`, like `SetRollout`), because it decides what starts a restart rather
 than how one goes, and is off until set because on the day it is switched on most of the fleet is already past a week. It
