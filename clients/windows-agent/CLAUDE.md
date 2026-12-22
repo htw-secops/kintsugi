@@ -780,12 +780,15 @@ decision (1 Dec 2026).
   "Windows setup is already running on this PC". A process listing that fails waits too. Nothing of this agent's is running at that
   point (a setup it started earlier is `Stage::Running`, which `tick` handles), so the list of its own pids is empty there.
 - **After a REPAIRED, the pending Windows updates install at once** (IP-1334): `repair_install::tick` returns true on the tick
-  whose restart recorded the repair as having taken (an upgrade does not count), and `service::tick_repair_install` then
-  searches and runs the silent pass's own entry point, `install_windows_updates_without_restart`, under the pass's own hold
-  (`install_straight_after_repair`: no identity, a server or a waiting self-update stands it down). No card is shown, as the
-  silent pass shows none. That entry installs only updates Windows says never restart, so a cumulative update that restarts is
-  still the tray cycle's or the nobody-logged-on pass's, in the same hour when nobody is logged on (IP-1273 items 1 and 11 pressed
-  Patch now by hand for it).
+  whose restart recorded the repair as having taken (an upgrade does not count), and `service::tick_repair_install` then runs
+  `install_os_updates_after_repair`: a search, and if anything is pending `RequestHandler::install_os_updates`, the install a collected
+  Windows forced run does. It keeps the PC awake, puts priority updates first, repairs and retries a failure, reports either outcome
+  and never takes a feature upgrade, so the feature upgrade tick after it runs as usual. **It never orders a restart**: the restart
+  policy does that on its hourly schedule (`reboot_pending` stays true). A restart refusal or a failure that left a restart is only
+  logged. It runs only where the silent pass would (`install_straight_after_repair`: an identity, not a server, no self-update
+  waiting) and never in maintenance mode. The tray's update progress card shows, as for any install: it is progress, not a warning.
+  (The first version used the silent pass's no-restart entry point, which never installs the cumulative update items 1 and 11 were
+  about, and used up the pass's one try per revision.)
 - **What waits.** Windows update installs (`blocks_updates`) and self-update (`busy`) wait while setup runs or is
   staged. A service restart would lose setup's result, and an update would fight it.
 - **How it ends.** After the restart, `InstallDate` decides: an in-place install resets it. Unchanged means Windows
@@ -1887,9 +1890,8 @@ The `REPAIR_BLOCKED` text says "It runs on the metered connection once it has wa
 **A restart that wusa asked for is not lost with a later failure.** wusa's 3010 means installed, restart wanted. If the install after it then fails, the `NEEDS_REPAIR` text carries `os_update::REBOOT_REQUIRED_MARKER` (and so does a failure of the second `.msu` after the first one's 3010, through `install_all`), which `os_update::failure_needs_restart` reads, so a forced run still restarts the host; the registry's own pending-restart keys report it to the server either way.
 
 **A second 0x80240034 for one update clears the download cache and tries again at once** (IP-1334,
-`os_update::retry_after_repeated_download_failure`, `DownloadFailures`). `download-failures.json` keeps, per update title (the install
-script prints no id for a failed download), the last download failure's code and time. A `download result code N, 0x80240034: <title>`
-line whose previous failure, within three days, had the same code runs `run_clear_download_cache` and the install once more, for the
+`os_update::retry_after_repeated_download_failure`, `DownloadFailures`). `download-failures.json` keeps, per update id, the last download failure's code and time, read from the install script's own
+`download failed <id> 0x<code>` line (beside the unchanged `download result code` one the server classifies). A 0x80240034 line whose previous failure, within three days, had the same code runs `run_clear_download_cache` and the install once more, for the
 ordinary install (`install_and_repair`, after `repair_for` finds nothing) and for a feature upgrade (`install_feature_upgrade`, inside
 its running mark). The first one is retried the ordinary way; once cleared, the same run of failures does not clear again, and a gap of
 three days makes the next a first. 0x80240034 is not in `DOWNLOAD_CACHE_CODES` on purpose: only the repeat clears. Evidence: a feature
@@ -1899,7 +1901,7 @@ upgrade failed to download twice with it on a healthy PC and clearing `SoftwareD
 says a restart is required, `run_install` saves `pending-after-restart.json` (`restarting_updates_in`: the ids and KBs of the updates that
 restart, from `installed update <id> restart=<n> kb=<KBs>` lines the install script now prints; the build; the time; never a Defender
 definitions update, which keeps its id and is offered every day). At the first check-in after a later boot, if the search (which now
-prints `ID=` for every update it offers) lists any of those ids again and the build has not moved, it rolled back: the newest
+prints `ID=` for every update it offers) lists any of those ids again and the build has not moved, it rolled back (a feature upgrade's id is left out: `feature_update` reports its own): the newest
 `CbsPersist_*.log` and the last 4 MB of `CBS.log` are read as plain files (`cbs_failure_in`: the last `Failed execution of queue item
 Installer: <name> (` and the first HRESULT in its line or the next) and "<KB> rolled back at restart: Windows' '<installer>' step failed
 (<HRESULT>)." is filed under `OS_FAILURE_APPLICATION_NAME` (or "...; the CBS log names no failing step."). `rolled-back-updates.json`

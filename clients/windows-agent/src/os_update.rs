@@ -127,7 +127,11 @@ function Write-UpdateResults($phase, $updates, $results) {
     for ($i = 0; $i -lt $updates.Count; $i++) {
         $r = $results.GetUpdateResult($i)
         Write-Output ("{0} result code {1}, 0x{2:X8}: {3}" -f $phase, $r.ResultCode, $r.HResult, $updates.Item($i).Title)
-        if ($r.ResultCode -ne 2 -and $r.ResultCode -ne 3) { $script:failed++ }
+        if ($r.ResultCode -ne 2 -and $r.ResultCode -ne 3) {
+            $script:failed++
+            # The failed download's id, for `os_update::download_failures_in`; the line above keeps its format for the server.
+            if ($phase -eq 'download') { Write-Output ("download failed {0} 0x{1:X8}" -f $updates.Item($i).Identity.UpdateID, $r.HResult) }
+        }
         # For `os_update::restarting_updates_in`: which updates went in, whether each restarts, and their KB numbers.
         elseif ($phase -eq 'install') {
             $u = $updates.Item($i)
@@ -186,6 +190,7 @@ foreach ($update in $toInstall) {
     } catch {
         $script:failed++
         Write-Output ("download result code 0, 0x{0:X8}: {1}" -f $_.Exception.HResult, $update.Title)
+        Write-Output ("download failed {0} 0x{1:X8}" -f $update.Identity.UpdateID, $_.Exception.HResult)
     }
 }
 
@@ -870,7 +875,7 @@ const REPEATED_DOWNLOAD_CODE: &str = "0x80240034";
 /// How long a download failure is remembered: a second 0x80240034 for the same update within three days is "repeated".
 const REPEATED_DOWNLOAD_WINDOW_SECS: u64 = 3 * 24 * 60 * 60;
 
-/// The last download failure of each update, by title (the install script prints no id for a failed download), kept in
+/// The last download failure of each update, by update id (the install script's `download failed <id> <code>` line), kept in
 /// `download-failures.json` so the next install can tell a repeat from a first.
 #[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct DownloadFailures {
@@ -919,17 +924,17 @@ impl DownloadFailures {
     }
 }
 
-/// The download failures in an install's output: one `(code, title)` per "download result code 4, 0x80240034: <title>" line,
-/// the code lower case. The first such line may carry the failure's own prefix, so the text is searched, not anchored.
+/// The download failures in an install's output: one `(code, update id)` per `download failed <id> 0x<8 hex>` line, the code
+/// lower case. The line is the script's own, beside the unchanged `download result code` one the server classifies. The first
+/// such line may carry the failure's own prefix, so the text is searched, not anchored.
 fn download_failures_in(text: &str) -> Vec<(String, String)> {
-    const MARK: &str = "download result code ";
+    const MARK: &str = "download failed ";
     text.lines()
         .filter_map(|line| {
-            let rest = &line[line.find(MARK)? + MARK.len()..];
-            let hex = rest.find("0x")?;
-            let code = rest.get(hex..hex + 10).filter(|code| code[2..].bytes().all(|b| b.is_ascii_hexdigit()))?;
-            let title = rest[hex + 10..].strip_prefix(':')?.trim();
-            (!title.is_empty()).then(|| (code.to_ascii_lowercase(), title.to_string()))
+            let mut words = line[line.find(MARK)? + MARK.len()..].split_whitespace();
+            let (id, code) = (words.next()?, words.next()?);
+            let valid = is_update_id(id) && code.len() == 10 && code.starts_with("0x") && code[2..].bytes().all(|b| b.is_ascii_hexdigit());
+            valid.then(|| (code.to_ascii_lowercase(), id.to_ascii_lowercase()))
         })
         .collect()
 }
@@ -1768,20 +1773,20 @@ mod tests {
         assert!(parse_search_output("COUNT=0\nRESULT=2\n").offered_ids.is_empty());
     }
 
-    const DOWNLOAD_FAILED: &str = "the Windows Update install exited with exit code: 1: download result code 4, 0x80240034: Windows 11, version 26H2\nfailed 1 of 1 update(s)";
+    const DOWNLOAD_FAILED: &str = "the Windows Update install exited with exit code: 1: download result code 4, 0x80240034: Windows 11, version 26H2\ndownload failed 7a3c0d6e-1f2b-4c5d-8e9f-0a1b2c3d4e5f 0x80240034\nfailed 1 of 1 update(s)";
     const T0: u64 = 1_800_000_000;
     const THREE_DAYS: u64 = REPEATED_DOWNLOAD_WINDOW_SECS;
 
     #[test]
     fn download_failures_are_read_from_the_install_output() {
-        assert_eq!(download_failures_in(DOWNLOAD_FAILED), vec![("0x80240034".to_string(), "Windows 11, version 26H2".to_string())]);
-        let two = "download result code 4, 0x8024200D: Update A (KB1)\nskipped feature upgrade: x\ndownload result code 0, 0x80240034: Update B\ninstall result code 4, 0x80240034: Update C";
+        assert_eq!(download_failures_in(DOWNLOAD_FAILED), vec![("0x80240034".to_string(), ID_A.to_string())]);
+        let two = format!("download result code 4, 0x8024200D: Update A\ndownload failed {ID_B} 0x8024200D\nskipped feature upgrade: x\ndownload failed {ID_C} 0x80240034\ninstall result code 4, 0x80240034: Update C");
         assert_eq!(
-            download_failures_in(two),
-            vec![("0x8024200d".to_string(), "Update A (KB1)".to_string()), ("0x80240034".to_string(), "Update B".to_string())],
-            "install lines are not download failures"
+            download_failures_in(&two),
+            vec![("0x8024200d".to_string(), ID_B.to_string()), ("0x80240034".to_string(), ID_C.to_string())],
+            "the old title lines and install lines are not read"
         );
-        assert!(download_failures_in("download result code 4, 0x8024: no code\ndownload result code 4, 0x80240034:").is_empty());
+        assert!(download_failures_in(&format!("download failed {ID_A} 0x8024\ndownload failed not-an-id 0x80240034\ndownload failed")).is_empty());
     }
 
     /// IP-1334: the first 0x80240034 clears nothing; the second for the same update within three days does; after three days it is a first.
