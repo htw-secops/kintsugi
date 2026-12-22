@@ -2261,7 +2261,7 @@ a `LogCollection` carrying `LogCollection.RepairInstallAction` (the investigatio
 (automatic: Windows Update offers nothing although Windows is behind)", when: a `Windows` run was **collected** at least 24
 hours ago and after the baseline date, and a later scan (`WuScanAtUtc`) still found 0; nothing on the PC explains it (a WSUS
 server, a quality-update deferral, a pause); no feature upgrade is offered or installing (it moves the build by itself); and no
-repair install was requested for it in 14 days. It runs only while Device Investigation is on and **Reinstall Windows** is on,
+repair install was requested for it in 14 days; and no log collection is open for it (one open collection per PC; the next pass, 15 minutes later, tries again). It runs only while Device Investigation is on and **Reinstall Windows** is on,
 the administrator's one switch for automatic repair installs. It is a separate request from the Patch now, and both can
 come from one pass.
 

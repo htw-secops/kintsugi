@@ -181,6 +181,12 @@ public class ChaseBehindWindowsHostsCommandHandler : IRequestHandler<ChaseBehind
             return false;
         }
 
+        // One open collection per PC, as the investigation ladder and Collect logs keep it: try again next pass.
+        if (await _collections.GetOpenForHostAsync(host.Id, cancellationToken) is { } open && open.IsActiveAt(now))
+        {
+            return false;
+        }
+
         return !await _collections.HasRepairInstallSinceAsync(host.Id, now - ChaseBehindWindowsHostsCommand.RepairInstallInterval, cancellationToken);
     }
 
