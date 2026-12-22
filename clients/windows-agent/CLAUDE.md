@@ -1097,16 +1097,23 @@ say the rest; what is easy to break:
 - **More room for an update that is short of space (IP-1335).** Three additions, from IP-1273 item 9 (a PC short of room got
   about 3 GB from Windows' own leftovers and 5.6 GB from turning reserved storage off; another went from 10.3 to 36.2 GB):
   - **Reserved storage** (`reserved_storage.rs`, after the hour's pre-download). When an update is held for space (the
-    pre-download's `Blocked::LowDisk` this pass, or the `repair-short-of-space` marker) and `DISM /Online
+    pre-download's `Blocked::LowDisk` this pass, or the repair's request below) and `DISM /Online
     /Get-ReservedStorageState` says it is on, `DISM /Online /Set-ReservedStorageState /State:Disabled` (System32, fixed
     arguments) turns it off and `reserved-storage.json` `{ turned_off_at }` records it. It goes back on (`/State:Enabled`) at
-    the first check-in with no low-disk hold and no marker, after 7 days at most, and on removal (`self_removal::run`).
+    once what it was off for is over (below), after 7 days at most, and on removal (`self_removal::run`).
     **Only what Kintsugi turned off**: no record, no change. DISM refusing (servicing pending) is logged and tried again next
     hour, not a failure. Never on a server. `decide` is pure and tested; DISM's reserved-storage calls were **not run off
-    Windows**. Note "no low-disk hold" is the card's test for "installed": once the clean-up frees 10 GB the pre-download goes
-    ahead and the next check-in puts reserved storage back, possibly before the update has installed.
+    Windows**. **"Installed" is not "no low-disk hold"** (review, findings 1 to 3): freeing room lifts the drive over 10 GB, so
+    the update is then merely Ready. The record keeps the ids of the updates held for space (`held_ids`), and it comes back
+    on only when none of them is in this hour's *finished* pre-download list (`begin_pass` clears it at the start, so a pass
+    that times out is "unknown" and changes nothing) and `os_update::reboot_pending()` is false, or at 7 days. The repair's
+    shortage is its own request file, `reserved-storage-request`, written by `update_repair::mark_short_of_space` and removed
+    by `clear_gave_up`: never `repair-short-of-space`, which `disk_cleanup::run_live` deletes every run.
   - **`C:\$WinREAgent`** is removed by the script once its newest file is over a day old (a Windows RE update writes there),
-    through `Remove-Safely` and never through a junction.
+    through `Remove-Safely` and never through a junction. **Before `takeown /R` and `icacls /T`, for it and for the upgrade
+    leftovers** (`Get-UnsafeToTakeOver`, review finding 4): the folder and every directory under it must not be a reparse
+    point (walked without descending into one) and its owner must be SYSTEM, TrustedInstaller or Administrators, else it is
+    skipped with the reason in the output. A folder a standard user made at the drive root is owned by them.
   - **A 5-minute limit per step**: each `Measure-Bytes` call and each removal loop (`Remove-Junk`, Downloads, `$WinREAgent`)
     stops at `$stepLimitSeconds` (300) on a `Stopwatch`, prints "stopped after 5 minutes" and lists it in the result's
     `stoppedSteps`. A single `rd /s /q` already running is not interrupted. The script's own 60-minute budget is unchanged.

@@ -559,6 +559,13 @@ pub fn reserved_storage_path() -> PathBuf {
     program_data_root().join("reserved-storage.json")
 }
 
+/// Exists while the component-store repair is short of space (`update_repair::mark_short_of_space`) until an install goes
+/// through (`clear_gave_up`): asks `reserved_storage` to keep reserved storage off. Not `repair-short-of-space`, which the
+/// disk clean-up deletes every run (IP-1335).
+pub fn reserved_storage_request_path() -> PathBuf {
+    program_data_root().join("reserved-storage-request")
+}
+
 /// The last Windows install the tray's update card tells people about (`update_notice::Record`), written by the service
 /// only (IP-1278).
 pub fn update_notice_path() -> PathBuf {

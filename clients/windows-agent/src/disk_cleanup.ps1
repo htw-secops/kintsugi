@@ -81,6 +81,34 @@ function Measure-Bytes {
     return $sum
 }
 
+# Why a Windows-owned folder must NOT be taken over with takeown /R and icacls /T, or $null when it may be (IP-1335 review,
+# finding 4). Both recurse and, run as SYSTEM, a junction inside a folder a standard user made at the drive root would send
+# them anywhere. So: the folder, and every directory under it, must not be a reparse point (walked without descending into
+# one), and the folder's owner must be SYSTEM, TrustedInstaller or BUILTIN\Administrators, which a user's own folder is not.
+# Anything that cannot be read, or not walked inside the step limit, is refused.
+function Get-UnsafeToTakeOver {
+    param([string]$Path)
+    try {
+        $sid = (Get-Acl -LiteralPath $Path -ErrorAction Stop).GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+    } catch { return "its owner could not be read" }
+    $trusted = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
+    if ($trusted -notcontains $sid) { return "its owner is $sid, not SYSTEM, TrustedInstaller or Administrators" }
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+    $stack = New-Object System.Collections.Generic.Stack[System.IO.DirectoryInfo]
+    $root = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    if (-not ($root -is [System.IO.DirectoryInfo])) { return "it is not a folder" }
+    $stack.Push($root)
+    while ($stack.Count -gt 0) {
+        if ($clock.Elapsed.TotalSeconds -gt $stepLimitSeconds) { return "it could not be checked for links in 5 minutes" }
+        $dir = $stack.Pop()
+        if ($dir.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { return "$($dir.FullName) is a junction or link" }
+        try { $children = @(Get-ChildItem -LiteralPath $dir.FullName -Directory -Force -ErrorAction Stop) }
+        catch { return "$($dir.FullName) could not be listed" }
+        foreach ($child in $children) { $stack.Push($child) }
+    }
+    return $null
+}
+
 # Deletes one item without following a junction or link: a link is removed itself, and a folder goes through
 # rd /s /q, which removes a nested junction itself and never what it points at. The path reaches cmd through
 # an environment variable, which cmd expands once and never again, so a file name holding %...% or & is only
@@ -247,6 +275,8 @@ try {
                 Write-Output "KEEPING $leftover -- an OS setup is running ($setupNames)."
             } elseif (Test-Redirected $leftover) {
                 Write-Output "SKIPPING $leftover -- it is a junction or link, not a Windows folder."
+            } elseif ($unsafe = Get-UnsafeToTakeOver $leftover) {
+                Write-Output "SKIPPING $leftover -- $unsafe."
             } elseif ($DryRun) {
                 $bytes = Measure-Bytes (Get-Item -LiteralPath $leftover -Force)
                 Write-Output ("[DRY-RUN] Would remove upgrade leftover: $leftover  ({0:N2} GB)" -f ($bytes / 1GB))
@@ -268,6 +298,8 @@ try {
         if (Test-Path -LiteralPath $reAgent) {
             if (Test-Redirected $reAgent) {
                 Write-Output "SKIPPING $reAgent -- it is a junction or link, not a Windows folder."
+            } elseif ($unsafe = Get-UnsafeToTakeOver $reAgent) {
+                Write-Output "SKIPPING $reAgent -- $unsafe."
             } else {
                 $reClock = [System.Diagnostics.Stopwatch]::StartNew()
                 $newest = [datetime]::MinValue

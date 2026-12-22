@@ -1085,6 +1085,25 @@ mod tests {
     }
 
     #[test]
+    fn takeown_and_icacls_only_run_after_the_link_and_owner_check() {
+        assert!(SCRIPT.contains("function Get-UnsafeToTakeOver"));
+        let helper = &SCRIPT[SCRIPT.find("function Get-UnsafeToTakeOver").unwrap()..SCRIPT.find("function Remove-Safely").unwrap()];
+        assert!(helper.contains("ReparsePoint"), "directories under it are checked for links");
+        assert!(helper.contains("S-1-5-18") && helper.contains("S-1-5-32-544") && helper.contains("S-1-5-80-956008885"), "SYSTEM, Administrators, TrustedInstaller");
+        assert!(helper.contains("GetOwner"));
+        // Both steps: the check comes before takeown in the same step, and every takeown follows one.
+        assert_eq!(SCRIPT.matches("takeown.exe").count(), 2);
+        assert_eq!(SCRIPT.matches("Get-UnsafeToTakeOver $").count(), 2);
+        for step in ["$leftover", "$reAgent"] {
+            let check = SCRIPT.find(&format!("Get-UnsafeToTakeOver {step}")).expect("checked");
+            let take = SCRIPT[check..].find("takeown.exe").expect("then taken over") + check;
+            let icacls = SCRIPT[check..].find("icacls.exe").unwrap() + check;
+            assert!(check < take && take < icacls);
+            assert!(SCRIPT[check..take].contains("SKIPPING"), "and says why when it skips");
+        }
+    }
+
+    #[test]
     fn every_removal_step_and_every_measure_has_a_five_minute_limit() {
         assert!(SCRIPT.contains("$stepLimitSeconds = 300"));
         let measure = &SCRIPT[SCRIPT.find("function Measure-Bytes").unwrap()..SCRIPT.find("function Remove-Safely").unwrap()];
