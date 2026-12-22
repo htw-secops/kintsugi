@@ -135,7 +135,7 @@ pub fn check_available() -> Result<bool> {
 /// comes from the existing sync database.
 fn refresh_package_lists(manager: PackageManager, path: &Path) {
     let args: &[&str] = match manager {
-        PackageManager::Apt => &["-o", APT_LOCK_WAIT, "update", "-qq"],
+        PackageManager::Apt => &apt_refresh_args(),
         PackageManager::Dnf | PackageManager::Yum => &["-q", "makecache"],
         PackageManager::Zypper => &["--non-interactive", "refresh"],
         PackageManager::Pacman => return,
@@ -347,10 +347,35 @@ fn apt_list_args() -> [&'static str; 7] {
     ]
 }
 
-/// The arguments of the broken-package repair, `apt-get -f install`. Fixed text, nothing a
-/// request can influence.
-fn apt_fix_broken_args() -> [&'static str; 5] {
-    ["-y", "-o", APT_LOCK_WAIT, "-f", "install"]
+fn apt_refresh_args() -> [&'static str; 4] {
+    ["-o", APT_LOCK_WAIT, "update", "-qq"]
+}
+
+fn apt_clean_args() -> [&'static str; 1] {
+    ["clean"]
+}
+
+/// The arguments of the broken-package repair, `apt-get -f install`. Fixed text, nothing a request can
+/// influence.
+///
+/// **`--no-remove` is the point.** With `-y`, `-f install` goes ahead with removing any package apt's resolver
+/// proposes to drop, and a vendor `.deb` with an unmet dependency (Zoom, Chrome, a security sensor, this agent
+/// itself) is exactly what it proposes. `--no-remove` makes apt abort instead, which is logged here and left for
+/// the upgrade to report. The two `--force-conf*` options are the upgrade's own, for the same reason: `run`
+/// gives no stdin, so a configuration-file prompt would end the repair in an error.
+fn apt_fix_broken_args() -> [&'static str; 10] {
+    [
+        "-y",
+        "-o",
+        APT_LOCK_WAIT,
+        "-o",
+        "Dpkg::Options::=--force-confdef",
+        "-o",
+        "Dpkg::Options::=--force-confold",
+        "--no-remove",
+        "-f",
+        "install",
+    ]
 }
 
 /// Lets apt put right a broken package state (unmet dependencies, a half-installed package) that
@@ -470,7 +495,7 @@ fn clear_package_cache(manager: PackageManager, path: &Path) {
 
     // `run` only fails when the command could not be started; `apt-get clean` exiting non-zero
     // (the archive lock held, a read-only cache) comes back as `Ok`, and was dropped unseen.
-    match run(path, &["clean"]) {
+    match run(path, &apt_clean_args()) {
         Ok(output) if output.status.success() => {}
         Ok(output) => crate::logging::warn(&format!(
             "clearing the package cache ({} clean) exited with {}: {}",
@@ -1229,17 +1254,42 @@ mod tests {
         assert!(list.contains(&"APT::Get::Always-Include-Phased-Updates=true"));
     }
 
+    /// Every apt-get argument list this module builds must either say `--no-remove` or use a verb that cannot remove
+    /// (`upgrade` without `dist-upgrade`/`full-upgrade`, `update`, `clean`), and none may name a verb that can.
     #[test]
     fn no_apt_command_ever_removes_packages() {
-        for args in [apt_upgrade_args(), apt_fix_broken_args().to_vec(), apt_list_args().to_vec()] {
-            for forbidden in ["dist-upgrade", "full-upgrade", "autoremove"] {
-                assert!(!args.contains(&forbidden), "{forbidden} in {args:?}");
+        let lists: Vec<(&str, Vec<&str>)> = vec![
+            ("upgrade", apt_upgrade_args()),
+            ("fix broken", apt_fix_broken_args().to_vec()),
+            ("dry run", apt_list_args().to_vec()),
+            ("refresh", apt_refresh_args().to_vec()),
+            ("clean", apt_clean_args().to_vec()),
+        ];
+        for (name, args) in lists {
+            for forbidden in ["dist-upgrade", "full-upgrade", "autoremove", "remove", "purge"] {
+                assert!(!args.contains(&forbidden), "{name}: {forbidden} in {args:?}");
             }
+            let cannot_remove = args.contains(&"--no-remove") || args.iter().any(|a| ["upgrade", "update", "clean"].contains(a));
+            assert!(cannot_remove, "{name}: neither --no-remove nor a non-removing verb in {args:?}");
         }
     }
 
     #[test]
     fn the_broken_package_repair_is_fixed_arguments_with_the_same_lock_wait() {
-        assert_eq!(apt_fix_broken_args(), ["-y", "-o", "DPkg::Lock::Timeout=900", "-f", "install"]);
+        assert_eq!(
+            apt_fix_broken_args(),
+            [
+                "-y",
+                "-o",
+                "DPkg::Lock::Timeout=900",
+                "-o",
+                "Dpkg::Options::=--force-confdef",
+                "-o",
+                "Dpkg::Options::=--force-confold",
+                "--no-remove",
+                "-f",
+                "install",
+            ]
+        );
     }
 }

@@ -1037,12 +1037,14 @@ pins). Plain `upgrade` never installs a package that is new, and a new kernel AB
 moved. `--with-new-pkgs` still removes nothing; **`dist-upgrade`, `full-upgrade` and `autoremove` are never used**
 (a test asserts none appears). The dry run that counts what is pending (`apt_list_args`) takes the same two options,
 so a host whose only waiting update is a kernel is not reported as current. Before the refresh the run does
-`dpkg --configure -a`, then `apt-get -y -f install` (`fix_broken_packages`): best-effort, its failure is logged and the
+`dpkg --configure -a`, then `apt-get -y -f install --no-remove` (`fix_broken_packages`): best-effort, its failure is logged and the
 upgrade reports the real one. Every lock wait is 900 seconds (apt's and the dpkg repair's, kept equal by a test): the
 install has no other time budget. The agent never restarts a desktop for any of this; a server keeps `server_patch`'s
 restart. **A desktop back after a gap catches up** (`os_catch_up.rs`): when the last successful OS update run is over
 7 days old (or never recorded on an agent that has checked in before), the timer's check-in runs the OS update right
-after registering and before the application cycle, at most once in 24 hours whatever the result. The unattended
+after registering and before the application cycle, at most once in 24 hours whatever the result. **A signed-in person
+gets Patch now's five minutes' notice first** (a `notify-send` the root service raises on each user's own desktop through
+`runuser`, then a wait: no Delay, no question); nobody signed in installs at once. The unattended
 cycle does not cover this: it runs only where nobody is logged in and on the schedule, and a logged-in desktop's
 cycle asks first. State is `os-update.json` in the state directory; `ServiceHandler::install_os_updates` records every
 success, so any OS run resets the clock.

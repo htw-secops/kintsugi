@@ -13,7 +13,7 @@ use crate::status::{AgentStatus, StatusReporter};
 /// it rather than something served before it, so a host nobody is sitting at waits five minutes
 /// from that dialog appearing to patching starting, not five plus however long the dialog stood
 /// there. `confirm_or_delay` measures what the dialog used and hands `execute` the remainder.
-const WARNING_PERIOD: Duration = Duration::from_secs(5 * 60);
+pub const WARNING_PERIOD: Duration = Duration::from_secs(5 * 60);
 
 /// The shortest remainder still worth waiting out — see `remaining_warning`.
 const MINIMUM_WARNING: Duration = Duration::from_secs(30);
