@@ -1423,6 +1423,9 @@ PC starts it**; the agent never decides. Done by hand for two PCs on 21 and 22 D
   service key really present (`check_ends_the_hold`). **Why:** the security-agent check is cached for 55 minutes, so a check made
   before the uninstall still said ok and deleted the flag in the same cycle as the uninstall, and the reinstall job was never asked for
   (IP-1342 review). A flag with no stamp is left alone. After that the install pass goes back to off, as it was by hand on 22 Dec.
+  **A failed uninstall removes the flag this call made** (`abandon_flag`: start error, timeout, `CSAgent` still there), since the stamp-only `after_probe` would never clear an unstamped one;
+  a flag already there is not this call's to remove. **A second request after a lost answer says `done`** (`already_uninstalled`: flag ours, stamped, `CSAgent` gone),
+  not "not installed": the first answer may never have reached the server, because removing the sensor can drop the network.
 - **The rollback report already names the driver**: `rollback_reason` says "setup could not copy CrowdStrike\CSBoot.sys
   into the new Windows" with "setup result 0xC1900101-0x20017", which is what the server matches to offer the button.
 - **The repair install's outcome is reported, for the server** (`repair_install::report`, `windowsUpdateState.repairInstall`):
