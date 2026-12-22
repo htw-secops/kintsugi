@@ -94,11 +94,12 @@ pub fn notify_users(users: &[(u32, String)], message: &str) {
         crate::logging::warn("runuser is not installed; the OS update catch-up notice could not be shown");
         return;
     };
+    // The warnings name no user: the agent log is uploaded by log collection, and CodeQL counts a username as sensitive.
     for (uid, username) in users {
         match std::process::Command::new(runuser).args(notify_command(*uid, username, message)).output() {
             Ok(output) if output.status.success() => {}
-            Ok(output) => crate::logging::warn(&format!("catch-up notice for {username} exited with {}", output.status)),
-            Err(err) => crate::logging::warn(&format!("could not show the catch-up notice to {username}: {err}")),
+            Ok(output) => crate::logging::warn(&format!("a catch-up notice exited with {}", output.status)),
+            Err(err) => crate::logging::warn(&format!("could not show a catch-up notice: {err}")),
         }
     }
 }
