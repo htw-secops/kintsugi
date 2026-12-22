@@ -212,8 +212,11 @@ six things beyond the upgrade itself, all in `os_update.rs`:
   never `dist-upgrade` or `full-upgrade`, which can remove packages. The dry run that counts pending updates
   uses the same two options. A desktop gone more than a week catches up at its next check-in (`os_catch_up.rs`,
   see "Linux operating-system packages" in `clients/CLAUDE.md`).
-- **Repairs a broken package state** (`apt-get -y -f install`, `fix_broken_packages`) after the dpkg repair and
-  before the index refresh. Best-effort: a failure is logged and the upgrade reports the real one.
+- **Repairs a broken package state** (`apt-get -y -f install --no-remove`, `fix_broken_packages`) after the dpkg repair and
+  before the index refresh. **`--no-remove` is required**: with `-y`, `-f install` removes whatever the resolver proposes
+  (a vendor `.deb` with an unmet dependency, a security sensor, this agent), and with it apt aborts instead. It also
+  carries the two `--force-conf*` options. Best-effort: a failure is logged and the upgrade reports the real one. A test
+  requires every apt argument list in the module to say `--no-remove` or use a verb that cannot remove.
 - **Waits for the dpkg lock** (`-o DPkg::Lock::Timeout=900` on `update`, `-f install` and `upgrade`). Without it a host
   busy with `unattended-upgrades` failed at once with "Could not get lock" and filed a failed update
   for something that cleared itself in a minute. It is a `-o` option, so an `apt` older than 1.9.11

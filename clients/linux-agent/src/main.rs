@@ -754,7 +754,17 @@ fn catch_up_operating_system(
         os_catch_up::record_success(&path, now);
         return;
     }
-    logging::info("OS update catch-up: this desktop has not installed operating-system updates for over a week; installing them now");
+    // Somebody signed in gets Patch now's five minutes' notice first, with no Delay and no question; nobody signed in
+    // installs at once. The notice is a notification the root service raises on each signed-in user's own desktop.
+    let users = self_update::logged_in_users();
+    let warning = os_catch_up::warning_for(!users.is_empty());
+    if !warning.is_zero() {
+        logging::info("OS update catch-up: this desktop has not installed operating-system updates for over a week; warning the signed-in user(s), then installing");
+        os_catch_up::notify_users(&users, &os_catch_up::warning_message());
+        std::thread::sleep(warning);
+    } else {
+        logging::info("OS update catch-up: this desktop has not installed operating-system updates for over a week and nobody is signed in; installing now");
+    }
     if let Err(err) = ServiceHandler::new(client, config, serial_number, identity).install_os_updates() {
         logging::error(&format!("OS update catch-up failed: {err:#}"));
     }

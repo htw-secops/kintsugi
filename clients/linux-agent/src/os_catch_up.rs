@@ -54,6 +54,55 @@ pub fn should_run(state: &CatchUpState, now: u64, is_server: bool, ran_before: b
     }
 }
 
+/// The notice a signed-in person gets before the catch-up installs: the same five minutes Patch now gives
+/// (`patch_cycle::WARNING_PERIOD`), with no Delay and no question. Nobody signed in: no wait.
+pub fn warning_for(someone_signed_in: bool) -> std::time::Duration {
+    if someone_signed_in {
+        crate::patch_cycle::WARNING_PERIOD
+    } else {
+        std::time::Duration::ZERO
+    }
+}
+
+/// The text of the notice.
+pub fn warning_message() -> String {
+    let minutes = crate::patch_cycle::WARNING_PERIOD.as_secs() / 60;
+    format!("Operating-system updates will start installing in {minutes} minutes. Please save your work.")
+}
+
+/// The `notify-send` command line for one person's desktop, run through `runuser` from the root service: the
+/// user's own session bus is at `/run/user/<uid>/bus`, which root's environment does not name.
+pub fn notify_command(uid: u32, username: &str, message: &str) -> Vec<String> {
+    vec![
+        "-u".to_string(),
+        username.to_string(),
+        "--".to_string(),
+        "env".to_string(),
+        format!("XDG_RUNTIME_DIR=/run/user/{uid}"),
+        format!("DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus"),
+        "notify-send".to_string(),
+        "--app-name".to_string(),
+        "Kintsugi".to_string(),
+        "Kintsugi Patching".to_string(),
+        message.to_string(),
+    ]
+}
+
+/// Tells every signed-in user, best-effort: a failed notice is logged and the wait still happens.
+pub fn notify_users(users: &[(u32, String)], message: &str) {
+    let Some(runuser) = ["/usr/sbin/runuser", "/sbin/runuser", "/usr/bin/runuser"].iter().map(Path::new).find(|p| p.is_file()) else {
+        crate::logging::warn("runuser is not installed; the OS update catch-up notice could not be shown");
+        return;
+    };
+    for (uid, username) in users {
+        match std::process::Command::new(runuser).args(notify_command(*uid, username, message)).output() {
+            Ok(output) if output.status.success() => {}
+            Ok(output) => crate::logging::warn(&format!("catch-up notice for {username} exited with {}", output.status)),
+            Err(err) => crate::logging::warn(&format!("could not show the catch-up notice to {username}: {err}")),
+        }
+    }
+}
+
 pub fn load(path: &Path) -> CatchUpState {
     std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
 }
@@ -123,6 +172,21 @@ mod tests {
     #[test]
     fn a_server_never_catches_up_this_way() {
         assert!(!should_run(&state(Some(30), None), NOW, true, true));
+    }
+
+    #[test]
+    fn a_signed_in_person_gets_the_five_minute_warning_and_nobody_signed_in_waits_for_nothing() {
+        assert_eq!(warning_for(true), std::time::Duration::from_secs(300));
+        assert_eq!(warning_for(false), std::time::Duration::ZERO);
+        assert!(warning_message().contains("5 minutes"));
+    }
+
+    #[test]
+    fn the_notice_runs_as_the_user_on_their_own_session_bus_and_takes_the_text_as_one_argument() {
+        let args = notify_command(1000, "ann", "text; rm -rf /");
+        assert_eq!(&args[..3], ["-u", "ann", "--"]);
+        assert!(args.contains(&"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus".to_string()));
+        assert_eq!(args.last().unwrap(), "text; rm -rf /", "never split or interpreted");
     }
 
     #[test]

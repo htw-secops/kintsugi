@@ -2,7 +2,7 @@
   "changes": [
     {
       "kind": "improved",
-      "text": "Linux devices now install every waiting update, new kernels included. A broken package state is repaired first, and a desktop that has been off for over a week catches up as soon as it checks in."
+      "text": "Linux devices now install every waiting update, new kernels included. A broken package state is repaired first, and a desktop that has been off for over a week catches up as soon as it checks in, with a 5-minute warning first if someone is signed in."
     },
     {
       "kind": "improved",

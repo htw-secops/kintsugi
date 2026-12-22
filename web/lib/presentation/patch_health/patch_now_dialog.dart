@@ -35,38 +35,57 @@ class _PatchNowDialogState extends State<_PatchNowDialog> {
   bool _sending = false;
   String? _error;
 
+  // One instruction per operating system, because the name it travels under is the system's own. Built on the first
+  // send and shrunk as each system is queued, so a second press after a partial failure sends only what is missing.
+  Map<String, List<String>>? _remaining;
+  final _queued = <String, int>{};
+  final _notRequested = <String>[];
+
+  ForcedPatchRunResult get _sofar =>
+      ForcedPatchRunResult(requested: _queued.values.fold(0, (a, b) => a + b), notRequested: List.of(_notRequested));
+
   Future<void> _send() async {
     setState(() {
       _sending = true;
       _error = null;
     });
-    try {
-      // One instruction per operating system, because the name it travels under is the system's own.
-      final names = <String, List<String>>{};
-      for (final item in widget.items) {
-        final name = patchNowNameFor(item.operatingSystem);
-        if (name != null) names.putIfAbsent(name, () => []).add(item.hostname);
+    final remaining = _remaining ??= {
+      for (final item in widget.items) ?patchNowNameFor(item.operatingSystem): <String>[],
+    };
+    for (final item in widget.items) {
+      final name = patchNowNameFor(item.operatingSystem);
+      if (name != null && !_queued.containsKey(name) && !remaining[name]!.contains(item.hostname)) {
+        remaining[name]!.add(item.hostname);
       }
-      var requested = 0;
-      final notRequested = <String>[];
-      for (final entry in names.entries) {
+    }
+    final failed = <String, String>{};
+    for (final entry in remaining.entries.toList()) {
+      try {
         final result = await locator<RequestForcedPatchRuns>()(
           applicationName: entry.key,
           platform: entry.key,
           hostNames: entry.value,
         );
-        requested += result.requested;
-        notRequested.addAll(result.notRequested);
-      }
-      if (mounted) Navigator.of(context).pop(ForcedPatchRunResult(requested: requested, notRequested: notRequested));
-    } on ApiException catch (error) {
-      if (mounted) {
-        setState(() {
-          _sending = false;
-          _error = error.message;
-        });
+        _queued[entry.key] = result.requested;
+        _notRequested.addAll(result.notRequested);
+        remaining.remove(entry.key);
+      } on ApiException catch (error) {
+        failed[entry.key] = error.message;
       }
     }
+    if (!mounted) return;
+    if (failed.isEmpty) {
+      Navigator.of(context).pop(_sofar);
+      return;
+    }
+    setState(() {
+      _sending = false;
+      _error = _queued.isEmpty
+          ? failed.values.first
+          : 'Queued for ${_queued.keys.join(' and ')} hosts (${_sofar.requested}). '
+              'Not queued for ${failed.keys.join(' and ')} hosts: ${failed.values.first} '
+              'Patch now again sends only what is missing; Close keeps what was queued.';
+    });
   }
 
   @override
@@ -143,7 +162,11 @@ class _PatchNowDialogState extends State<_PatchNowDialog> {
         ),
       ),
       actions: [
-        SecondaryButton(label: 'Cancel', onPressed: _sending ? null : () => Navigator.of(context).pop()),
+        SecondaryButton(
+          label: _queued.isEmpty ? 'Cancel' : 'Close',
+          // Closing after a partial send hands back what was queued, so the screen reports it and refreshes.
+          onPressed: _sending ? null : () => Navigator.of(context).pop(_queued.isEmpty ? null : _sofar),
+        ),
         PrimaryButton(
           label: count == 1 ? 'Patch now' : 'Patch $count hosts now',
           busy: _sending,
