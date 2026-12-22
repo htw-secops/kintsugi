@@ -158,6 +158,22 @@ public class WhyBehindCauseTests
     }
 
     [Fact]
+    public void PatchNowUnclaimed_LeavesOutAHostInMaintenance_AndAnAutomaticRun()
+    {
+        var maintenance = Pc("maintenance");
+        maintenance.StartMaintenance(Now.AddDays(-1), until: null, "replacing the disk");
+        var automatic = Pc("automatic");
+        var automaticRun = Run(automatic, 6);
+        automaticRun.RequireVerification("CVE-2026-0001", "Kintsugi (automatic)");
+        var stuck = Pc("stuck");
+
+        var causes = Analyze([maintenance, automatic, stuck],
+            new AutonomyHolds([], new Dictionary<Guid, string>(), [Run(maintenance, 6), automaticRun, Run(stuck, 6)]));
+
+        Assert.Equal(["stuck"], Cause(causes, AutonomyCauseAnalyzer.PatchNowUnclaimed)!.Devices.Select(d => d.Hostname));
+    }
+
+    [Fact]
     public void PatchNowUnclaimed_ReadsTheOldestUncollectedRunOfAPc()
     {
         var stuck = Pc("stuck");

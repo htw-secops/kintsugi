@@ -185,7 +185,10 @@ public static class AutonomyCauseAnalyzer
 
         // A Patch now the PC never took although it has checked in since: its work poll is stuck.
         var unclaimed = holds.UncollectedRuns
-            .Where(r => r.CollectedUtc is null && now - r.RequestedUtc > UnclaimedAfter && byId.ContainsKey(r.HostId))
+            // Two uncollected runs are deliberate, not a stuck poll (ClaimForcedPatchRunsCommandHandler): a host in maintenance mode
+            // keeps its run, and an automatic run (AutomaticCve) is left when its second guard check refuses it.
+            .Where(r => r.CollectedUtc is null && r.AutomaticCve is null && now - r.RequestedUtc > UnclaimedAfter
+                && byId.TryGetValue(r.HostId, out var runHost) && !runHost.IsInMaintenance(now))
             .GroupBy(r => r.HostId)
             .Select(g => (Host: byId[g.Key], Run: g.OrderBy(r => r.RequestedUtc).First()))
             .Where(x => x.Host.LastSeenUtc is { } seen && seen - x.Run.RequestedUtc > UnclaimedAfter)

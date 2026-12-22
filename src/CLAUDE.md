@@ -3077,7 +3077,7 @@ listed only while a PC is in them, like `feature-upgrade-retry`:
 agent installs only on mains, so a never-plugged-in laptop is never updated, and the Windows agent now tells the person to plug
 in), `held-disk` ("Not enough disk space": a `low_disk` row; the free space is not stored on the host, so the detail gives how
 long the update has waited, not the figure), `patch-now-unclaimed` (a forced run requested over 2 hours ago, never collected,
-by a PC whose last check-in is over 2 hours after the request: its work poll is stuck), and the widened `disconnected` (an
+by a PC whose last check-in is over 2 hours after the request: its work poll is stuck; a host in maintenance mode and an automatic run (`AutomaticCve`) are left out, because `ClaimForcedPatchRunsCommandHandler` leaves those uncollected on purpose), and the widened `disconnected` (an
 offline PC below its baseline counts even with nothing reported waiting, because it was off before the update shipped; its
 Patch now stays eligible). None of the three new ones offers Patch now: it cannot charge a battery, free a disk or unstick a
 poll. Battery is checked before metered on the agent, so a battery hold used to hide a metered one. **The widened
