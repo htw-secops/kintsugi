@@ -25,6 +25,7 @@ public class GetAutonomyQueryHandler : IRequestHandler<GetAutonomyQuery, Autonom
     private readonly IUpgradePathRepository _upgradePaths;
     private readonly IKpiSnapshotRepository _snapshots;
     private readonly IAiUsageRepository _aiUsage;
+    private readonly Vulnerabilities.HostVendorVerdictReader? _verdicts;
 
     public GetAutonomyQueryHandler(
         IHostRepository hosts,
@@ -32,8 +33,10 @@ public class GetAutonomyQueryHandler : IRequestHandler<GetAutonomyQuery, Autonom
         IPatchFailureRepository failures,
         IUpgradePathRepository upgradePaths,
         IKpiSnapshotRepository snapshots,
-        IAiUsageRepository aiUsage)
+        IAiUsageRepository aiUsage,
+        Vulnerabilities.HostVendorVerdictReader? verdicts = null)
     {
+        _verdicts = verdicts;
         _hosts = hosts;
         _events = events;
         _failures = failures;
@@ -47,7 +50,7 @@ public class GetAutonomyQueryHandler : IRequestHandler<GetAutonomyQuery, Autonom
         var now = DateTimeOffset.UtcNow;
         var (from, to, month) = Window(request, now);
 
-        var inputs = await AutonomyInputs.LoadAsync(_hosts, _failures, _upgradePaths, cancellationToken, _events);
+        var inputs = await AutonomyInputs.LoadAsync(_hosts, _failures, _upgradePaths, cancellationToken, _events, _verdicts);
         var names = inputs.Hosts.ToDictionary(h => h.Id, h => h.Hostname);
 
         // One lean read for the whole chart range, plus a day before it so a pickup just ahead of the first
@@ -80,14 +83,16 @@ public class GetAutonomyQueryHandler : IRequestHandler<GetAutonomyQuery, Autonom
         }
 
         var causes = inputs.Causes(now);
-        var totalDays = causes.Sum(c => c.DeviceDays);
+        // The release-upgrade cause is report only, so the totals and shares are over the patching causes.
+        var patching = causes.Where(c => c.Key != AutonomyCauseAnalyzer.ReleaseUpgrade).ToList();
+        var totalDays = patching.Sum(c => c.DeviceDays);
         var causeDtos = causes
             .Select(c => new AutonomyCauseDto(
                 c.Key, c.Title, c.Category.ToString(), c.Measured, c.Devices.Count, c.DeviceDays,
                 totalDays <= 0 ? 0 : (int)Math.Round(c.DeviceDays * 100 / totalDays),
                 c.Explanation, c.SuggestedFix, c.PatchNowConnected, c.PatchNowOffline))
             .ToList();
-        var delayed = causes.SelectMany(c => c.Devices).Select(d => d.HostId).Distinct().Count();
+        var delayed = patching.SelectMany(c => c.Devices).Select(d => d.HostId).Distinct().Count();
 
         var snapshots = await _snapshots.GetSinceAsync(now - HistoryReach, cancellationToken);
         var kpis = BuildKpis(inputs, causes, inPeriod.Count, inPeriod.Count(p => p.AdminStarted), snapshots, now);

@@ -13,14 +13,16 @@ public record AutonomyInputs(
     IReadOnlyList<Host> Hosts,
     IReadOnlyList<PatchFailureDto> OpenFailures,
     IReadOnlyDictionary<Guid, int> AppUpdates,
-    IReadOnlyList<HostHealthAssessment> Health)
+    IReadOnlyList<HostHealthAssessment> Health,
+    IReadOnlyDictionary<Guid, Vulnerabilities.ReleaseUpgradeDto>? ReleaseUpgrades = null)
 {
     public static async Task<AutonomyInputs> LoadAsync(
         IHostRepository hosts,
         IPatchFailureRepository failures,
         IUpgradePathRepository upgradePaths,
         CancellationToken cancellationToken,
-        IHostEventRepository? events = null)
+        IHostEventRepository? events = null,
+        Vulnerabilities.HostVendorVerdictReader? verdicts = null)
     {
         // End-user devices only (IP-1129): a server is left out of every figure here, so its failures, updates
         // and health events are too, and Patch now by cause never reaches one. See FleetFigures.
@@ -45,8 +47,14 @@ public record AutonomyInputs(
                 .AssessAll((await events.GetHealthEventsSinceAsync(now.AddDays(-30), cancellationToken)).Where(e => known.Contains(e.HostId)), now);
         }
 
-        return new AutonomyInputs(all, open, appUpdates, health);
+        // Linux hosts on an Ubuntu release only a newer one clears (IP-1341): read only where a handler asks for the cause.
+        var upgrades = verdicts is null ? null : await verdicts.ReleaseUpgradesAsync(
+            all.Where(h => !string.IsNullOrWhiteSpace(h.OperatingSystemId))
+                .Select(h => new Vulnerabilities.HostVendorVerdictReader.HostFacts(h.Id, h.OperatingSystemId, h.OperatingSystemVersionId)).ToList(),
+            cancellationToken);
+
+        return new AutonomyInputs(all, open, appUpdates, health, upgrades);
     }
 
-    public IReadOnlyList<CauseEntry> Causes(DateTimeOffset now) => AutonomyCauseAnalyzer.Analyze(Hosts, OpenFailures, AppUpdates, now);
+    public IReadOnlyList<CauseEntry> Causes(DateTimeOffset now) => AutonomyCauseAnalyzer.Analyze(Hosts, OpenFailures, AppUpdates, now, ReleaseUpgrades);
 }

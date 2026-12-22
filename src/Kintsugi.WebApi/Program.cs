@@ -110,6 +110,7 @@ builder.Services.AddHostedService<Kintsugi.WebApi.HostActivity.PatchFailureDiges
 builder.Services.AddHostedService<Kintsugi.WebApi.Vulnerabilities.KnownExploitedPatchBackgroundService>();
 builder.Services.AddHostedService<Kintsugi.WebApi.Vulnerabilities.ContainmentAdviceBackgroundService>();
 builder.Services.AddHostedService<Kintsugi.WebApi.Vulnerabilities.KevCheckBackgroundService>();
+builder.Services.AddHostedService<Kintsugi.WebApi.Vulnerabilities.LinuxRecheckBackgroundService>();
 builder.Services.AddHostedService<Kintsugi.WebApi.Vulnerabilities.VulnCheckBackgroundService>();
 builder.Services.AddHostedService<Kintsugi.WebApi.HostActivity.KpiSnapshotBackgroundService>();
 builder.Services.AddHostedService<Kintsugi.Infrastructure.Vulnerabilities.KevEvidenceBackgroundService>();

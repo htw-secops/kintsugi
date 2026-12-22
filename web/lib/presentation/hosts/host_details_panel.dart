@@ -846,7 +846,8 @@ class _KevSectionState extends State<_KevSection> {
         }
         final current = data.currentAt(DateTime.now());
         final items = data.items.where((i) => current || !i.listedBy.contains('cisa')).toList();
-        final cisa = items.where((i) => i.listedBy.contains('cisa')).length;
+        // A finding Ubuntu says does not affect this release stays listed but is not something a patch could fix.
+        final cisa = items.where((i) => i.listedBy.contains('cisa') && i.vendorVerdict?.notAffected != true).length;
         return _Section(
           title: 'Known-exploited vulnerabilities',
           badge: cisa == 0 ? null : StatusChip('$cisa CISA KEVs', statusKey: 'update-available'),
@@ -857,6 +858,18 @@ class _KevSectionState extends State<_KevSection> {
               const HintText('CISA coverage is incomplete. Other detections may be missing.')
             else if (items.isEmpty)
               const HintText('No current matches were found for this device.'),
+            // Only a newer release clears these (IP-1341). Report only: nothing here runs an upgrade.
+            if (data.releaseUpgrade != null)
+              _Fact(
+                label: 'Release upgrade needed',
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(data.releaseUpgrade!.summary),
+                    for (final line in data.releaseUpgrade!.cves) HintText(line),
+                  ],
+                ),
+              ),
             for (final item in items)
               _Fact(
                 label: item.cve,
@@ -865,6 +878,11 @@ class _KevSectionState extends State<_KevSection> {
                   children: [
                     Text(_exploitedHeadline(item)),
                     if (item.installedVersion != null) HintText('Installed ${item.installedVersion}'),
+                    if (item.vendorVerdict != null) ...[
+                      Text(item.vendorVerdict!.line),
+                      if (item.vendorVerdict!.noVendorFix)
+                        const HintText('No fix available from the vendor: a patch run cannot clear this.'),
+                    ],
                     if (item.detectedUtc != null)
                       HintText('First detected on this device ${DateFormat('d MMM yyyy HH:mm').format(item.detectedUtc!.toLocal())}'),
                     HintText(_exploitedListing(item)),
