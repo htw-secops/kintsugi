@@ -10,7 +10,7 @@
     },
     {
       "kind": "new",
-      "text": "A PC that checks in but is not picking up a Patch now request is now listed as \"Patch now not picked up\", with what to do about it."
+      "text": "A PC that checks in but is not picking up a Patch now request is now listed as \"Patch now not picked up\", with what to do about it. A PC in maintenance mode, or an automatic Patch now held back on purpose, is not listed."
     }
   ]
 }

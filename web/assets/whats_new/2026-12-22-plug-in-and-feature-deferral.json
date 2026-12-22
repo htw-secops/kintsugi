@@ -6,7 +6,7 @@
     },
     {
       "kind": "improved",
-      "text": "With \"Kintsugi manages Windows Update\" on and a target release set, the next Windows agent removes a leftover feature-update deferral, or a pin to an older release, that stopped Windows Update offering the target release. It puts them back if you switch the setting off. A Group Policy that sets them again would undo this every hour."
+      "text": "With \"Kintsugi manages Windows Update\" on and a target release set, the next Windows agent removes a leftover feature-update deferral, or a pin to an older release, that stopped Windows Update offering the target release. It puts them back if you switch the setting off or clear the target release. A Group Policy that sets them again would undo this every hour."
     }
   ]
 }
