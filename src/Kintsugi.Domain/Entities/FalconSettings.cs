@@ -194,8 +194,8 @@ public class FalconSettings : BaseEntity
             GraceHours = graceHours.Value;
         }
 
-        // A blank address used to mean US-1. A tenant on another cloud then got a redirect and nothing said why, so the region is chosen.
-        if (IsConfigured && ApiBaseUrl is null)
+        // Required once the integration is on, so a blank row can still be switched off or saved. A blank address used to mean US-1. A tenant on another cloud then got a redirect and nothing said why, so the region is chosen.
+        if (enabled && IsConfigured && ApiBaseUrl is null)
         {
             throw new DomainException(AddressRequired);
         }

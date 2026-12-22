@@ -77,6 +77,7 @@ public class SecurityAgentInstallTests
         public byte[] Served { get; set; } = Bytes;
         public string AdvertisedSha { get; set; } = BytesSha;
         public bool Down { get; set; }
+        public bool PlainError { get; set; }
         public HashSet<string> Devices { get; } = [];
         public InstallerQuery? LastQuery { get; private set; }
         public bool HasInstaller { get; set; } = true;
@@ -84,14 +85,14 @@ public class SecurityAgentInstallTests
         public Task<InstallerOffer?> FindInstallerAsync(InstallerQuery query, CancellationToken ct)
         {
             LastQuery = query;
-            if (Down) throw new ExternalServiceException("vendor down");
+            if (Down) throw new FalconConnectionException("vendor down");
             return Task.FromResult<InstallerOffer?>(HasInstaller ? new InstallerOffer(query.Version, "exe", "setup.exe", AdvertisedSha, Bytes.Length) : null);
         }
 
         public Task<Stream> OpenInstallerAsync(string sha256, CancellationToken ct) => Task.FromResult<Stream>(new MemoryStream(Served));
-        public Task<string> GetCustomerIdAsync(CancellationToken ct) => Down ? throw new ExternalServiceException("vendor down") : Task.FromResult(Cid);
+        public Task<string> GetCustomerIdAsync(CancellationToken ct) => PlainError ? throw new ExternalServiceException("The installer is larger than the limit.") : Down ? throw new FalconConnectionException("vendor down") : Task.FromResult(Cid);
         public Task<bool> DeviceExistsAsync(string deviceId, CancellationToken ct) =>
-            Down ? throw new ExternalServiceException("vendor down") : Task.FromResult(Devices.Contains(deviceId));
+            Down ? throw new FalconConnectionException("vendor down") : Task.FromResult(Devices.Contains(deviceId));
     }
 
     private sealed class FalconSettingsFake : IFalconSettingsRepository
@@ -733,6 +734,22 @@ public class SecurityAgentInstallTests
         await Maintain();
         await Maintain();
         Assert.Equal(2, _chat.Posts.Count); // a new run of failures alerts again
+    }
+
+    [Fact]
+    public async Task AnErrorThatIsNotAConnectionFailure_NeverCountsAsAFailedPass_NorAppearsInTheAlert()
+    {
+        _alerts.Settings = DeviceInvestigationSettings.Create(false, null, null, cveAlertWebhookUrl: Hook);
+        _falconSettings.Row!.RecordConnectionError("an earlier failure", _clock.Now);
+        _provider.PlainError = true; // e.g. "installer is larger than the limit", "no installer at the pinned version"
+
+        for (var i = 0; i < 5; i++)
+        {
+            await Maintain();
+        }
+
+        Assert.Equal(0, _falconSettings.Row.FailedPasses);
+        Assert.Empty(_chat.Posts);
     }
 
     [Fact]

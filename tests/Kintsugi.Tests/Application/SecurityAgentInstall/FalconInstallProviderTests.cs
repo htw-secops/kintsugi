@@ -63,7 +63,7 @@ public class FalconInstallProviderTests
     {
         var http = new FakeHttp(r => Route(r, "{\"resources\":[]}"));
 
-        await Assert.ThrowsAsync<ExternalServiceException>(() => Provider(http).FindInstallerAsync(Q("Windows"), default));
+        await Assert.ThrowsAnyAsync<ExternalServiceException>(() => Provider(http).FindInstallerAsync(Q("Windows"), default));
     }
 
     [Fact]
@@ -130,7 +130,7 @@ public class FalconInstallProviderTests
     {
         var http = new FakeHttp(_ => Json($"{{\"error\":\"bad {Secret}\"}}", HttpStatusCode.Unauthorized));
 
-        var ex = await Assert.ThrowsAsync<ExternalServiceException>(() => Provider(http).GetCustomerIdAsync(default));
+        var ex = await Assert.ThrowsAnyAsync<ExternalServiceException>(() => Provider(http).GetCustomerIdAsync(default));
 
         Assert.DoesNotContain(Secret, ex.Message);
         Assert.DoesNotContain("client-id", ex.Message);
@@ -150,8 +150,8 @@ public class FalconInstallProviderTests
         typeof(FalconSettings).GetProperty(nameof(FalconSettings.ApiBaseUrl))!.SetValue(row, url);
         var http = new FakeHttp(r => Route(r, "{\"resources\":[]}"));
 
-        await Assert.ThrowsAsync<ExternalServiceException>(() => Provider(http, new Settings { Row = row }).GetCustomerIdAsync(default));
-        await Assert.ThrowsAsync<ExternalServiceException>(() => Provider(http, new Settings { Row = row }).FindInstallerAsync(Q("Windows"), default));
+        await Assert.ThrowsAnyAsync<ExternalServiceException>(() => Provider(http, new Settings { Row = row }).GetCustomerIdAsync(default));
+        await Assert.ThrowsAnyAsync<ExternalServiceException>(() => Provider(http, new Settings { Row = row }).FindInstallerAsync(Q("Windows"), default));
 
         Assert.Empty(http.Requests);
     }
@@ -160,7 +160,7 @@ public class FalconInstallProviderTests
     public async Task NotSetUp_OrANonHttpsBaseUrl_SendsNothing()
     {
         var http = new FakeHttp(r => Route(r, "{}"));
-        await Assert.ThrowsAsync<ExternalServiceException>(() => Provider(http, new Settings { Row = null }).GetCustomerIdAsync(default));
+        await Assert.ThrowsAnyAsync<ExternalServiceException>(() => Provider(http, new Settings { Row = null }).GetCustomerIdAsync(default));
         Assert.Empty(http.Requests);
     }
 
@@ -177,7 +177,7 @@ public class FalconInstallProviderTests
         }
 
         Assert.Contains($"GET /sensors/entities/download-installer/v2?id={Sha}", ok.Requests);
-        await Assert.ThrowsAsync<ExternalServiceException>(() => Provider(ok).OpenInstallerAsync("not-a-hash", default));
+        await Assert.ThrowsAnyAsync<ExternalServiceException>(() => Provider(ok).OpenInstallerAsync("not-a-hash", default));
     }
 
     // ---- a redirect is a wrong cloud region (IP-1338) ----------------------------------------------------------
@@ -203,7 +203,7 @@ public class FalconInstallProviderTests
         var http = new FakeHttp(_ => Redirect(code, "https://api.eu-1.crowdstrike.com/oauth2/token"));
         var settings = new Settings();
 
-        var ex = await Assert.ThrowsAsync<ExternalServiceException>(() => Provider(http, settings).GetCustomerIdAsync(default));
+        var ex = await Assert.ThrowsAnyAsync<ExternalServiceException>(() => Provider(http, settings).GetCustomerIdAsync(default));
 
         Assert.Equal(
             "CrowdStrike answered from another cloud region (api.eu-1.crowdstrike.com). Set the API address on Settings > CrowdStrike to https://api.eu-1.crowdstrike.com.",
@@ -217,20 +217,42 @@ public class FalconInstallProviderTests
     {
         var http = new FakeHttp(_ => Redirect(HttpStatusCode.PermanentRedirect, null));
 
-        var ex = await Assert.ThrowsAsync<ExternalServiceException>(() => Provider(http).GetCustomerIdAsync(default));
+        var ex = await Assert.ThrowsAnyAsync<ExternalServiceException>(() => Provider(http).GetCustomerIdAsync(default));
 
         Assert.Equal("CrowdStrike redirected the request: the API address is probably for the wrong cloud region (US-1, US-2, EU-1, US-GOV-1).", ex.Message);
     }
 
-    [Fact]
-    public async Task ARedirectToAHostThatIsNotCrowdStrikes_IsNeverSuggestedAsTheAddress()
+    [Theory]
+    [InlineData("https://evil.example.com/oauth2/token")]
+    [InlineData("https://api.us-2.crowdstrike.com@evil.com/")]
+    [InlineData("https://api.crowdstrike.com.evil/")]
+    public async Task ARedirectToAHostThatIsNotCrowdStrikes_IsNeverSuggestedAsTheAddress(string location)
     {
-        var http = new FakeHttp(_ => Redirect(HttpStatusCode.Found, "https://evil.example.com/oauth2/token"));
+        var http = new FakeHttp(_ => Redirect(HttpStatusCode.Found, location));
 
-        var ex = await Assert.ThrowsAsync<ExternalServiceException>(() => Provider(http).GetCustomerIdAsync(default));
+        var ex = await Assert.ThrowsAnyAsync<ExternalServiceException>(() => Provider(http).GetCustomerIdAsync(default));
 
-        Assert.DoesNotContain("evil.example.com", ex.Message);
+        Assert.DoesNotContain("evil", ex.Message);
         Assert.Contains("wrong cloud region", ex.Message);
+    }
+
+    [Theory]
+    [InlineData(0)] // no address at all
+    [InlineData(1)] // not a CrowdStrike host
+    public async Task AFailureInsideRootAsync_IsKeptOnTheSettings_ButIsNotAConnectionFailure(int kind)
+    {
+        var row = FalconSettings.Create(false, "client-id", null, null, null);
+        typeof(FalconSettings).GetProperty(nameof(FalconSettings.ClientSecret))!.SetValue(row, Secret);
+        if (kind == 1)
+        {
+            typeof(FalconSettings).GetProperty(nameof(FalconSettings.ApiBaseUrl))!.SetValue(row, "https://evil.example.com");
+        }
+
+        var ex = await Assert.ThrowsAnyAsync<ExternalServiceException>(() => Provider(new FakeHttp(r => Route(r, "{}")), new Settings { Row = row }).GetCustomerIdAsync(default));
+
+        Assert.Equal(ex.Message, row.LastError);
+        Assert.NotNull(row.LastErrorUtc);
+        Assert.IsNotType<FalconConnectionException>(ex);
     }
 
     [Fact]
@@ -248,7 +270,7 @@ public class FalconInstallProviderTests
         typeof(FalconSettings).GetProperty(nameof(FalconSettings.ClientSecret))!.SetValue(row, Secret);
         var http = new FakeHttp(r => Route(r, "{}"));
 
-        var ex = await Assert.ThrowsAsync<ExternalServiceException>(() => Provider(http, new Settings { Row = row }).GetCustomerIdAsync(default));
+        var ex = await Assert.ThrowsAnyAsync<ExternalServiceException>(() => Provider(http, new Settings { Row = row }).GetCustomerIdAsync(default));
 
         Assert.Contains("No Falcon API address is set", ex.Message);
         Assert.Empty(http.Requests);
@@ -276,7 +298,7 @@ public class FalconInstallProviderTests
         var settings = new Settings();
         var http = new FakeHttp(_ => Json("{}", HttpStatusCode.Unauthorized));
 
-        await Assert.ThrowsAsync<ExternalServiceException>(() => Provider(http, settings).GetCustomerIdAsync(default));
+        await Assert.ThrowsAnyAsync<ExternalServiceException>(() => Provider(http, settings).GetCustomerIdAsync(default));
 
         Assert.Contains("HTTP 401", settings.Row!.LastError);
         Assert.DoesNotContain(Secret, settings.Row.LastError);
