@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "fixed",
+      "text": "\"Patch now not picked up\" on the Autonomy page no longer lists a PC that is in maintenance mode or a Patch now Kintsugi raised by itself that was held back on purpose."
+    }
+  ]
+}
