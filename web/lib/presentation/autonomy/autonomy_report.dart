@@ -34,7 +34,7 @@ const defaultPolicyItems = [
   ),
   PolicyItem(
     'Who answers for each exploited vulnerability?',
-    'Each one is given an owner, a target date and an interim control that protects devices until it is fixed.',
+    'Each one can be given an owner, a target date and an interim control that protects devices until it is fixed.',
   ),
   PolicyItem(
     'What happens when no patch exists?',
