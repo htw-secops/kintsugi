@@ -2063,6 +2063,18 @@ no current key (`HostDto.RecoveryKeyEscrowOf`, the one rule), `escrowed` when it
 Linux are never asked, since FileVault and LUKS are reported, not escrowed. The Hosts list reads the current-key host ids in
 one query per poll.
 
+## The signed apt repair list (IP-1340)
+
+`GET /api/apt-repair-list` (`AptRepairListController`, `[RequireAgentIdentity]`, in nginx's agent regex) serves
+`AptRepair/apt-repair-list.json`, a **file in the repository**, signed on each request with the artifact-signing key
+(`AptRepairListDto`: `content` exactly as signed, `signature`). An admin cannot edit it in the UI: what it names is what an agent
+rewrites under `/etc/apt` and trusts as a package signer, so a change is a pull request. Each key carries the pinned primary-key
+fingerprint(s), fetched once from the vendor and written into the file. `AptRepairListTests` checks the seed's shape (https
+sources, 40-hex fingerprints, a key's `url` on its own `host`), that the agent would accept the signature, and the route's two
+gates. The agent's side is "Known-bad apt sources and vendor keys" in `clients/linux-agent/CLAUDE.md`. The agent reports what it
+did as `AptRepair` host events through the health-events route (`HostEventKind.AptRepair`, in `AllowedKinds`; not a health
+event).
+
 ## Device health: a device that is failing, noticed early
 
 `POST /api/host-health-events` (`HostHealthController`, `[RequireAgentIdentity]`, inside nginx's agent
