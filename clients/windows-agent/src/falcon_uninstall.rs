@@ -227,6 +227,24 @@ pub fn already_uninstalled(flag_is_ours: bool, uninstalled_stamp: Option<u64>, f
     flag_is_ours && uninstalled_stamp.is_some() && !falcon_present
 }
 
+/// What the uninstaller's end means, from how it ended and whether `CSAgent` is still there. **`CSAgent` gone is removed, however it ended**: a
+/// 15-minute kill can land after the sensor is already off (the uninstaller hangs on its own clean-up), and an answer of "failed" for a PC that
+/// really lost Falcon leaves the route guessing (IP-1342 third review).
+pub fn verdict(timed_out: bool, falcon_present: bool) -> Verdict {
+    match (falcon_present, timed_out) {
+        (false, _) => Verdict::Removed,
+        (true, true) => Verdict::TimedOut,
+        (true, false) => Verdict::StillThere,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    Removed,
+    TimedOut,
+    StillThere,
+}
+
 /// Removes the flag when *this call* made it, and does nothing otherwise: a failed uninstall must not leave the per-device install switch on
 /// for good (the stamp-only `after_probe` would never clear it), and a flag an administrator made, or an earlier call made, is not ours to remove.
 pub fn abandon_flag(path: &Path, made_by_this_call: bool) -> bool {
@@ -276,14 +294,17 @@ pub fn run() -> (&'static str, String) {
         }
     };
     let tail = log_tail(&std::fs::read(&log).unwrap_or_default(), LOG_LINES);
-    let Some(status) = finished.status else {
-        abandon_flag(&flag, made);
-        return ("failed", format!("Falcon's uninstaller did not finish in {} minutes and was stopped. Its log: {tail}", UNINSTALL_BUDGET.as_secs() / 60));
-    };
-    let code = status.code().map_or_else(|| "none".to_string(), |code| code.to_string());
-    if csagent_present() {
-        abandon_flag(&flag, made);
-        return ("failed", format!("Falcon's uninstaller exited with code {code} but the CSAgent service is still there. Its log: {tail}"));
+    let code = finished.status.map_or_else(|| "timed out".to_string(), |status| status.code().map_or_else(|| "none".to_string(), |code| code.to_string()));
+    match verdict(finished.status.is_none(), csagent_present()) {
+        Verdict::Removed => {}
+        Verdict::TimedOut => {
+            abandon_flag(&flag, made);
+            return ("failed", format!("Falcon's uninstaller did not finish in {} minutes and was stopped. Its log: {tail}", UNINSTALL_BUDGET.as_secs() / 60));
+        }
+        Verdict::StillThere => {
+            abandon_flag(&flag, made);
+            return ("failed", format!("Falcon's uninstaller exited with code {code} but the CSAgent service is still there. Its log: {tail}"));
+        }
     }
     // From here the security-agent check must be newer than this, or `after_probe` would take the cache's old "ok" for Falcon back.
     stamp_uninstalled(&flag, crate::repair_install::now_epoch());
@@ -396,6 +417,14 @@ mod tests {
         assert_eq!(uninstalled_at(&flag), None, "an administrator's flag is never the route's");
         assert!(!stamp_uninstalled(&flag, 9));
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn an_uninstaller_killed_after_falcon_was_already_gone_is_done_not_failed() {
+        assert_eq!(verdict(true, false), Verdict::Removed, "the kill came after the sensor was off");
+        assert_eq!(verdict(false, false), Verdict::Removed);
+        assert_eq!(verdict(true, true), Verdict::TimedOut);
+        assert_eq!(verdict(false, true), Verdict::StillThere);
     }
 
     #[test]
