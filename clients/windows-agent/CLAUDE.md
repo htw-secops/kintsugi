@@ -360,6 +360,17 @@ from the desktop DC works in both. The costs are named in `screen_capture`: no h
 overlays, some layered windows missed, and the cursor has to be drawn in by hand because `BitBlt`
 does not include it.
 
+**The remote shell's environment is a named list, not the service's block and not near-empty.** The
+ConPTY shell starts from an empty block (so it inherits nothing the SCM started the service with),
+then `remote_control::shell_environment` adds `SystemRoot`, `SystemDrive`, `ProgramFiles`, `PATH` and
+each name in `SHELL_ENV_PASSTHROUGH` that the service has set (`COMPUTERNAME`, `windir`, `TEMP`,
+`TMP`, `ProgramData`, `PATHEXT`, `ComSpec`, `PSModulePath` and so on). Windows' own tools need them:
+`shutdown.exe` reads `COMPUTERNAME` and exits 203 without it, ordering nothing (it looked like a
+restart that never happened), and `reg.exe` would not run until `PATHEXT` was set. Not the whole
+block, because the service's environment can carry Kintsugi's own variables
+(`PATCHING_AGENT_API_BASE_URL` and the like) that a person in the shell has no need of. Add a name to
+the list, not a pass-through of everything.
+
 
 ## Remote control: Ctrl+Alt+Del, pasted text and the support chat
 
