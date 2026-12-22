@@ -1392,6 +1392,36 @@ and the same run as SYSTEM installed them. The service is SYSTEM, so the agent i
 **Real-machine tests.** `log_collection::real_windows`, `hardware_check::real_windows` (it prints the
 report it read) and `health::real_windows` run the real PowerShell scripts through `run_powershell` and parse what `Get-WinEvent` really returns. They are `cfg(windows)`, so they run on CI's Windows runner but not under Wine (Wine has no PowerShell: use `-- --skip real_windows` there). They check the format, not failures.
 
+## CrowdStrike out of the way of a repair install (`falcon_uninstall.rs`, IP-1342)
+
+The `falcon-uninstall` log-collection action, one step of the server's CrowdStrike repair route (`FalconRepairRoute*` in
+`src/CLAUDE.md`): a repair install that rolled back on a CrowdStrike boot driver (`CSBoot.sys`, 0xC1900101) is run again
+with Falcon off the PC, then Kintsugi's own security-agent install puts Falcon back. **Only an administrator's click on one
+PC starts it**; the agent never decides. Done by hand for two PCs on 21 and 22 Dec 2026 (IP-1273), and this is that route.
+
+- **Falcon's own cached uninstaller, as a direct child of the service.** `pick_uninstaller` reads the CrowdStrike Windows
+  Sensor's Add/Remove Programs entry (both HKLM views) and takes `BundleCachePath`, else the program in `UninstallString`,
+  **only if it is `FalconSensor_Windows.x64.exe` directly inside a folder of `Package Cache`** with no `..`: the service
+  runs it as SYSTEM, so a registry value naming anything else is never run. It runs `/uninstall /quiet /norestart /log
+  <falcon-uninstall.log in the state directory>` through `upgrade::run_bounded` (15 minutes, tree killed on timeout). **Not
+  a scheduled task**: from Task Scheduler it failed 0x80070005, and on battery a scheduled task never started (IP-1273
+  items 25, 26). IP-1336's job object was not merged when this was written; move to it when it is.
+- **It does not switch uninstall protection off.** The server does that through the Falcon API, for that one host, before
+  it sends the action. With protection on, the uninstaller refuses and the action fails with the last 20 lines of its log.
+- **Done means `CSAgent` is gone** (its Services key), else `failed`: the repair would roll back on the same driver. Then
+  `repair_install::request` arms the repair install as a `repair-install` action does (one already wanted or running is
+  fine). `skipped`: a server, Windows setup running, Falcon not installed, no uninstall entry, installer not on the disk.
+- **The per-device security-install flag** (`security-agent-install-enabled`) is written with `falcon-repair-route` before
+  the uninstaller runs, so the install pass will run the reinstall job the server queues. **Only when absent**: an
+  administrator's own flag is left as it is. `falcon_uninstall::after_probe`, called after each security-agent report,
+  deletes the flag when Falcon reports ok again and the flag still says `falcon-repair-route`, so the install pass goes
+  back to off as it was by hand on 22 Dec.
+- **The rollback report already names the driver**: `rollback_reason` says "setup could not copy CrowdStrike\CSBoot.sys
+  into the new Windows" with "setup result 0xC1900101-0x20017", which is what the server matches to offer the button.
+- Tests: the ARP pick (`the_sensors_cached_uninstaller_is_picked_from_its_entry`, `nothing_but_falcons_installer_...`),
+  the command line, the log tail and the flag round trip. **The uninstall itself has not run against a real sensor from
+  here**; `hardware_check`'s Fake covers the action's wiring.
+
 ## The maker's BIOS (`maker_bios.rs`, 0.65.0)
 
 The repair ladder's second step (`maker-bios`): an HP's newest BIOS, for an unstable PC whose BIOS the server found

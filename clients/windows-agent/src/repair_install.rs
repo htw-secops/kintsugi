@@ -1658,7 +1658,7 @@ fn free_bytes_on_system_drive() -> Result<u64> {
     text.parse().with_context(|| format!("could not read the free space on the system drive: {text}"))
 }
 
-fn setup_running() -> bool {
+pub(crate) fn setup_running() -> bool {
     crate::os_update::run_powershell_within(
         "if (Get-Process -Name SetupHost -ErrorAction SilentlyContinue) { 'yes' }",
         std::time::Duration::from_secs(60),
