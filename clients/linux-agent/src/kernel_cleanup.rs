@@ -16,16 +16,22 @@ use std::process::Command;
 
 use crate::logging;
 
-/// The binary kernel packages this considers, by name prefix. Each is followed by the ABI (`6.8.0-138-generic`).
-const PREFIXES: &[&str] = &["linux-image-unsigned-", "linux-image-", "linux-modules-extra-", "linux-modules-", "linux-headers-"];
-
 /// The ABI as a sortable triple plus its build number: (6, 8, 0, 138).
 pub type Abi = (u32, u32, u32, u32);
 
-/// The ABI named by a kernel package or release: "linux-image-6.8.0-138-generic" and "6.8.0-138-generic" are both (6, 8, 0, 138).
-/// `None` for anything else, which is what keeps meta packages and other kernels out of reach.
+/// The ABI named by a kernel package or release: "linux-image-6.8.0-138-generic", "linux-modules-iwlwifi-6.8.0-138-generic" and
+/// "6.8.0-138-generic" are all (6, 8, 0, 138). A `linux-*` package carries it after any run of other words (a dependant such as
+/// `linux-modules-iwlwifi-<abi>` or `linux-objects-nvidia-535-<abi>` is part of its kernel, review finding 6). `None` for
+/// anything else, which is what keeps meta packages and other kernels out of reach.
 pub fn abi_of(name: &str) -> Option<Abi> {
-    let release = PREFIXES.iter().find_map(|prefix| name.strip_prefix(prefix)).unwrap_or(name);
+    if !name.starts_with("linux-") {
+        return release_abi(name);
+    }
+    name.match_indices('-').find_map(|(at, _)| release_abi(&name[at + 1..]))
+}
+
+/// "6.8.0-138-generic" → (6, 8, 0, 138).
+fn release_abi(release: &str) -> Option<Abi> {
     let mut parts = release.splitn(2, '-');
     let version = parts.next()?;
     let rest = parts.next()?;
@@ -90,14 +96,16 @@ pub fn parse_installed(output: &str) -> Vec<String> {
     output
         .lines()
         .filter_map(|line| line.strip_prefix("ii ").map(str::trim))
-        .filter(|name| PREFIXES.iter().any(|p| name.starts_with(p)))
+        .filter(|name| abi_of(name).is_some())
         .map(str::to_string)
         .collect()
 }
 
 /// After a successful OS update run on an apt host. Best-effort: nothing here fails the update it follows.
 pub fn after_install() {
-    if crate::system_info::is_server() {
+    // Only a host that says it is a desktop (review finding 5): `is_server()` is false when systemctl cannot be read, which
+    // would let a server purge kernels. No answer is no purge.
+    if crate::system_info::server_answer() != Some(false) {
         return;
     }
     // A restart pending, or a host that cannot say, leaves the kernels as they are.
@@ -106,7 +114,7 @@ pub fn after_install() {
     }
     let running = std::fs::read_to_string("/proc/sys/kernel/osrelease").ok().and_then(|r| abi_of(r.trim()));
     let query = Command::new("dpkg-query")
-        .args(["-W", "-f", "${db:Status-Abbrev} ${Package}\\n", "linux-image-[0-9]*", "linux-image-unsigned-[0-9]*", "linux-modules-[0-9]*", "linux-modules-extra-[0-9]*", "linux-headers-[0-9]*"])
+        .args(["-W", "-f", "${db:Status-Abbrev} ${Package}\\n", "linux-*"])
         .env("LC_ALL", "C")
         .output();
     let Ok(query) = query else { return };
@@ -164,8 +172,28 @@ mod tests {
     }
 
     #[test]
+    fn a_dependant_of_a_kernel_carries_its_abi_wherever_it_sits_in_the_name() {
+        for name in ["linux-modules-iwlwifi-6.8.0-138-generic", "linux-objects-nvidia-535-server-6.8.0-138-generic", "linux-signatures-nvidia-6.8.0-138-generic", "linux-tools-6.8.0-138", "linux-hwe-6.8-headers-6.8.0-138"] {
+            assert_eq!(abi_of(name), Some((6, 8, 0, 138)), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_dependant_is_purged_with_its_kernel_and_kept_with_a_kept_one() {
+        let packages = names(&[
+            "linux-image-6.8.0-90-generic", "linux-modules-iwlwifi-6.8.0-90-generic", "linux-objects-nvidia-535-6.8.0-90-generic",
+            "linux-image-6.8.0-120-generic", "linux-modules-iwlwifi-6.8.0-120-generic",
+            "linux-image-6.8.0-138-generic", "linux-modules-iwlwifi-6.8.0-138-generic",
+        ]);
+        assert_eq!(
+            purge_candidates(&packages, Some((6, 8, 0, 138))),
+            names(&["linux-image-6.8.0-90-generic", "linux-modules-iwlwifi-6.8.0-90-generic", "linux-objects-nvidia-535-6.8.0-90-generic"])
+        );
+    }
+
+    #[test]
     fn meta_packages_and_other_kernels_have_no_abi_and_so_are_never_candidates() {
-        for name in ["linux-image-generic", "linux-headers-generic", "linux-image-virtual", "6.6.51+rpt-rpi-v8", "linux-image-6.1.0-rpi7-rpi-v8", "openssl", "3.0.2-0ubuntu1.15", ""] {
+        for name in ["linux-image-generic", "linux-headers-generic", "linux-image-virtual", "linux-firmware", "linux-libc-dev", "linux-image-generic-hwe-24.04", "6.6.51+rpt-rpi-v8", "linux-image-6.1.0-rpi7-rpi-v8", "openssl", "3.0.2-0ubuntu1.15", ""] {
             assert_eq!(abi_of(name), None, "{name}");
         }
     }
@@ -234,7 +262,7 @@ mod tests {
 
     #[test]
     fn only_installed_kernel_packages_are_read() {
-        let output = "ii  linux-image-6.8.0-90-generic\nrc  linux-image-6.8.0-80-generic\nii  linux-image-generic\nii  bash\nii  linux-headers-6.8.0-90\n";
-        assert_eq!(parse_installed(output), names(&["linux-image-6.8.0-90-generic", "linux-image-generic", "linux-headers-6.8.0-90"]));
+        let output = "ii  linux-image-6.8.0-90-generic\nrc  linux-image-6.8.0-80-generic\nii  linux-image-generic\nii  bash\nii  linux-headers-6.8.0-90\nii  linux-modules-iwlwifi-6.8.0-90-generic\n";
+        assert_eq!(parse_installed(output), names(&["linux-image-6.8.0-90-generic", "linux-headers-6.8.0-90", "linux-modules-iwlwifi-6.8.0-90-generic"]));
     }
 }

@@ -39,6 +39,9 @@ use crate::health::HealthEvent;
 use crate::identity::{self, AgentIdentity};
 use crate::logging;
 
+/// The `kind` the signed list carries.
+pub const LIST_KIND: &str = "apt-repair-list";
+
 /// A key download larger than this is not a signing key.
 const MAX_KEY_BYTES: usize = 1024 * 1024;
 
@@ -53,6 +56,11 @@ const MAX_UNLISTED_PER_RUN: usize = 5;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct RepairList {
+    /// Must be [`LIST_KIND`]: the same artifact key signs scripts and other documents, and a signed text of another kind is not
+    /// this list (review finding 7). Required, so a list without it is refused.
+    pub kind: String,
+    /// Raised by every change to the list; an update with a lower one than the cached list is refused (a replay of an older list).
+    pub version: u64,
     #[serde(default)]
     pub sources: Vec<SourceRule>,
     #[serde(default)]
@@ -69,11 +77,37 @@ pub struct SourceRule {
     pub replace_with: String,
 }
 
+impl SourceRule {
+    /// What the agent will act on: a non-empty `match` (an empty one matches everywhere), a non-empty file filter, and a
+    /// replacement that is `https://` followed by anything but whitespace, so it cannot add a line or an option such as
+    /// `[trusted=yes]` to a source file.
+    pub fn is_valid(&self) -> bool {
+        !self.matches.is_empty()
+            && !self.matches.contains(char::is_whitespace)
+            && !self.in_files_matching.is_empty()
+            && self.replace_with.len() > "https://".len()
+            && self.replace_with.starts_with("https://")
+            && !self.replace_with.contains(|c: char| c.is_whitespace() || c.is_control() || matches!(c, '[' | ']'))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct KeyRule {
     pub host: String,
     pub url: String,
     pub fingerprints: Vec<String>,
+}
+
+impl KeyRule {
+    /// A host, and at least one fingerprint; each is 40 hex digits.
+    pub fn is_valid(&self) -> bool {
+        !self.host.is_empty()
+            && !self.fingerprints.is_empty()
+            && self.fingerprints.iter().all(|f| {
+                let f = f.replace(' ', "");
+                f.len() == 40 && f.chars().all(|c| c.is_ascii_hexdigit())
+            })
+    }
 }
 
 /// `GET /api/apt-repair-list`: mirrors `AptRepairListDto` (hand-mirrored: `.claude/rules/hand-mirrored-dtos.md`).
@@ -94,13 +128,38 @@ pub fn fetch(client: &reqwest::blocking::Client, config: &Config, serial_number:
 fn try_fetch(client: &reqwest::blocking::Client, config: &Config, serial_number: &str, identity: &AgentIdentity, path: &Path) -> Result<()> {
     let response = crate::get_with_retry("the apt repair list", || client.get(config.apt_repair_list_url()).query(&[("serialNumber", serial_number)]))?;
     let signed: Signed = response.json().context("the apt repair list was not understood")?;
-    parse_verified(identity, &signed)?;
+    let list = parse_verified(identity, &signed)?;
+    let cached = load_verified(identity, path).map(|cached| cached.version);
+    if !version_is_acceptable(cached, list.version) {
+        bail!("the served apt repair list is version {} but version {} is already held; refusing the older one", list.version, cached.unwrap_or_default());
+    }
     fs::write(path, serde_json::to_string(&signed)?).context("could not keep the apt repair list")
 }
 
 fn parse_verified(identity: &AgentIdentity, signed: &Signed) -> Result<RepairList> {
     identity::verify_artifact_signature(identity, &signed.content, &signed.signature)?;
-    serde_json::from_str(&signed.content).context("the signed apt repair list is not valid")
+    parse_list(&signed.content)
+}
+
+/// The list out of its (already verified) text: the right `kind`, and only the rules that pass [`SourceRule::is_valid`] and
+/// [`KeyRule::is_valid`]. A rule that does not is dropped, and the rest still apply.
+pub fn parse_list(content: &str) -> Result<RepairList> {
+    let mut list: RepairList = serde_json::from_str(content).context("the signed apt repair list is not valid")?;
+    if list.kind != LIST_KIND {
+        bail!("the signed text is not an apt repair list (kind {:?})", list.kind);
+    }
+    let (sources, keys) = (list.sources.len(), list.keys.len());
+    list.sources.retain(SourceRule::is_valid);
+    list.keys.retain(KeyRule::is_valid);
+    if list.sources.len() != sources || list.keys.len() != keys {
+        logging::warn("the apt repair list has a rule this agent refuses (an empty match, a replacement that is not a plain https address, or a key with no usable fingerprint); it is ignored");
+    }
+    Ok(list)
+}
+
+/// A list is taken unless it is older than the one held.
+pub fn version_is_acceptable(cached: Option<u64>, new: u64) -> bool {
+    cached.is_none_or(|held| new >= held)
 }
 
 /// The cached list, if there is one and its signature still verifies against the pinned key.
@@ -233,6 +292,22 @@ pub fn keyring_paths(entries: &[SourceEntry], host: &str) -> Vec<PathBuf> {
     seen
 }
 
+/// The keyrings a source for `host` names that no source for **another** host names. A keyring shared with another host holds
+/// that host's key too, and rewriting the whole file would drop it (review finding 4). Returns (to write, left alone).
+pub fn exclusive_keyrings(entries: &[SourceEntry], host: &str) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let (mut write, mut shared) = (Vec::new(), Vec::new());
+    for path in keyring_paths(entries, host) {
+        let elsewhere = entries.iter().any(|e| host_of(&e.uri).as_deref() != Some(host) && e.signed_by.iter().any(|k| Path::new(k) == path));
+        if elsewhere { shared.push(path) } else { write.push(path) }
+    }
+    (write, shared)
+}
+
+/// Whether a package owns the file, by `dpkg -S`: a distribution's keyring is not for this agent to overwrite.
+fn owned_by_a_package(path: &Path) -> bool {
+    std::process::Command::new("dpkg").arg("-S").arg(path).env("LC_ALL", "C").output().is_ok_and(|output| output.status.success())
+}
+
 /// A keyring path this agent may write: absolute, directly inside one of [`KEYRING_DIRS`], no `..`.
 pub fn keyring_path_is_allowed(path: &Path) -> bool {
     path.is_absolute()
@@ -246,6 +321,9 @@ pub fn keyring_path_is_allowed(path: &Path) -> bool {
 /// Replaces `from` with `to` where `from` is a whole address: not followed by a character that would make it a longer host
 /// (`https://google.com` must not rewrite `https://google.com.au`). `None` when nothing changed.
 pub fn rewrite_uri(text: &str, from: &str, to: &str) -> Option<String> {
+    if from.is_empty() {
+        return None;
+    }
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     let mut changed = false;
@@ -342,6 +420,10 @@ fn hex_upper(bytes: &[u8]) -> String {
 /// version 4 keys are understood: any other version, a malformed packet, or a file with no primary key is an error, so a
 /// key this cannot read can never be accepted.
 pub fn primary_fingerprints(keyring: &[u8]) -> Result<Vec<String>> {
+    // Only what a public keyring holds: public key (6), public subkey (14), user ID (13), user attribute (17), signature (2),
+    // trust (12), marker (10). Anything else, a secret key (5) or secret subkey (7) above all, is refused: a verifier that
+    // reads a secret-key packet as a key would trust a key this check never pinned (review finding 2).
+    const ALLOWED_TAGS: [u8; 7] = [6, 14, 13, 17, 2, 12, 10];
     let mut fingerprints = Vec::new();
     let mut at = 0;
     while at < keyring.len() {
@@ -381,9 +463,16 @@ pub fn primary_fingerprints(keyring: &[u8]) -> Result<Vec<String>> {
         };
         let body = keyring.get(at..at.checked_add(length).context("bad length")?).context("truncated packet")?;
         at += length;
+        if !ALLOWED_TAGS.contains(&tag) {
+            bail!("a packet of type {tag} does not belong in a public keyring");
+        }
         if tag == 6 {
             if body.first() != Some(&4) {
                 bail!("only version 4 keys are understood");
+            }
+            // The fingerprint hashes a two-byte length: a longer body would hash a different packet from the one a verifier reads.
+            if body.len() > 0xFFFF {
+                bail!("a key packet over 65535 bytes");
             }
             let mut hashed = vec![0x99, (body.len() >> 8) as u8, body.len() as u8];
             hashed.extend_from_slice(body);
@@ -463,21 +552,29 @@ pub struct Plan {
     pub rewrites: Vec<(PathBuf, String)>,
     /// (the rule, the keyrings to write): a rule with no keyring named by any source has nothing to write and is reported.
     pub keys: Vec<(KeyRule, Vec<PathBuf>)>,
+    /// (host, keyring) pairs not written because a source for another host also names the keyring.
+    pub shared: Vec<(String, PathBuf)>,
     /// Problems not on the list: reported, left alone. "apt source X fails: <first error line>".
     pub unlisted: Vec<(String, String)>,
 }
 
 pub fn plan(output: &str, list: &RepairList, files: &[(PathBuf, String)]) -> Plan {
     let problems = parse_problems(output);
-    let entries: Vec<SourceEntry> = files.iter().flat_map(|(path, text)| parse_sources(path, text)).collect();
     let rewrites = plan_rewrites(list, files);
+    // Read the sources as they will be once rewritten: a repaired source belongs to the vendor's host, so the keyring it names is
+    // the vendor's and not "another host's".
+    let entries: Vec<SourceEntry> = files
+        .iter()
+        .flat_map(|(path, text)| parse_sources(path, rewrites.iter().find(|(p, _)| p == path).map_or(text.as_str(), |(_, new)| new.as_str())))
+        .collect();
     let mut plan = Plan { rewrites, ..Plan::default() };
 
     for host in &problems.key_hosts {
         match list.keys.iter().find(|rule| rule.host == *host) {
             Some(rule) => {
-                let keyrings: Vec<PathBuf> = keyring_paths(&entries, host);
+                let (keyrings, shared) = exclusive_keyrings(&entries, host);
                 plan.keys.push((rule.clone(), keyrings));
+                plan.shared.extend(shared.into_iter().map(|path| (host.clone(), path)));
             }
             None => plan.unlisted.push((format!("apt source {host}"), format!("apt source {host} fails: the signing key is missing or expired, and {host} is not on the repair list"))),
         }
@@ -586,8 +683,21 @@ pub fn after_update(output: &str) -> bool {
         }
     }
 
+    for (host, path) in &plan.shared {
+        events.push(event(format!("apt key for {host} not written to {}", path.display()), "a source for another host names the same keyring, so it was left alone"));
+    }
     for (rule, keyrings) in &plan.keys {
-        let allowed: Vec<&PathBuf> = keyrings.iter().filter(|p| keyring_path_is_allowed(p)).collect();
+        let mut allowed: Vec<&PathBuf> = Vec::new();
+        for path in keyrings {
+            if !keyring_path_is_allowed(path) {
+                continue;
+            }
+            if owned_by_a_package(path) {
+                events.push(event(format!("apt key for {} not written to {}", rule.host, path.display()), "a package owns this keyring (dpkg -S), so it was left alone"));
+            } else {
+                allowed.push(path);
+            }
+        }
         if allowed.is_empty() {
             events.push(event(format!("apt key for {} not refreshed", rule.host), "no source for this host names a keyring this agent may write"));
             continue;
@@ -687,7 +797,7 @@ mod tests {
 
     fn list() -> RepairList {
         serde_json::from_str(
-            r#"{"sources":[{"match":"https://google.com","inFilesMatching":"google-cloud-sdk","replaceWith":"https://packages.cloud.google.com/apt"}],
+            r#"{"kind":"apt-repair-list","version":1,"sources":[{"match":"https://google.com","inFilesMatching":"google-cloud-sdk","replaceWith":"https://packages.cloud.google.com/apt"}],
             "keys":[{"host":"packages.cloud.google.com","url":"https://packages.cloud.google.com/apt/doc/apt-key.gpg","fingerprints":["35BAA0B33E9EB396F59CA838C0BA5CE6DC6315A3"]},
                     {"host":"download.docker.com","url":"https://download.docker.com/linux/ubuntu/gpg","fingerprints":["9DC858229FC7DD38854AE2D88D81803C0EBFCD88"]}]}"#,
         )
@@ -697,8 +807,81 @@ mod tests {
     #[test]
     fn the_list_in_the_servers_shape_parses() {
         let list = list();
+        assert_eq!((list.kind.as_str(), list.version), ("apt-repair-list", 1));
         assert_eq!(list.sources[0].in_files_matching, "google-cloud-sdk");
         assert_eq!(list.keys.len(), 2);
+    }
+
+    // ----- review findings 3 and 7: what the signed text may say -----
+
+    fn rule(matches: &str, replace_with: &str) -> SourceRule {
+        SourceRule { matches: matches.into(), in_files_matching: "google".into(), replace_with: replace_with.into() }
+    }
+
+    #[test]
+    fn a_source_rule_needs_a_match_and_a_plain_https_replacement() {
+        assert!(rule("https://google.com", "https://packages.cloud.google.com/apt").is_valid());
+        assert!(!rule("", "https://x.example/apt").is_valid(), "an empty match matches everywhere");
+        assert!(!rule("https://google.com", "http://x.example/apt").is_valid());
+        assert!(!rule("https://google.com", "https://").is_valid());
+        assert!(!rule("https://google.com", "https://x.example/apt\ndeb https://evil.example/ x main").is_valid(), "a newline adds a line");
+        assert!(!rule("https://google.com", "https://x.example/apt [trusted=yes]").is_valid(), "a space adds an option");
+        assert!(!rule("https://google.com", "https://x.example/\tapt").is_valid());
+        let mut no_files = rule("https://google.com", "https://x.example/apt");
+        no_files.in_files_matching.clear();
+        assert!(!no_files.is_valid());
+    }
+
+    #[test]
+    fn an_empty_match_cannot_loop() {
+        assert_eq!(rewrite_uri("deb https://x y z", "", "https://y"), None);
+    }
+
+    #[test]
+    fn a_list_drops_the_rules_it_refuses_and_keeps_the_rest() {
+        let text = r#"{"kind":"apt-repair-list","version":2,"sources":[{"match":"","inFilesMatching":"a","replaceWith":"https://x.example"},{"match":"https://google.com","inFilesMatching":"g","replaceWith":"https://p.example/apt"}],
+            "keys":[{"host":"h.example","url":"https://h.example/k","fingerprints":["not-a-fingerprint"]},{"host":"d.example","url":"https://d.example/k","fingerprints":["9DC858229FC7DD38854AE2D88D81803C0EBFCD88"]}]}"#;
+        let list = parse_list(text).unwrap();
+        assert_eq!((list.sources.len(), list.keys.len()), (1, 1));
+        assert_eq!(list.keys[0].host, "d.example");
+    }
+
+    #[test]
+    fn a_signed_text_of_another_kind_or_without_one_is_not_the_list() {
+        assert!(parse_list(r#"{"kind":"wifi","version":1,"sources":[],"keys":[]}"#).is_err());
+        assert!(parse_list(r#"{"version":1,"sources":[],"keys":[]}"#).is_err());
+        assert!(parse_list(r#"{"kind":"apt-repair-list","sources":[],"keys":[]}"#).is_err(), "a version is required");
+    }
+
+    #[test]
+    fn an_older_list_is_not_taken_over_a_newer_one() {
+        assert!(version_is_acceptable(None, 1));
+        assert!(version_is_acceptable(Some(3), 3));
+        assert!(version_is_acceptable(Some(3), 4));
+        assert!(!version_is_acceptable(Some(3), 2));
+    }
+
+    // ----- review finding 4: a keyring that is not this host's alone -----
+
+    #[test]
+    fn a_keyring_a_source_for_another_host_names_is_left_alone() {
+        let shared = "deb [signed-by=/usr/share/keyrings/shared.gpg] https://packages.cloud.google.com/apt cloud-sdk main\ndeb [signed-by=/usr/share/keyrings/shared.gpg] https://other.example/apt x main\ndeb [signed-by=/usr/share/keyrings/own.gpg] https://packages.cloud.google.com/apt y main\n";
+        let entries = parse_sources(Path::new("/etc/apt/sources.list.d/x.list"), shared);
+        let (write, left) = exclusive_keyrings(&entries, "packages.cloud.google.com");
+        assert_eq!(write, [PathBuf::from("/usr/share/keyrings/own.gpg")]);
+        assert_eq!(left, [PathBuf::from("/usr/share/keyrings/shared.gpg")]);
+        let (both, none) = exclusive_keyrings(&entries.iter().filter(|e| e.uri.contains("cloud.google")).cloned().collect::<Vec<_>>(), "packages.cloud.google.com");
+        assert_eq!((both.len(), none.len()), (2, 0), "two files for one host are both written");
+    }
+
+    #[test]
+    fn the_plan_names_the_shared_keyring_it_skipped() {
+        let output = format!("{NO_PUBKEY}");
+        let mut files = files();
+        files.push((PathBuf::from("/etc/apt/sources.list.d/other.list"), "deb [signed-by=/usr/share/keyrings/cloud.google.gpg] https://other.example/apt x main\n".to_string()));
+        let plan = plan(&output, &list(), &files);
+        assert_eq!(plan.keys[0].1, [PathBuf::from("/usr/share/keyrings/google-endpoint.gpg")]);
+        assert_eq!(plan.shared, [("packages.cloud.google.com".to_string(), PathBuf::from("/usr/share/keyrings/cloud.google.gpg"))]);
     }
 
     // ----- apt's warnings -----
@@ -876,6 +1059,56 @@ mod tests {
         other[5] = 9;
         two.extend_from_slice(&other);
         assert!(key_is_pinned(&two, &[pinned]).is_err(), "every primary key must be pinned, not just the first");
+    }
+
+    // ----- review finding 2: only a public keyring's packets -----
+
+    fn packet(tag: u8, body: &[u8]) -> Vec<u8> {
+        let mut out = vec![0xC0 | tag, body.len() as u8];
+        out.extend_from_slice(body);
+        out
+    }
+
+    #[test]
+    fn every_packet_type_outside_the_allowlist_is_refused_even_beside_the_pinned_key() {
+        for tag in [5u8, 7, 8, 1, 3, 4, 9, 11, 18, 19, 20, 60] {
+            let mut keyring = key_packet();
+            keyring.extend_from_slice(&packet(tag, &[4, 0, 0, 0, 1, 1, 0, 8, 0xAB, 0, 8, 3]));
+            let error = primary_fingerprints(&keyring).unwrap_err();
+            assert!(format!("{error}").contains(&format!("type {tag}")), "tag {tag}: {error}");
+            assert!(key_is_pinned(&keyring, &[fingerprint_of(&key_packet())]).is_err(), "tag {tag} must not pass the pin");
+        }
+    }
+
+    #[test]
+    fn a_secret_key_packet_in_old_format_is_refused_too() {
+        let mut keyring = key_packet();
+        keyring.extend_from_slice(&[0x80 | (5 << 2), 3, 4, 0, 0]);
+        assert!(primary_fingerprints(&keyring).is_err());
+    }
+
+    #[test]
+    fn the_packet_types_a_public_keyring_holds_are_allowed() {
+        let mut keyring = key_packet();
+        for tag in [14u8, 13, 17, 2, 12, 10] {
+            keyring.extend_from_slice(&packet(tag, &[4, 0, 0]));
+        }
+        assert_eq!(primary_fingerprints(&keyring).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_key_packet_longer_than_two_length_bytes_is_refused() {
+        let mut body = vec![4u8, 0, 0, 0, 1, 1, 0, 8, 0xAB, 0, 8, 3];
+        body.resize(0x1_0000, 0);
+        let mut keyring = vec![0xC0 | 6, 255];
+        keyring.extend_from_slice(&(body.len() as u32).to_be_bytes());
+        keyring.extend_from_slice(&body);
+        assert!(format!("{}", primary_fingerprints(&keyring).unwrap_err()).contains("65535"));
+        body.truncate(0xFFFF);
+        let mut fits = vec![0xC0 | 6, 255];
+        fits.extend_from_slice(&(body.len() as u32).to_be_bytes());
+        fits.extend_from_slice(&body);
+        assert_eq!(primary_fingerprints(&fits).unwrap().len(), 1, "the largest a two-byte length can hash is still read");
     }
 
     #[test]

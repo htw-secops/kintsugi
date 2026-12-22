@@ -43,6 +43,16 @@ public class KernelPackagesTests
         Assert.Equal(expected, KernelPackages.IsInstalledNotRunning(name, version, running));
 
     [Fact]
+    public void ADebianSourceVersionNeverShowsTheRunningKernelSoNothingIsHidden()
+    {
+        // Debian 12: source `linux` 6.1.119-1, running 6.1.0-28-amd64.
+        Assert.False(KernelPackages.IsHidden("linux", "6.1.119-1", "6.1.0-28-amd64", ["6.1.119-1"]));
+        Assert.False(KernelPackages.IsHidden("linux", "6.1.0-20.1", "6.1.0-28-amd64", ["6.1.0-20.1"]), "no package shows the running ABI");
+        Assert.True(KernelPackages.IsHidden("linux", "6.1.0-20.1", "6.1.0-28-amd64", ["6.1.0-20.1", "6.1.0-28.1"]));
+        Assert.False(KernelPackages.IsHidden("linux", "6.1.0-20.1", null, ["6.1.0-28.1"]));
+    }
+
+    [Fact]
     public void TheHostKeepsTheRunningKernelWhenACheckInSaysNothing()
     {
         var host = new Host("pc", "SERIAL");

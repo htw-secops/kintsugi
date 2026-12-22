@@ -692,11 +692,47 @@ public partial class KevExposureRepositoryTests
         host.RecordRunningKernel(running);
         var a = PackageAssessment.Queue("Debian:12", name, version);
         a.RecordAssessment(1, 1);
-        db.AddRange(a, new InstalledPackage(host.Id, name, version, "dpkg"), PackageVulnerabilityMatch.Create(a.Id, v.Id));
+        // The kernel that is running is installed too (a package whose version carries its ABI): without one, nothing is hidden.
+        db.AddRange(a, new InstalledPackage(host.Id, name, version, "dpkg"), new InstalledPackage(host.Id, "linux-signed-hwe-6.8", "6.8.0-138.150", "dpkg"),
+            PackageVulnerabilityMatch.Create(a.Id, v.Id));
         await db.SaveChangesAsync();
         var inventory = await Repo(db).LoadInventoryAsync(new Clock().Now, Ct);
         Assert.NotNull(inventory);
         Assert.Equal(expected, inventory.Matches.Count > 0);
+    }
+
+    // Review finding 1: Debian reports the source package, whose version never carries the kernel ABI. Nothing then shows the
+    // running kernel, so every kernel package is counted, the running kernel's included.
+    [Fact]
+    public async Task OnDebianTheSourcePackageIsCountedBecauseNoPackageCarriesTheRunningAbi()
+    {
+        await using var db = Context();
+        var (host, v) = Seed(db);
+        host.RecordRunningKernel("6.1.0-28-amd64");
+        var a = PackageAssessment.Queue("Debian:12", "linux", "6.1.119-1");
+        a.RecordAssessment(1, 1);
+        db.AddRange(a, new InstalledPackage(host.Id, "linux", "6.1.119-1", "dpkg"), PackageVulnerabilityMatch.Create(a.Id, v.Id));
+        await db.SaveChangesAsync();
+        var inventory = await Repo(db).LoadInventoryAsync(new Clock().Now, Ct);
+        Assert.NotNull(inventory);
+        Assert.Equal(v.CveId, Assert.Single(inventory!.Matches).Cve);
+    }
+
+    [Fact]
+    public async Task AnOldKernelIsHiddenOnceAnotherPackageCarriesTheRunningAbi()
+    {
+        await using var db = Context();
+        var (host, v) = Seed(db);
+        host.RecordRunningKernel("6.8.0-138-generic");
+        var old = PackageAssessment.Queue("Debian:12", "linux-hwe-6.8", "6.8.0-100.100~22.04.1");
+        old.RecordAssessment(1, 1);
+        db.AddRange(old, new InstalledPackage(host.Id, "linux-hwe-6.8", "6.8.0-100.100~22.04.1", "dpkg"),
+            new InstalledPackage(host.Id, "linux-signed-hwe-6.8", "6.8.0-138.150~22.04.1", "dpkg"),
+            PackageVulnerabilityMatch.Create(old.Id, v.Id));
+        await db.SaveChangesAsync();
+        var inventory = await Repo(db).LoadInventoryAsync(new Clock().Now, Ct);
+        Assert.NotNull(inventory);
+        Assert.Empty(inventory!.Matches);
     }
 
     [Theory]
