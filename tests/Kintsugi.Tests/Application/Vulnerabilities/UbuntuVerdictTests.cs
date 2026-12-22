@@ -6,6 +6,7 @@ using Kintsugi.Application.Vulnerabilities;
 using Kintsugi.Application.Vulnerabilities.Commands.RefreshUbuntuCveStatuses;
 using Kintsugi.Domain.Entities;
 using Kintsugi.Infrastructure.Persistence;
+using Kintsugi.Infrastructure.Vulnerabilities;
 using Kintsugi.Infrastructure.Persistence.Repositories;
 
 namespace Kintsugi.Tests.Application.Vulnerabilities;
@@ -32,10 +33,21 @@ public class UbuntuVerdictTests
         return v;
     }
 
-    private static async Task Match(ApplicationDbContext db, string ecosystem, string package, params Vulnerability[] cves)
+    private static async Task Match(
+        ApplicationDbContext db, string ecosystem, string package, params Vulnerability[] cves) =>
+        await Match(db, ecosystem, package, installedOnALiveHost: true, cves);
+
+    private static async Task Match(
+        ApplicationDbContext db, string ecosystem, string package, bool installedOnALiveHost, params Vulnerability[] cves)
     {
         var assessment = PackageAssessment.Queue(ecosystem, package, "1.0");
         db.PackageAssessments.Add(assessment);
+        if (installedOnALiveHost)
+        {
+            var host = new Host($"h-{package}", $"S-{package}-{Guid.NewGuid():N}", "Ubuntu", operatingSystemId: "ubuntu", operatingSystemVersionId: "22.04");
+            db.Hosts.Add(host);
+            db.InstalledPackages.Add(new InstalledPackage(host.Id, package, "1.0", "dpkg"));
+        }
         foreach (var cve in cves)
         {
             if (db.Vulnerabilities.Local.All(v => v.CveId != cve.CveId)) db.Vulnerabilities.Add(cve);
@@ -56,6 +68,18 @@ public class UbuntuVerdictTests
         var chosen = await new DistroCveStatusRepository(db).GetCvesToFetchAsync(Now.AddHours(-24), 200, Ct);
 
         Assert.Equal(["CVE-2024-9680", "CVE-2026-0001"], chosen.Order());
+    }
+
+    [Fact]
+    public async Task ACveNoLiveHostStillHas_IsNotAskedAbout()
+    {
+        await using var db = Context();
+        await Match(db, "Ubuntu:22.04", "gone-package", installedOnALiveHost: false, Cve("CVE-2026-0100", kev: true));
+        await Match(db, "Ubuntu:22.04", "retired-host", Cve("CVE-2026-0101", kev: true));
+        db.Hosts.Single(h => h.Hostname == "h-retired-host").RequestRemoval();
+        await db.SaveChangesAsync(Ct);
+
+        Assert.Empty(await new DistroCveStatusRepository(db).GetCvesToFetchAsync(Now.AddHours(-24), 200, Ct));
     }
 
     [Fact]
@@ -188,18 +212,34 @@ public class UbuntuVerdictTests
     }
 
     [Fact]
-    public async Task Mozjs91On2204_NeedsAReleaseUpgrade_ToWhereUbuntuFixedOrDroppedIt()
+    public async Task APackageUbuntuWillNotFixOn2204ButFixedOn2404_NeedsAReleaseUpgrade()
     {
-        var (reader, host) = ReaderWith("CVE-2024-9680", "mozjs91", "Ubuntu:22.04",
-            [Row("CVE-2024-9680", "jammy", "ignored", "mozjs91"), Row("CVE-2024-9680", "noble", "not-affected", "firefox")]);
+        var (reader, host) = ReaderWith("CVE-2026-9", "foo", "Ubuntu:22.04",
+            [Row("CVE-2026-9", "jammy", "ignored", "foo"), Row("CVE-2026-9", "noble", "released", "foo", "2.0-1")]);
 
         var upgrade = (await reader.ForHostAsync(host, "ubuntu", "22.04", [], Ct)).ReleaseUpgrade;
 
         Assert.NotNull(upgrade);
         Assert.Equal(("22.04", "24.04"), (upgrade.FromRelease, upgrade.ToRelease));
         Assert.Equal(
-            "Release upgrade needed: Ubuntu fixed CVE-2024-9680 in 24.04 but not in 22.04 (status ignored)",
+            "Release upgrade needed: Ubuntu fixed CVE-2026-9 in 24.04 but not in 22.04 (status ignored)",
             Assert.Single(upgrade.Cves).Text);
+    }
+
+    [Fact]
+    public async Task TheRealCve20249680_Mozjs91On2204_NeedsNoReleaseUpgrade_BecauseNoblesMozjsAreIgnoredToo()
+    {
+        // Saved real response: firefox is not-affected on jammy and noble, mozjs91 is ignored on jammy and gone on noble,
+        // and GNOME's mozjs115 and mozjs102 are ignored on noble. An upgrade would fix nothing; the finding's own
+        // Ubuntu status (ignored) is what says why it is still open.
+        var rows = UbuntuCveClient.Parse(UbuntuReleaseTests.Fixture())
+            .Select(r => DistroCveStatus.Create("CVE-2024-9680", "ubuntu", r.Release, r.SourcePackage, r.Status, r.FixedVersion, Now));
+        var (reader, host) = ReaderWith("CVE-2024-9680", "mozjs91", "Ubuntu:22.04", rows);
+
+        var verdicts = await reader.ForHostAsync(host, "ubuntu", "22.04", [], Ct);
+
+        Assert.Null(verdicts.ReleaseUpgrade);
+        Assert.Equal("Ubuntu: no fix released (ignored)", verdicts.ByCve["CVE-2024-9680"].Line);
     }
 
     [Fact]

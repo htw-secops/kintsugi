@@ -24,7 +24,12 @@ public class DistroCveStatusRepository : IDistroCveStatusRepository
             from match in _context.PackageVulnerabilityMatches.AsNoTracking()
             join vulnerability in _context.Vulnerabilities.AsNoTracking() on match.VulnerabilityId equals vulnerability.Id
             join assessment in _context.PackageAssessments.AsNoTracking() on match.PackageAssessmentId equals assessment.Id
-            where assessment.Ecosystem.StartsWith("Ubuntu:") &&
+            // Only what a live host still has installed: an assessment lingers until the next reconcile, and a deleted
+            // host's packages are not worth a call to ubuntu.com.
+            join package in _context.InstalledPackages.AsNoTracking()
+                on new { assessment.Name, assessment.Version } equals new { package.Name, package.Version }
+            join host in _context.Hosts.AsNoTracking() on package.HostId equals host.Id
+            where host.DeletedAtUtc == null && assessment.Ecosystem.StartsWith("Ubuntu:") &&
                   (vulnerability.KnownExploited || vulnerability.VulnCheckAddedUtc != null || vulnerability.CvssBaseScore >= 9.0)
             select vulnerability.CveId).Distinct().ToListAsync(cancellationToken);
         if (candidates.Count == 0) return [];

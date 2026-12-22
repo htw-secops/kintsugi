@@ -61,17 +61,28 @@ public static class UbuntuRelease
         _ => $"Ubuntu: {status}",
     };
 
-    /// <summary>The release-upgrade rule, for one CVE and one host release: its status is
-    /// <c>ignored</c> or <c>deferred</c> and a later LTS has <c>released</c> or <c>not-affected</c>.
+    /// <summary>The release-upgrade rule, for one CVE and one host release. This release will not fix it
+    /// (<c>ignored</c> or <c>deferred</c>, and nothing <c>released</c> or <c>needed</c>), and a later LTS really does:
+    /// some package there is <c>released</c> or <c>not-affected</c>, and **no** package of the CVE there is
+    /// <c>ignored</c>, <c>deferred</c> or <c>needed</c>. A later-release row counts only for a package that is not
+    /// already released or not-affected on the host's own release: firefox being "not affected" everywhere says
+    /// nothing about the package the host is actually stuck on.
+    /// <para>Checked against the saved real CVE-2024-9680: mozjs91 is ignored on 22.04 and gone from 24.04, but
+    /// GNOME's mozjs115 and mozjs102 are ignored there, so an upgrade fixes nothing and this returns null. The
+    /// finding's own Ubuntu status (ignored) is what says why it is still open.</para>
     /// Computed at read time and never stored; nothing runs an upgrade.</summary>
     public static (string Version, string Codename, string Status)? UpgradeThatClears(
         string hostCodename, IReadOnlyCollection<DistroCveStatus> statusesForCve)
     {
-        var mine = statusesForCve.Where(s => s.Release == hostCodename).Select(s => s.Status).ToList();
-        if (!mine.Any(s => s is "ignored" or "deferred") || mine.Any(s => s is "released" or "needed")) return null;
+        var mine = statusesForCve.Where(s => s.Release == hostCodename).ToList();
+        if (!mine.Any(s => s.Status is "ignored" or "deferred") || mine.Any(s => s.Status is "released" or "needed")) return null;
+        var alreadyClearHere = mine.Where(s => s.Status is "released" or "not-affected")
+            .Select(s => s.SourcePackage).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var later in LaterLts(hostCodename))
         {
-            var cleared = statusesForCve.FirstOrDefault(s => s.Release == later.Codename && s.Status is "released" or "not-affected");
+            var there = statusesForCve.Where(s => s.Release == later.Codename).ToList();
+            if (there.Any(s => s.Status is "ignored" or "deferred" or "needed")) continue;
+            var cleared = there.FirstOrDefault(s => s.Status is "released" or "not-affected" && !alreadyClearHere.Contains(s.SourcePackage));
             if (cleared is not null) return (later.Version, later.Codename, cleared.Status);
         }
 

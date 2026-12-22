@@ -16,6 +16,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 
@@ -28,6 +29,13 @@ pub const MAX_DEPENDANTS: usize = 50;
 /// At most this many binary packages of one source are asked about: a source such as `linux` builds hundreds, and
 /// the first few already say what depends on it.
 const MAX_BINARIES_PER_SOURCE: usize = 20;
+
+/// One `dpkg-query` or `apt-cache` call may take this long before it is killed (with its process tree). This runs
+/// inline in the check-in, before the package report is posted, so a hung call must not stall it.
+const CALL_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// After this long in total the agent stops asking and sends what it has. Up to 200 calls could otherwise add up.
+const OVERALL_BUDGET: Duration = Duration::from_secs(60);
 
 /// A Debian package name: lower-case letters and digits, then those plus `+`, `-` and `.`, at least two characters.
 /// (Debian policy 5.6.1.) Anything else is refused before it can reach a command line.
@@ -106,6 +114,7 @@ fn try_collect(sources: &[String]) -> Result<BTreeMap<String, Vec<String>>> {
     }
     let dpkg_query = find_binary("dpkg-query").context("dpkg-query not found")?;
     let apt_cache = find_binary("apt-cache").context("apt-cache not found")?;
+    let started = Instant::now();
     let listing = run(&dpkg_query, &["-W", "-f=${binary:Package} ${source:Package}\n"])?;
     let by_source = binaries_by_source(&listing);
 
@@ -114,9 +123,18 @@ fn try_collect(sources: &[String]) -> Result<BTreeMap<String, Vec<String>>> {
         let Some(binaries) = by_source.get(source.as_str()) else { continue };
         let mut dependants = BTreeSet::new();
         for binary in binaries.iter().take(MAX_BINARIES_PER_SOURCE) {
+            if started.elapsed() >= OVERALL_BUDGET {
+                crate::logging::warn("stopped asking what depends on the vulnerable packages: out of time");
+                return Ok(answers);
+            }
+            // Only real dependencies: without these apt-cache also lists packages that merely Break, Conflict with or
+            // Replace this one, which do not need it.
             let output = run(
                 &apt_cache,
-                &["rdepends", "--installed", "--no-recommends", "--no-suggests", "--no-enhances", binary],
+                &[
+                    "rdepends", "--installed", "--no-recommends", "--no-suggests", "--no-enhances",
+                    "--no-conflicts", "--no-breaks", "--no-replaces", binary,
+                ],
             );
             match output {
                 Ok(text) => dependants.extend(parse_rdepends(&text, binaries)),
@@ -133,9 +151,16 @@ fn find_binary(name: &str) -> Option<std::path::PathBuf> {
 }
 
 fn run(program: &Path, args: &[&str]) -> Result<String> {
-    let output = Command::new(program).args(args).env("LC_ALL", "C").output().with_context(|| format!("could not run {}", program.display()))?;
-    anyhow::ensure!(output.status.success(), "{} exited with {}", program.display(), output.status);
-    String::from_utf8(output.stdout).context("invalid UTF-8")
+    run_with(program, args, CALL_TIMEOUT)
+}
+
+fn run_with(program: &Path, args: &[&str], timeout: Duration) -> Result<String> {
+    let mut command = Command::new(program);
+    command.args(args).env("LC_ALL", "C");
+    let finished = crate::upgrade::run_bounded(command, Some(timeout))?;
+    let status = finished.status.with_context(|| format!("{} timed out after {}ms", program.display(), timeout.as_millis()))?;
+    anyhow::ensure!(status.success(), "{} exited with {status}", program.display());
+    String::from_utf8(finished.stdout.bytes).context("invalid UTF-8")
 }
 
 #[cfg(test)]
@@ -188,5 +213,20 @@ mod tests {
         // Nothing valid to ask about means no command is run at all (and so none is needed to run this test).
         assert!(try_collect(&["--version".to_string(), "Bad Name".to_string()]).unwrap().is_empty());
         assert!(try_collect(&[]).unwrap().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod bounded_tests {
+    use super::*;
+
+    #[test]
+    fn a_call_that_hangs_is_killed_at_the_timeout_and_reported() {
+        // `sleep` is far longer than the bound; run() must come back with an error rather than wait for it.
+        let started = Instant::now();
+        let result = run_with(Path::new("/bin/sleep"), &["30"], Duration::from_millis(300));
+
+        assert!(result.is_err());
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 }

@@ -1261,9 +1261,12 @@ names it. `HostVendorVerdictReader` turns the rows into what the screens show, c
   On the device page it rides `HostExploitedItemDto.VendorVerdict`; on CVE Reporting `VulnerabilityFindingDto.VendorStatuses`
   (one per LTS release and source package, at most 12, read for the page only).
 - **Release upgrade needed**: for an exploited or critical finding whose release status is `ignored` or `deferred` (and not
-  `released`/`needed`), when **any package** of that CVE is `released` or `not-affected` on a later LTS: "Release upgrade needed:
-  Ubuntu fixed <CVE> in <LTS> but not in <release> (status <s>)". Deliberately CVE-wide, as the card words it: CVE-2024-9680
-  on 22.04's `mozjs91` (ignored) clears on 24.04 because `firefox` is `not-affected` there and `mozjs91` no longer exists. It is
+  `released`/`needed`), when a later LTS really fixes it: some package there is `released` or `not-affected`, **no** package of
+  the CVE there is `ignored`, `deferred` or `needed`, and a later-release row counts only for a package not already
+  `released`/`not-affected` on the host's own release (firefox "not affected" everywhere says nothing about the package the host is
+  stuck on). "Release upgrade needed: Ubuntu fixed <CVE> in <LTS> but not in <release> (status <s>)". Tested against the saved real
+  CVE-2024-9680, where it **does not fire**: mozjs91 is ignored on 22.04 and gone on 24.04, but GNOME's mozjs115 and mozjs102 are
+  ignored on 24.04, so an upgrade fixes nothing. The finding's own Ubuntu status (ignored) says why it is still open. It is
   `HostExploitedDto.ReleaseUpgrade` and the Autonomy cause `release-upgrade` (`CauseCategory.ReleaseUpgrade`): Linux only, last
   in the list, never Patch-now eligible, and left out of the page's totals and shares so no patching figure moves. Report
   only: nothing runs a release upgrade.
