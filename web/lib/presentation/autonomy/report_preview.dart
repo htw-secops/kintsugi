@@ -258,6 +258,22 @@ class _AreaPainter extends CustomPainter {
     canvas.drawPath(fill(total), Paint()..color = ReportPreview.admin.withValues(alpha: 0.25));
     canvas.drawPath(fill(area.lower), Paint()..color = ReportPreview.red.withValues(alpha: 0.7));
 
+    // The PDF chart outlines each series with a 2pt line in its own colour, so the preview does too.
+    Path line(List<double> values) {
+      final p = Path()..moveTo(x(0), y(values[0]));
+      for (var i = 1; i < values.length; i++) {
+        p.lineTo(x(i), y(values[i]));
+      }
+      return p;
+    }
+
+    Paint outline(Color c) => Paint()
+      ..color = c
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2;
+    canvas.drawPath(line(total), outline(ReportPreview.admin));
+    canvas.drawPath(line(area.lower), outline(ReportPreview.red));
+
     final last = total.length - 1;
     for (final i in [0, last ~/ 2, last]) {
       text(area.labels[i], Offset(x(i), size.height - 13), align: i == 0 ? TextAlign.left : i == last ? TextAlign.right : TextAlign.center);
