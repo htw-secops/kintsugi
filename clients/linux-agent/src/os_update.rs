@@ -160,7 +160,9 @@ fn list_updates(manager: PackageManager, path: &Path) -> Result<Output> {
     let output = match manager {
         // `--just-print` is apt-get's dry run. `Debug::NoLocking` lets it run alongside whatever
         // else might hold the dpkg lock, since it isn't going to write anything anyway.
-        PackageManager::Apt => run(path, &["--just-print", "-o", "Debug::NoLocking=true", "upgrade"])?,
+        // It counts what the install would install (`apt_upgrade_args`: new packages and phased
+        // updates too), so a host whose only waiting update is a new kernel is not reported as current.
+        PackageManager::Apt => run(path, &apt_list_args())?,
         // `check-update` exits 100 (not 0) when updates exist, which is why the caller looks at
         // the output rather than the status.
         PackageManager::Dnf | PackageManager::Yum => run(path, &["-q", "check-update"])?,
@@ -269,25 +271,15 @@ pub fn install() -> Result<String> {
     // once — which is what it did, so a host busy with `unattended-upgrades` skipped the repair on
     // exactly the runs most likely to need it.
     repair_interrupted_dpkg(manager);
+    // Then whatever dpkg's repair cannot finish: a package left half-installed or with unmet
+    // dependencies makes the upgrade refuse to start (IP-1339).
+    fix_broken_packages(manager, &path);
 
     refresh_package_lists(manager, &path);
 
+    let apt_args = apt_upgrade_args();
     let args: &[&str] = match manager {
-        // The two `--force-conf*` options are what stop dpkg stopping: without them a package
-        // whose shipped config file differs from the one on disk opens an interactive prompt that
-        // nothing is there to answer, and the run hangs until the timeout. Together they mean
-        // "keep the existing file, install the new one alongside as .dpkg-dist" — the choice that
-        // never overwrites an administrator's edit.
-        PackageManager::Apt => &[
-            "-y",
-            "-o",
-            APT_LOCK_WAIT,
-            "-o",
-            "Dpkg::Options::=--force-confdef",
-            "-o",
-            "Dpkg::Options::=--force-confold",
-            "upgrade",
-        ],
+        PackageManager::Apt => &apt_args,
         PackageManager::Dnf | PackageManager::Yum => &["-y", "upgrade"],
         PackageManager::Zypper => &["--non-interactive", "update", "--auto-agree-with-licenses"],
         PackageManager::Pacman => &["-Syu", "--noconfirm"],
@@ -312,15 +304,84 @@ pub fn install() -> Result<String> {
     Ok(combined)
 }
 
+/// The `apt-get` arguments for the OS upgrade, as a pure function so a test can assert every one.
+///
+/// * `upgrade --with-new-pkgs` installs a package that is new, which a plain `upgrade` never
+///   does: a new kernel ABI (`linux-image-6.8.0-NN-generic`) is a new package, so without it
+///   a host's kernel never moved on. It still removes nothing, which is why this is not
+///   `dist-upgrade` or `full-upgrade` (those can remove packages; neither is ever used here).
+/// * `Always-Include-Phased-Updates=true` installs the updates Ubuntu is still rolling out in
+///   stages as well, so the host has everything waiting, as Ninja script 391 did by hand.
+/// * The two `--force-conf*` options are what stop dpkg stopping: without them a package
+///   whose shipped config file differs from the one on disk opens an interactive prompt that
+///   nothing is there to answer, and the run hangs until the timeout. Together they mean
+///   "keep the existing file, install the new one alongside as .dpkg-dist" — the choice that
+///   never overwrites an administrator's edit.
+fn apt_upgrade_args() -> Vec<&'static str> {
+    vec![
+        "-y",
+        "-o",
+        APT_LOCK_WAIT,
+        "-o",
+        "Dpkg::Options::=--force-confdef",
+        "-o",
+        "Dpkg::Options::=--force-confold",
+        "-o",
+        "APT::Get::Always-Include-Phased-Updates=true",
+        "upgrade",
+        "--with-new-pkgs",
+    ]
+}
+
+/// The dry run's arguments: the install's own `upgrade --with-new-pkgs` and phased-updates option
+/// (so the count and the install agree), with `--just-print` and no dpkg lock taken.
+fn apt_list_args() -> [&'static str; 7] {
+    [
+        "--just-print",
+        "-o",
+        "Debug::NoLocking=true",
+        "-o",
+        "APT::Get::Always-Include-Phased-Updates=true",
+        "upgrade",
+        "--with-new-pkgs",
+    ]
+}
+
+/// The arguments of the broken-package repair, `apt-get -f install`. Fixed text, nothing a
+/// request can influence.
+fn apt_fix_broken_args() -> [&'static str; 5] {
+    ["-y", "-o", APT_LOCK_WAIT, "-f", "install"]
+}
+
+/// Lets apt put right a broken package state (unmet dependencies, a half-installed package) that
+/// `dpkg --configure -a` could not, before the upgrade tries. Apt hosts only. Best-effort: a
+/// failure is logged and the run carries on, because the upgrade then fails with the real reason.
+fn fix_broken_packages(manager: PackageManager, path: &Path) {
+    if manager != PackageManager::Apt {
+        return;
+    }
+
+    match run(path, &apt_fix_broken_args()) {
+        Ok(output) if output.status.success() => {}
+        Ok(output) => crate::logging::warn(&format!(
+            "repairing broken packages ({} -f install) exited with {}: {}",
+            path.display(),
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        )),
+        Err(err) => crate::logging::warn(&format!("could not run apt-get -f install: {err:#}")),
+    }
+}
+
 /// How long `apt-get` waits for another process to let go of the dpkg lock before giving up.
 /// `unattended-upgrades`, the software centre or somebody's own `apt` holds it for the length of
 /// an install, and without a wait this agent failed at once with "Could not get lock" and filed a
-/// failed update for something that would have cleared itself in a minute or two. Five minutes
-/// covers a normal run; a lock held longer than that is a stuck process, which is reported.
+/// failed update for something that would have cleared itself in a minute or two. Fifteen minutes
+/// covers a normal run (a kernel install included); a lock held longer than that is a stuck process, which is reported.
 ///
 /// A `-o` option, so an `apt` too old to know it (before 1.9.11) ignores it rather than refusing
 /// to run: the behaviour is then the old one, not a new failure.
-const APT_LOCK_WAIT: &str = "DPkg::Lock::Timeout=300";
+const APT_LOCK_WAIT: &str = "DPkg::Lock::Timeout=900";
 
 /// Finishes an install that was interrupted (`dpkg --configure -a`). Apt hosts only: nothing else
 /// here has the state. Best-effort and silent when there is nothing to do, which is almost always:
@@ -357,10 +418,10 @@ fn repair_interrupted_dpkg(manager: PackageManager) {
     }
 }
 
-/// How long the repair waits for the dpkg lock: the same five minutes as [`APT_LOCK_WAIT`], so a
+/// How long the repair waits for the dpkg lock: the same fifteen minutes as [`APT_LOCK_WAIT`], so a
 /// lock held longer than that is the same "stuck process" to both, and the install's own failure
 /// then says so.
-const DPKG_LOCK_WAIT: Duration = Duration::from_secs(300);
+const DPKG_LOCK_WAIT: Duration = Duration::from_secs(900);
 
 /// How often a repair blocked on the lock tries again.
 const DPKG_LOCK_RETRY_INTERVAL: Duration = Duration::from_secs(5);
@@ -1135,6 +1196,50 @@ mod tests {
 
     #[test]
     fn apt_waits_for_the_package_lock_instead_of_failing_at_once() {
-        assert_eq!(APT_LOCK_WAIT, "DPkg::Lock::Timeout=300");
+        assert_eq!(APT_LOCK_WAIT, "DPkg::Lock::Timeout=900");
+    }
+
+    // ----- the upgrade's command line (IP-1339) -----
+
+    #[test]
+    fn the_apt_upgrade_installs_new_packages_phased_updates_and_waits_fifteen_minutes_for_the_lock() {
+        let args = apt_upgrade_args();
+        assert_eq!(
+            args,
+            [
+                "-y",
+                "-o",
+                "DPkg::Lock::Timeout=900",
+                "-o",
+                "Dpkg::Options::=--force-confdef",
+                "-o",
+                "Dpkg::Options::=--force-confold",
+                "-o",
+                "APT::Get::Always-Include-Phased-Updates=true",
+                "upgrade",
+                "--with-new-pkgs",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_dry_run_counts_what_the_install_would_install() {
+        let list = apt_list_args();
+        assert!(list.contains(&"--just-print") && list.contains(&"--with-new-pkgs"));
+        assert!(list.contains(&"APT::Get::Always-Include-Phased-Updates=true"));
+    }
+
+    #[test]
+    fn no_apt_command_ever_removes_packages() {
+        for args in [apt_upgrade_args(), apt_fix_broken_args().to_vec(), apt_list_args().to_vec()] {
+            for forbidden in ["dist-upgrade", "full-upgrade", "autoremove"] {
+                assert!(!args.contains(&forbidden), "{forbidden} in {args:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_broken_package_repair_is_fixed_arguments_with_the_same_lock_wait() {
+        assert_eq!(apt_fix_broken_args(), ["-y", "-o", "DPkg::Lock::Timeout=900", "-f", "install"]);
     }
 }
