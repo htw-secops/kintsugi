@@ -118,11 +118,15 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
         // it — see below.
         var download = ScriptDownloadCheck.Analyze(script, language, request.Platform);
 
+        // A packed payload (base64 + compression, or an encoded command) is blocked by antivirus before the
+        // script runs, so it is asked to be rewritten as plain text in the same repair pass (IP-1337).
+        var packedFinding = ScriptPackedPayloadCheck.Analyze(script, language);
+
         // A read that throws under Set-StrictMode (IP-1169) is the same kind of finding: the repair pass is
         // told, but it never makes the original unusable. The check is text matching and flags reads of objects
         // that are never $null too, so it must not cost a draft that passed every analyzer.
         var strictMode = StrictModeFinding(script, language);
-        if (isValid && download.Verification != DownloadVerification.Unverified && strictMode is null)
+        if (isValid && download.Verification != DownloadVerification.Unverified && packedFinding is null && strictMode is null)
         {
             _logger.LogInformation("Script generated for {ApplicationName} ({Platform}) passed validation on the first attempt", request.ApplicationName, request.Platform);
             return new UpgradePathScriptResult(UpgradePathStatus.Found, script, null);
@@ -132,6 +136,7 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
         var findings = JoinFindings(
             errors,
             downloadFinding is null ? null : "Download check: " + downloadFinding,
+            packedFinding,
             strictMode);
 
         _logger.LogWarning("Script generated for {ApplicationName} ({Platform}) failed validation, retrying once: {Errors}", request.ApplicationName, request.Platform, findings);
@@ -142,7 +147,7 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
         // those findings in its notes, exactly as when the repair runs and the script is still unchecked.
         // Before either check existed that original was returned; losing it would be a regression they introduced.
         var originalIsUsable = isValid;
-        var originalNotes = JoinFindings(downloadFinding, strictMode);
+        var originalNotes = JoinFindings(downloadFinding, packedFinding, strictMode);
         UpgradePathScriptResult KeepOriginal(string why)
         {
             _logger.LogWarning(
@@ -184,6 +189,7 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
         var fixedDownload = ScriptDownloadCheck.Analyze(fixedScript, language, request.Platform);
         var fixedNotes = JoinFindings(
             fixedDownload.Verification == DownloadVerification.Unverified ? fixedDownload.Reason : null,
+            ScriptPackedPayloadCheck.Analyze(fixedScript, language),
             StrictModeFinding(fixedScript, language));
         if (fixedNotes is not null)
         {

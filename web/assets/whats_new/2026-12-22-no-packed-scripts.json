@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "improved",
+      "text": "A script that hides its code in a packed blob (base64 plus compression, or an encoded command) can no longer be signed, because antivirus blocks it before it runs. The AI is asked to rewrite it as plain text."
+    }
+  ]
+}
