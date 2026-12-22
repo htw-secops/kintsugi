@@ -1,4 +1,5 @@
 mod api_address;
+mod apt_repair;
 mod checkin_schedule;
 mod config;
 mod dialogs;
@@ -657,6 +658,15 @@ fn register_and_report(config: &Config, checkin_minute: u8, trigger: CheckInTrig
     // What this host's own log says about it shutting down by itself or logging hardware errors. Best-effort
     // and read-only: it never fails the check-in.
     health::report_new_events(&client, config, &serial_number);
+
+    // Known-bad apt sources and vendor keys (IP-1340): refresh the signed repair list, and send what past repairs did.
+    // Root half only, with an identity (the list's signature is checked against the key pinned at enrolment).
+    if let Some(identity) = agent_identity.as_ref() {
+        if os_update::detect().is_some_and(|(manager, _)| manager == os_update::PackageManager::Apt) {
+            apt_repair::fetch(&client, config, &serial_number, identity);
+        }
+    }
+    apt_repair::report_pending(&client, config, &serial_number);
 
     // An administrator's on-demand request for this host's log, if one is pending. Best-effort and
     // read-only (journalctl only), time-boxed, and never fails the check-in.

@@ -57,5 +57,6 @@ void main() {
 
     expect(hostEventKindFromJson('BitLockerKeyRevealed'), HostEventKind.bitLockerKeyRevealed);
     expect(hostEventKindFromJson('BitLockerKeyRotated'), HostEventKind.bitLockerKeyRotated);
+    expect(hostEventKindFromJson('AptRepair'), HostEventKind.aptRepair);
   });
 }

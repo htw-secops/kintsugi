@@ -251,6 +251,35 @@ side, and reading "2712" as a version told every Pi 4 it needed a restart that n
 restarted) and straight after an install (`ReportOsPatchResultRequest`, so a new kernel shows at once).
 The agent only reports it; it does not restart the host.
 
+## Known-bad apt sources and vendor keys (`apt_repair.rs`, IP-1340)
+
+A source pointing at `https://google.com` made `apt-get update` fail (rc 100) and so patched nothing on that device, and
+Docker, Google and HashiCorp keys were missing or expired on two others. Google's cloud-sdk and endpoint-verification share
+one key in **two keyring files**; writing only the first left the second source failing. Shane's answer (22 Dec) was that the
+agent repairs these itself, from a signed list.
+
+- **The list** is `src/Kintsugi.WebApi/AptRepair/apt-repair-list.json` on the server, a file in the repository (a change is a
+  pull request; there is no screen). `GET /api/apt-repair-list` signs it per request with the artifact-signing key and
+  returns `{content, signature}`. The root service caches it at each check-in on an apt host (`apt_repair::fetch`) and
+  **re-verifies the signature at every use** (`load_verified`), so a file edited on disk is ignored.
+- **When**: only when `os_update::refresh_package_lists`'s `apt-get update` failed or printed `W:`/`E:` lines, and the list
+  and an identity are present. After a repair that changed something, `apt-get update` runs once more.
+- **A source** matching a `sources` entry, in a file whose path contains `inFilesMatching`, is rewritten (whole addresses only:
+  `https://google.com` does not touch `https://google.com.au`) after the file is copied to `<file>.kintsugi-<yyyymmdd>` (inert
+  to apt, which reads only `.list` and `.sources`).
+- **A key** for `NO_PUBKEY`, `EXPKEYSIG`, `EXPIRED` or `is not signed` naming a host in `keys` is downloaded over https
+  (that host only, 1 MiB at most), and **accepted only if every primary key in the download has a pinned fingerprint**. The
+  fingerprint is computed from the OpenPGP packets (`primary_fingerprints`, version 4 keys, SHA-1 written in the file), so it
+  needs no `gpg`; anything it cannot read is refused. It is written to **every** `signed-by` keyring that a source for that
+  host names, dearmored unless the name ends `.asc`, `0644`, and **only inside `/usr/share/keyrings`, `/etc/apt/keyrings` or
+  `/etc/apt/trusted.gpg.d`** (`keyring_path_is_allowed`). Nothing else under `/etc/apt` is touched.
+- **Not on the list**: reported as "apt source X fails: <first error line>" and left alone, once per distinct message.
+- **Events**: each fix and each report is an `AptRepair` host event (`HostEventKind.AptRepair`, through the health-events
+  route, health group, never counted by the assessment), queued in `apt-repair-events.json` and sent at the next check-in, so a
+  repair made while the server was unreachable is not lost.
+- **Pinning**: a vendor that rotates its key makes the download fail the check, which is reported, until a pull request
+  updates the pinned fingerprint. That is the intent. HashiCorp's current key was created in Sep 2026.
+
 ## Wi-Fi (`wifi.rs`, 0.34)
 
 Networks from the admin UI's Wi-Fi screen (IP-1266, this half IP-1270), replacing the NinjaOne Linux Wi-Fi

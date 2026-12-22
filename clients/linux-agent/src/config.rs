@@ -305,6 +305,11 @@ impl Config {
         format!("{}/api/os-patch-results", self.api_base_url.trim_end_matches('/'))
     }
 
+    /// The signed apt repair list (IP-1340) — see `apt_repair` and Kintsugi.WebApi/Controllers/AptRepairListController.cs.
+    pub fn apt_repair_list_url(&self) -> String {
+        format!("{}/api/apt-repair-list", self.api_base_url.trim_end_matches('/'))
+    }
+
     /// Tells the server what this host's own log says about it shutting down by itself and about hardware
     /// errors — see `health::report_new_events` and Kintsugi.WebApi/Controllers/HostHealthController.cs.
     pub fn health_events_url(&self) -> String {
@@ -414,6 +419,16 @@ pub fn state_dir() -> PathBuf {
 /// Written by the root service only.
 pub fn os_update_state_path() -> PathBuf {
     state_dir().join("os-update.json")
+}
+
+/// The signed apt repair list as the server sent it (IP-1340), re-verified at every use. Root only.
+pub fn apt_repair_list_path() -> PathBuf {
+    state_dir().join("apt-repair-list.json")
+}
+
+/// The apt repairs waiting to be reported as host events (IP-1340), and the problems already reported. Root only.
+pub fn apt_repair_events_path() -> PathBuf {
+    state_dir().join("apt-repair-events.json")
 }
 
 /// When this server last finished a server patch run (IP-1131), RFC 3339 UTC, sent as `serverRunFinishedUtc` in every

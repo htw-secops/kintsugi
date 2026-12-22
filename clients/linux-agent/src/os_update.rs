@@ -142,7 +142,27 @@ fn refresh_package_lists(manager: PackageManager, path: &Path) {
         PackageManager::Apk => &["update", "--quiet"],
     };
 
-    match run(path, args) {
+    let result = run(path, args);
+    // A broken source or an expired vendor key stops every update on the host: repair what the signed list names, then
+    // refresh once more (IP-1340, `apt_repair`).
+    if manager == PackageManager::Apt {
+        if let Ok(output) = &result {
+            let combined = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            if (!output.status.success() || combined.contains("W: ") || combined.contains("E: ")) && crate::apt_repair::after_update(&combined) {
+                crate::logging::info("refreshing the package index again after an apt repair");
+                return match run(path, args) {
+                    Ok(output) if output.status.success() => {}
+                    Ok(output) => crate::logging::warn(&format!(
+                        "refreshing the package index after an apt repair exited with {}: {}",
+                        output.status,
+                        String::from_utf8_lossy(&output.stderr).trim()
+                    )),
+                    Err(err) => crate::logging::warn(&format!("could not refresh the package index after an apt repair: {err:#}")),
+                };
+            }
+        }
+    }
+    match result {
         Ok(output) if output.status.success() => {}
         Ok(output) => crate::logging::warn(&format!(
             "refreshing the package index with {} exited with {}: {}",
