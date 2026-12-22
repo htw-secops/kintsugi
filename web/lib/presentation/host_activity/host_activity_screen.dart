@@ -108,14 +108,15 @@ class _HostActivityScreenState extends State<HostActivityScreen> {
     }
   }
 
-  /// The row Patch now's dialog describes. Null when this host cannot take it: Windows only, and
+  /// The row Patch now's dialog describes. Null when this host cannot take it: Windows or Linux only, and
   /// only with an operating system update waiting or failed, because that is all the install does,
-  /// or a feature upgrade waiting out the three days after a failed try, which Patch now lifts (IP-1177).
+  /// or (Windows) a feature upgrade waiting out the three days after a failed try, which Patch now lifts (IP-1177).
   HealthItem? _patchNowItem(HostActivity data) {
-    if (!data.isWindows) return null;
+    final name = patchNowNameFor(data.operatingSystem);
+    if (name == null) return null;
     final osFailure = data.openFailures.where((f) => f.isOperatingSystemUpdate).firstOrNull;
     final osPending = data.pendingUpdates.any((p) => p.isOperatingSystem);
-    final upgradeWaiting = data.pendingUpdates.any((p) => p.isFeatureUpgrade && p.retryPausedSince != null);
+    final upgradeWaiting = data.isWindows && data.pendingUpdates.any((p) => p.isFeatureUpgrade && p.retryPausedSince != null);
     if (osFailure == null && !osPending && !upgradeWaiting) return null;
 
     return HealthItem(
@@ -126,7 +127,7 @@ class _HostActivityScreenState extends State<HostActivityScreen> {
       hostId: data.hostId,
       hostname: data.hostname,
       operatingSystem: data.operatingSystem,
-      subject: windowsPatchNowName,
+      subject: name,
       cause: osFailure?.causeTitle ?? (osPending || !upgradeWaiting ? 'Updates waiting' : 'Feature upgrade retry wait'),
       explanation: osFailure?.causeExplanation ?? '',
       suggestedFix: osFailure?.suggestedFix ?? '',

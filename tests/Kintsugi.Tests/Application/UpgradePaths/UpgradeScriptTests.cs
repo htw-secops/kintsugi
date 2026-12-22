@@ -334,6 +334,24 @@ public class UpgradeScriptTests
     }
 
     /// <summary>
+    /// IP-1339: a snap that is open fails `snap refresh` with "has running apps" (opentofu, kubectl and VS Code did).
+    /// The script then refreshes once more with --ignore-running and exits with that command's code; every other
+    /// failure keeps its own exit code, and a plain refresh is still tried first.
+    /// </summary>
+    [Fact]
+    public void SnapScript_RefreshesAnOpenSnapOnceMoreWithIgnoreRunning()
+    {
+        var script = SnapUpgradeScript.Build();
+
+        var plain = script.IndexOf("snap refresh \"$APP_ID\" 2>&1", StringComparison.Ordinal);
+        var retry = script.IndexOf("exec snap refresh --ignore-running \"$APP_ID\"", StringComparison.Ordinal);
+        Assert.True(plain > 0, "the plain refresh comes first");
+        Assert.True(retry > plain, "--ignore-running is the retry, never the first try");
+        Assert.Contains("*\"has running apps\"*)", script);
+        Assert.Contains("exit \"$refresh_status\"", script);
+    }
+
+    /// <summary>
     /// snapd genuinely is a snap, published under the name "snapd" — the id the Linux agent reports
     /// its own row with — so its refresh is `snap refresh` with a different --appId and nothing more.
     /// Where Homebrew, winget and Flatpak branch at runtime to serve their own row from one text, Snap
