@@ -1903,6 +1903,10 @@ pub fn run_loop(shutdown: Arc<AtomicBool>) {
     // The restart policy and the tray's prompt requests have a thread of their own, so a long check-in or patch
     // above cannot hold up a person's "I'm busy".
     restart_watch::spawn_worker(shutdown.clone());
+    // Beside it: ends this process, for the service control manager to restart, if this loop stops moving for three
+    // hours. The restart actions are set first so there is something to restart it. See `watchdog` (IP-1336).
+    crate::watchdog::ensure_failure_actions();
+    crate::watchdog::spawn(shutdown.clone());
     // Readings run on threads of their own, one at a time, so nothing below waits for Windows' location service.
     let mut location_scheduler = crate::location::Scheduler::default();
     let location_worker = crate::location::Worker::default();
@@ -2009,6 +2013,7 @@ pub fn run_loop(shutdown: Arc<AtomicBool>) {
         }
 
         location_scheduler.mark_pass(now_epoch());
+        crate::watchdog::mark_pass(now_epoch() as i64);
         std::thread::sleep(QUEUE_POLL_INTERVAL);
     }
 

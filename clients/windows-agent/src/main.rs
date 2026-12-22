@@ -90,6 +90,7 @@ mod update_state;
 mod job;
 mod upgrade;
 mod wifi;
+mod watchdog;
 mod win32;
 mod windows_update_policy;
 

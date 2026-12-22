@@ -205,6 +205,35 @@ drivers, repair installs, printers, the Windows Update policy and restart-policy
 registration, server or not, which the Servers view shows as uptime, so an administrator can see whether a run restarted.
 
 
+## Watchdog: jobs for children, a restart for a stuck loop (IP-1336)
+
+**Every script or installer the agent times out runs in a Windows Job Object (`job.rs`).** `upgrade::run_bounded` and
+`os_update::run_within` (so `run_powershell_within` and its file form) start the child through `job::spawn_in_job` and, at
+the timeout, `job::kill_job` ends the whole job *and then* `kill_tree` does what it always did. A job holds every
+descendant whatever happens to its parent; `taskkill /T` walks from the process the agent started and cannot reach a
+grandchild whose parent has gone (IP-1273 item 16: a PC sat 1 h 45 min behind an orphaned third-party uninstaller).
+`KILL_ON_JOB_CLOSE` means dropping the `Job` ends anything still left, which `run_within` does before it joins its pipe readers.
+If the job cannot be made or the child cannot be assigned, that is logged and the child runs as before. Limits: the child is
+assigned just after it starts, so a grandchild started in that instant is outside; an MSI install runs in the Windows
+Installer service, which is nobody's descendant; and `run_bounded` with no timeout is still `Command::output`, with no job.
+
+**A service loop that stops moving restarts the service (`watchdog.rs`).** `service::run_loop` records each pass
+(`watchdog::mark_pass`, beside the location scheduler's); a thread checks every 5 minutes and, when no pass has been made
+for more than **3 hours**, logs "watchdog: the service loop has not moved for <n> minutes; restarting the service" and
+calls `process::exit(1)` without reporting Stopped, which the service control manager counts as a failure. The three hours
+count from the latest of the last pass, the last time the watchdog's own one-second tick saw a gap over 120 seconds (the PC
+slept, the loop's own wake rule; unsure means wait), and the last time `restart_watch::servicing_under_way` was true: a
+four-hour feature upgrade is not a hang, so the watchdog never restarts while Windows servicing runs. The decision is the
+pure `watchdog::stuck`.
+
+**The failure actions that make that a restart are set by the agent too** (`watchdog::ensure_failure_actions`, every
+service start, idempotent through `sc.exe qfailure`, logged once when changed): `reset= 86400`, restart after 60 s, 60 s and
+300 s, the very values `install.ps1` sets, so a PC installed before it gets them and the two never disagree.
+
+**The tray's own forced-run poll is not watched.** Somebody is signed in then, the server's "Patch now not picked up" cause
+(IP-1333) tells a person, and this restart takes the tray's helpers with it. Not built: killing a `Restart-Service` that
+hangs (the agent's own stop already reports StopPending).
+
 ## Self-update and restarting the service
 
 **The Windows service cannot restart itself, and the hand-off that does it has to be watched.** A
