@@ -492,7 +492,7 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
                   onSelectionChanged: (v) => setState(() => _options = _options.copyWith(audience: v.first)),
                 ),
                 Text(
-                  internal ? 'Includes why patching is slow and how to be faster.' : 'Leaves those out and never names a device.',
+                  internal ? 'Includes why patching is slow and how to be faster.' : 'Leaves those out and never names a device or an owner.',
                   style: AppTheme.label(color: context.palette.muted, size: 10.5),
                 ),
               ],
@@ -531,8 +531,10 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
                   option('List each CVE', _options.exposureCves, (v) => _options = _options.copyWith(exposureCves: v), key: const Key('report-exposure-cves')),
                 ]),
                 group('Who answers for each CVE', _options.ownership, (v) => _options = _options.copyWith(ownership: v), 'report-ownership', [
-                  option('Owner names, target dates and controls', _options.ownershipDetail, (v) => _options = _options.copyWith(ownershipDetail: v),
-                      key: const Key('report-ownership-detail')),
+                  // Never offered on a customer's copy, which prints the counts only.
+                  if (internal)
+                    option('Owner names, target dates and controls', _options.ownershipDetail, (v) => _options = _options.copyWith(ownershipDetail: v),
+                        key: const Key('report-ownership-detail')),
                 ]),
                 group('Security policy and procedures', _options.policy, (v) => _options = _options.copyWith(policy: v), 'report-policy', const []),
                 group('Operating system support', _options.osSupport, (v) => _options = _options.copyWith(osSupport: v), 'report-os', [
@@ -580,6 +582,7 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
                               key: Key('report-policy-question-$i'),
                               controller: _policyRows[i].question,
                               hintText: _policyRows[i].topic ? 'Topic heading' : 'Question',
+                              maxLength: policyQuestionLimit,
                               onChanged: (_) => setState(() {}),
                             ),
                             if (!_policyRows[i].topic) ...[
@@ -590,6 +593,7 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
                                 hintText: 'Answer',
                                 minLines: 2,
                                 maxLines: 6,
+                                maxLength: policyAnswerLimit,
                                 onChanged: (_) => setState(() {}),
                               ),
                             ],

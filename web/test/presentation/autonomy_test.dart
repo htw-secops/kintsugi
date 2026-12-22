@@ -1103,14 +1103,17 @@ void main() {
       expect(find.text('How to be faster'), findsNWidgets(2)); // the box and the section
 
       await tester.tap(find.byKey(const Key('report-most-exposed')));
+      await tester.tap(find.byKey(const Key('report-ownership')));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('report-most-exposed-names')), findsOneWidget);
+      expect(find.byKey(const Key('report-ownership-detail')), findsOneWidget);
 
       await tester.tap(find.descendant(of: find.byKey(const Key('report-audience')), matching: find.text('Customer')));
       await tester.pumpAndSettle();
 
       expect(find.text('How to be faster'), findsNothing);
       expect(find.byKey(const Key('report-most-exposed-names')), findsNothing);
+      expect(find.byKey(const Key('report-ownership-detail')), findsNothing); // owner names never reach a customer
       expect(find.textContaining('customer'), findsWidgets); // the preview's subtitle
     });
 

@@ -490,12 +490,12 @@ ReportDocument buildAutonomyReport(
     ]));
   }
 
-  if (options.kev) sections.add(kevSection(kev, assessed: assessed, notAssessed: notAssessed));
+  if (options.kev) sections.add(kevSection(kev, assessed: assessed, notAssessed: notAssessed, asOf: now));
   if (options.mostExposed) {
-    sections.add(mostExposedSection(exposedApps, kev?.topDevices, names: internal && options.mostExposedNames));
+    sections.add(mostExposedSection(exposedApps, kev?.topDevices, names: internal && options.mostExposedNames, asOf: now));
   }
   if (options.exposure) sections.add(_exposureSection(exposure, options.exposureCves));
-  if (options.ownership) sections.add(_ownershipSection(exposure, options.ownershipDetail));
+  if (options.ownership) sections.add(_ownershipSection(exposure, internal && options.ownershipDetail));
   if (options.osSupport) sections.add(_osSupportSection(endOfLife, options.osSupportRows));
   if (options.policy && options.policyItems.any((i) => i.question.trim().isNotEmpty)) {
     final policySectionBlock = policySection(options.policyItems);
@@ -518,6 +518,9 @@ ReportDocument buildAutonomyReport(
 const reportDetailLimit = 100;
 
 String _day(DateTime? d, [String none = 'not set']) => d == null ? none : DateFormat('d MMM yyyy').format(d.toLocal());
+
+/// These two sections are today's figures, read when the report is prepared, so they say which day.
+String _asOf(DateTime d) => 'As of ${DateFormat('d MMM yyyy').format(d)}: these are the figures on that day, not a trend.';
 
 /// A target date is a calendar day, so it is shown as stored: `toLocal` would show the day before west of UTC.
 String _calendarDay(DateTime? d) => d == null ? 'not set' : DateFormat('d MMM yyyy').format(d);
@@ -562,7 +565,8 @@ ReportSection _exposureSection(ExposureReport? r, bool listCves) {
   ]);
 }
 
-/// Who answers for each exploited CVE. Counts by default; the names, dates and controls only when chosen.
+/// Who answers for each exploited CVE. Counts by default; the names, dates and controls only when chosen, and never in a
+/// customer's copy ([buildAutonomyReport] passes `internal && ...`).
 ReportSection _ownershipSection(ExposureReport? r, bool detail) {
   const title = 'Who answers for each exploited CVE';
   if (r == null) return _unavailable(title);
@@ -625,7 +629,7 @@ ReportSection _osSupportSection(EndOfLifeReport? r, bool listRows) {
 
 /// The KEV backlog: devices with an exploited (CISA KEV) CVE still open, today's split and the days recorded so far.
 /// Pure, so it is tested without a screen. Null, or a backlog the server could not give, says so and reports nothing.
-ReportSection kevSection(KevBacklog? kev, {int? assessed, int? notAssessed}) {
+ReportSection kevSection(KevBacklog? kev, {int? assessed, int? notAssessed, DateTime? asOf}) {
   const title = 'KEV backlog';
   final today = kev?.today;
   if (kev == null || today == null) return _unavailable(title);
@@ -633,6 +637,7 @@ ReportSection kevSection(KevBacklog? kev, {int? assessed, int? notAssessed}) {
   final points = kev.trendPoints;
   final low = assessed != null && notAssessed != null && notAssessed > assessed;
   return ReportSection(title, [
+    if (asOf != null) ReportText(_asOf(asOf), muted: true),
     const ReportText(
       'Devices with an exploited (CISA Known Exploited Vulnerabilities) CVE still open. A device is overdue when one has '
       'been open for more than 48 hours since Kintsugi first detected it.',
@@ -676,13 +681,14 @@ ReportSection kevSection(KevBacklog? kev, {int? assessed, int? notAssessed}) {
 
 /// The most exposed applications and devices. Applications are named; a device is named only when [names] is true,
 /// otherwise it is "Device A", "Device B" and so on, so a customer's copy never carries a hostname.
-ReportSection mostExposedSection(List<ExposedApplication>? apps, List<ExposedDevice>? devices, {required bool names}) {
+ReportSection mostExposedSection(List<ExposedApplication>? apps, List<ExposedDevice>? devices, {required bool names, DateTime? asOf}) {
   const title = 'Most exposed';
   if (apps == null && devices == null) return _unavailable(title);
   const shown = 10;
   final topApps = apps?.take(shown).toList() ?? const <ExposedApplication>[];
   final topDevices = devices?.take(shown).toList() ?? const <ExposedDevice>[];
   return ReportSection(title, [
+    if (asOf != null) ReportText(_asOf(asOf), muted: true),
     const ReportText('The applications and devices with the most open CVEs.', muted: true),
     if (topApps.isNotEmpty)
       ReportBars('Applications, open CVEs', [for (final a in topApps) (a.applicationName, a.cveCount.toDouble())], unit: ' CVEs'),
@@ -699,6 +705,12 @@ ReportSection mostExposedSection(List<ExposedApplication>? apps, List<ExposedDev
     if (topApps.isEmpty && topDevices.isEmpty) const ReportText('Nothing with an open CVE was found among what has been assessed.', muted: true),
   ]);
 }
+
+/// The longest question and answer the report prints. A longer answer cannot be split across pages, so the PDF would not build.
+const policyQuestionLimit = 300;
+const policyAnswerLimit = 1500;
+
+String _capped(String text, int limit) => text.length <= limit ? text : '${text.substring(0, limit - 1).trimRight()}…';
 
 /// How far in a question under a topic is set, in points.
 const policyIndent = 18.0;
@@ -734,8 +746,8 @@ ReportSection policySection(List<PolicyItem> items) {
     for (var k = 0; k < items.length; k++)
       if (numbers[k].isNotEmpty) ...[
         // A number that does not end in a dot (5.1) is under a topic: set it, and its answer, in from the heading.
-        ReportText('${numbers[k]} ${items[k].question.trim()}', bold: true, indent: numbers[k].endsWith('.') ? 0 : policyIndent),
-        if (!items[k].topic && items[k].answer.trim().isNotEmpty) ReportText(items[k].answer.trim(), indent: numbers[k].endsWith('.') ? 0 : policyIndent),
+        ReportText('${numbers[k]} ${_capped(items[k].question.trim(), policyQuestionLimit)}', bold: true, indent: numbers[k].endsWith('.') ? 0 : policyIndent),
+        if (!items[k].topic && items[k].answer.trim().isNotEmpty) ReportText(_capped(items[k].answer.trim(), policyAnswerLimit), indent: numbers[k].endsWith('.') ? 0 : policyIndent),
       ],
   ]);
 }

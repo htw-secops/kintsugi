@@ -84,6 +84,8 @@ String _words(ReportSection s) => [
         },
     ].join('\n');
 
+String _cells(ReportDocument d) => [for (final t in d.sections.expand((x) => x.blocks).whereType<ReportTable>()) ...t.rows.expand((r) => r)].join(' ');
+
 String _all(ReportDocument d) => [d.subtitle, for (final s in d.sections) '${s.title}\n${_words(s)}'].join('\n');
 
 void main() {
@@ -275,6 +277,81 @@ void main() {
 
       expect(all, contains('48 hours'));
       expect(all, isNot(contains('ISO')));
+    });
+  });
+
+  group("what a customer copy never carries, and the dates on today's figures", () {
+    final exposure = ExposureReport(
+      asOfUtc: DateTime.utc(2026, 12, 17),
+      devicesOpen: 7,
+      devicesPastTarget: 3,
+      cvesOpen: 1,
+      deviceCvePairs: 4,
+      oldestListedUtc: null,
+      newestListedUtc: null,
+      oldestFirstSeenUtc: null,
+      newestFirstSeenUtc: null,
+      ageBands: const [],
+      severityBands: const [],
+      cvesWithoutOwner: 0,
+      cvesPastTarget: 0,
+      zeroByUtc: null,
+      zeroByNote: '',
+      rows: [
+        ExposureRow(
+          cveId: 'CVE-2025-1111',
+          cvssScore: 8.8,
+          severity: 'High',
+          listedUtc: null,
+          dueUtc: null,
+          devices: 4,
+          firstSeenUtc: null,
+          owner: 'Alex Owner',
+          targetDate: DateTime.utc(2026, 12, 31),
+          interimControl: 'Blocked at the gateway',
+        ),
+      ],
+    );
+    const ticked = ReportOptions(ownership: true, ownershipDetail: true);
+
+    test('an internal copy lists the owner, the date and the control when the box is ticked', () {
+      final d = buildAutonomyReport(data, ticked, now, exposure: exposure);
+
+      expect(_cells(d), contains('Alex Owner'));
+      expect(_cells(d), contains('Blocked at the gateway'));
+    });
+
+    test('a customer copy never lists an owner or a control, even when the box is ticked', () {
+      final d = buildAutonomyReport(data, ticked.copyWith(audience: ReportAudience.customer), now, exposure: exposure);
+
+      expect(_cells(d), isNot(contains('Alex Owner')));
+      expect(_cells(d), isNot(contains('Blocked at the gateway')));
+      expect(_all(d), isNot(contains('Alex Owner')));
+      expect(_all(d), contains('with an owner'));
+    });
+
+    test('the KEV and most exposed sections say which day they are as of', () {
+      final d = buildAutonomyReport(data, const ReportOptions(kev: true, mostExposed: true), now, kev: _kev(devices: _devices), exposedApps: [_app('Chrome', 1)]);
+
+      for (final title in ['KEV backlog', 'Most exposed']) {
+        expect(_words(d.sections.firstWhere((x) => x.title == title)), contains('As of 21 Dec 2026'));
+      }
+    });
+  });
+
+  group('a long typed answer', () {
+    test('is cut to the limit, so the PDF still builds', () async {
+      final long = List.filled(400, 'word').join(' ');
+      final blocks = policySection([PolicyItem('Q?', long)]).blocks.cast<ReportText>();
+
+      expect(blocks.last.text.length, lessThanOrEqualTo(policyAnswerLimit));
+      expect(blocks.last.text, endsWith('…'));
+      final doc = buildAutonomyReport(data, ReportOptions(policy: true, policyItems: [PolicyItem('Q?', long)]), now);
+      expect(String.fromCharCodes((await reportToPdf(doc)).take(5)), '%PDF-');
+    });
+
+    test('an answer under the limit is printed as written', () {
+      expect(policySection(const [PolicyItem('Q?', 'Short.')]).blocks.cast<ReportText>().last.text, 'Short.');
     });
   });
 
