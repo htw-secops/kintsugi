@@ -136,6 +136,24 @@ public static class WindowsPatchCompliance
     }
 
     /// <summary>
+    /// When Microsoft released the monthly update this Windows host is missing: the <see cref="WindowsPatchBaseline.EffectiveFromUtc"/>
+    /// of its running build's baseline row, when its revision is below that row's <see cref="WindowsPatchBaseline.MinUbr"/>.
+    /// Null for a host that is not Windows, reports no revision, has no baseline row for its build, or is at or above the
+    /// minimum. The same parse and the same row as <see cref="Of"/>, with no check-in or restart test, so the restart policy's
+    /// "out of date a week or more" and Patch Health cannot disagree about which hosts are behind.
+    /// </summary>
+    public static DateTimeOffset? BehindSince(string? operatingSystem, string? operatingSystemVersionId, IReadOnlyList<WindowsPatchBaseline> baselines)
+    {
+        if (PlatformBucket.From(operatingSystem) != PlatformBucket.Windows || !TryParse(operatingSystemVersionId, out var build, out var ubr))
+        {
+            return null;
+        }
+
+        var baseline = baselines.FirstOrDefault(b => b.Build == build);
+        return baseline is not null && ubr < baseline.MinUbr ? baseline.EffectiveFromUtc : null;
+    }
+
+    /// <summary>
     /// Whether this is a Windows <em>client</em> build older than every baseline row — one Microsoft no longer services,
     /// and no update will bring up to date. Windows Server is exempt: its builds are older and still serviced. Judged
     /// without the stale check, since an old build stays old however long ago it last checked in. The asset register's

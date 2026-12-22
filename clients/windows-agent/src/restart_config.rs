@@ -42,6 +42,10 @@ pub struct ServerRestartPolicy {
     /// [`days_up_past_limit`].
     #[serde(default)]
     pub max_uptime_days: Option<u32>,
+    /// The PC is a week or more out of date and standard-treated: the one-hour schedule (`RestartPolicy::urgent`). Absent from a
+    /// server that predates it, which is the regular schedule. Every other field here stays the regular value.
+    #[serde(default)]
+    pub urgent: bool,
 }
 
 /// The server's own ceiling for `maxUptimeDays` (`RestartPolicySettings.MaxMaxUptimeDays`).
@@ -109,6 +113,8 @@ impl ServerRestartPolicy {
             defer_during_calls: self.defer_during_calls,
             treatment,
             advance_notice_hours: if treatment == Treatment::AdvanceNotice { in_range(self.advance_notice_hours, 1, 336, 24) } else { 0 },
+            // Only the standard treatment, whatever the server says: an exempt or advance-notice host keeps its rule.
+            urgent: self.urgent && treatment == Treatment::Standard,
             ..defaults
         }
     }
@@ -157,6 +163,7 @@ mod tests {
             advance_notice_hours: 0,
             rollout: None,
             max_uptime_days: None,
+            urgent: false,
         }
     }
 
@@ -262,6 +269,27 @@ mod tests {
             let policy = ServerRestartPolicy { deadline_days: 2, deadline_hours: Some(out_of_range), ..standard() };
             assert_eq!(policy.to_policy().deadline_hours, 48, "{out_of_range} hours falls back to the days");
         }
+    }
+
+    #[test]
+    fn urgent_is_read_only_for_a_standard_host_and_an_older_server_sends_none() {
+        let urgent = |treatment: &str, urgent| ServerRestartPolicy { treatment: treatment.to_string(), urgent, ..standard() }.to_policy().urgent;
+        assert!(urgent("standard", true));
+        assert!(!urgent("standard", false));
+        assert!(!urgent("exempt", true) && !urgent("advance-notice", true), "a department's rule is kept");
+        assert!(urgent("who knows", true), "an unknown word is the standard treatment");
+
+        let sent: ServerRestartPolicy = serde_json::from_str(
+            r#"{"deadlineDays":1,"deadlineHours":8,"quietHours":"22:00-05:00","busyExtensionHours":0,"finalWarningMinutes":30,"countdownMinutes":5,"deferDuringCalls":true,"treatment":"standard","urgent":true}"#,
+        )
+        .unwrap();
+        assert!(sent.urgent && sent.to_policy().urgent);
+        assert_eq!((sent.to_policy().deadline_hours, sent.to_policy().final_warning_minutes, sent.to_policy().countdown_minutes), (8, 30, 5), "the regular values stay");
+        let older: ServerRestartPolicy = serde_json::from_str(
+            r#"{"deadlineDays":1,"quietHours":"22:00-05:00","busyExtensionHours":0,"finalWarningMinutes":30,"countdownMinutes":5,"deferDuringCalls":true,"treatment":"standard"}"#,
+        )
+        .unwrap();
+        assert!(!older.urgent);
     }
 
     #[test]

@@ -498,7 +498,7 @@ pub fn advance(policy: &RestartPolicy, saved: &mut Saved, snapshot: &Snapshot) -
         Action::FinalWarning { .. } | Action::Countdown { .. } => {}
         Action::ForceRestart => {
             if snapshot.enforce && snapshot.prompts_on {
-                let countdown = i64::from(policy.countdown_minutes) * 60;
+                let countdown = policy.schedule(state).2;
                 match saved.warned_since {
                     Some(since) if now - since >= countdown => {}
                     other => {
@@ -579,6 +579,10 @@ pub fn advance(policy: &RestartPolicy, saved: &mut Saved, snapshot: &Snapshot) -
 /// What a plain Windows message says for a host whose tray is not running. The warnings are the same ones, in words.
 fn notice_text(view: &PromptView, now: i64) -> String {
     match view {
+        PromptView::Notify { restart_at: Some(restart_at), urgent: true, .. } => format!(
+            "This PC is more than a week behind on updates. It will restart on {}. Please save your work.",
+            restart_prompt::format_local(*restart_at)
+        ),
         PromptView::Notify { restart_at: Some(restart_at), up_days: Some(days), .. } => format!(
             "This computer has not restarted in {days} days, and it will restart on {}. If you are deploying software or running a long job, plan around that time, or restart it yourself before then.",
             restart_prompt::format_local(*restart_at)
@@ -1933,10 +1937,10 @@ mod tests {
 
     #[test]
     fn the_notice_for_a_host_with_no_tray_names_the_time_when_it_is_told_one() {
-        let notice = notice_text(&PromptView::Notify { snoozes: vec![], restart_at: Some(START), heads_up: false, up_days: None }, START);
+        let notice = notice_text(&PromptView::Notify { snoozes: vec![], restart_at: Some(START), heads_up: false, up_days: None, urgent: false }, START);
         assert!(notice.contains("will restart on") && notice.contains("plan around that time"), "{notice}");
-        assert!(notice_text(&PromptView::Notify { snoozes: vec![], restart_at: None, heads_up: false, up_days: None }, START).contains("need a restart"));
-        let up = notice_text(&PromptView::Notify { snoozes: vec![], restart_at: None, heads_up: false, up_days: Some(8) }, START);
+        assert!(notice_text(&PromptView::Notify { snoozes: vec![], restart_at: None, heads_up: false, up_days: None, urgent: false }, START).contains("need a restart"));
+        let up = notice_text(&PromptView::Notify { snoozes: vec![], restart_at: None, heads_up: false, up_days: Some(8), urgent: false }, START);
         assert!(up.contains("has not restarted in 8 days") && !up.contains("updates"), "{up}");
     }
 

@@ -196,6 +196,12 @@ class _RestartPolicyFormState extends State<_RestartPolicyForm> {
               'Windows PCs pick up changes at their next check-in, within an hour. A PC an administrator switched on by '
               'hand (a file on the PC) stays switched on whatever is chosen here.',
             ),
+            const AlertBox.info(
+              'Out of date a week or more: a PC that is missing a monthly update Microsoft released seven or more days ago '
+              '(or whose Windows is no longer serviced) is restarted one hour after its updates finish, whatever is chosen here: '
+              'a notice, a 30-minute warning and a 5-minute countdown, with no snooze and no extra time. Departments with a rule '
+              'keep it.',
+            ),
             SettingsFormPanel(
               children: [
                 LabelledField(

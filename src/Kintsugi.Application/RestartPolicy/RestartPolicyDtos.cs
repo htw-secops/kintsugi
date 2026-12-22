@@ -53,6 +53,10 @@ public record RestartPolicySettingsDto(
 /// the agent adds to its own switch files. An agent that predates it ignores it and keeps using the files alone.</param>
 /// <param name="MaxUptimeDays"><see cref="RestartPolicySettings.MaxUptimeDays"/>: up this many days counts as a restart needed,
 /// 0 for off. The Windows agent reads it from 0.84.0; an older one ignores it.</param>
+/// <param name="Urgent">The PC is a week or more out of date (<see cref="RestartUrgency"/>) and its treatment is standard: the agent
+/// restarts it one hour after its updates finish, with a 30-minute warning and a 5-minute countdown and no snooze or extension
+/// (its own fixed numbers, not settings). Every other field here stays the regular value, so an agent that predates this ignores it
+/// and keeps the regular schedule.</param>
 public record HostRestartPolicyDto(
     int DeadlineDays,
     string QuietHours,
@@ -65,4 +69,5 @@ public record HostRestartPolicyDto(
     int AdvanceNoticeHours,
     string Rollout = RestartPolicyResolver.RolloutOff,
     int DeadlineHours = 0,
-    int MaxUptimeDays = 0);
+    int MaxUptimeDays = 0,
+    bool Urgent = false);
