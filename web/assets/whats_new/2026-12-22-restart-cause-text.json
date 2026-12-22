@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "improved",
+      "text": "On the Autonomy page, \"Updated, restart pending\" now says Kintsugi restarts the PC itself on the Restart Policy's schedule, after its notice and warnings, instead of asking you to ask the person."
+    }
+  ]
+}
