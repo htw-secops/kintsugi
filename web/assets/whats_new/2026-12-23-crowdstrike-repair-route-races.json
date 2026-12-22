@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "improved",
+      "text": "CrowdStrike repair routes no longer lose track of a temporary Falcon object when an administrator cancels at the very moment it is made, and a failed route no longer trusts a security report that the server received before the uninstall request was taken."
+    }
+  ]
+}

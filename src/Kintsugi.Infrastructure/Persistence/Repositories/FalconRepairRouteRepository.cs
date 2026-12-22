@@ -30,6 +30,38 @@ public class FalconRepairRouteRepository : IFalconRepairRouteRepository
     public Task<FalconRepairRoute?> GetLatestForHostAsync(Guid hostId, CancellationToken cancellationToken) =>
         _context.FalconRepairRoutes.Where(r => r.HostId == hostId).OrderByDescending(r => r.RequestedAtUtc).FirstOrDefaultAsync(cancellationToken);
 
+    public Task<bool> SaveGroupIdAsync(FalconRepairRoute route, string groupId, CancellationToken cancellationToken) =>
+        SaveIdAsync(route, groupId, group: true, cancellationToken);
+
+    public Task<bool> SavePolicyIdAsync(FalconRepairRoute route, string policyId, CancellationToken cancellationToken) =>
+        SaveIdAsync(route, policyId, group: false, cancellationToken);
+
+    /// <summary>
+    /// A single conditional UPDATE: no concurrency token is checked, so nothing can make it fail and lose the id, and <c>... IS NULL</c> means it only ever
+    /// fills an empty column. It bumps xmin, so the entity is reloaded and the pass carries on from what the row now says. InMemory has no ExecuteUpdate:
+    /// the tests' provider sets the id on the tracked row and saves it.
+    /// </summary>
+    private async Task<bool> SaveIdAsync(FalconRepairRoute route, string id, bool group, CancellationToken cancellationToken)
+    {
+        if (!_context.Database.IsRelational())
+        {
+            var set = group ? route.GroupId is null : route.PolicyId is null;
+            if (set)
+            {
+                route.RecordObjects(group ? id : null, group ? null : id);
+                await _context.SaveChangesAsync(cancellationToken);
+            }
+
+            return set;
+        }
+
+        var rows = group
+            ? await _context.FalconRepairRoutes.Where(r => r.Id == route.Id && r.GroupId == null).ExecuteUpdateAsync(u => u.SetProperty(r => r.GroupId, id), cancellationToken)
+            : await _context.FalconRepairRoutes.Where(r => r.Id == route.Id && r.PolicyId == null).ExecuteUpdateAsync(u => u.SetProperty(r => r.PolicyId, id), cancellationToken);
+        await _context.Entry(route).ReloadAsync(cancellationToken);
+        return rows > 0;
+    }
+
     public void DiscardUnsavedChanges() => _context.ChangeTracker.Clear();
 
     public Task<bool> HasOpenForHostAsync(Guid hostId, CancellationToken cancellationToken) =>

@@ -50,6 +50,14 @@ public interface IFalconRepairRouteRepository
     /// <summary>The newest route for the host, open or not.</summary>
     Task<FalconRepairRoute?> GetLatestForHostAsync(Guid hostId, CancellationToken cancellationToken);
 
+    /// <summary>Stores the Falcon group id on the route **without the concurrency token**, with <c>WHERE Id = @id AND GroupId IS NULL</c>, so an administrator's
+    /// cancel that landed first can never make the save fail and lose the id of an object Falcon already made. The route is reloaded afterwards, so the caller
+    /// sees whatever the other change was (IP-1342 fourth review). False when the id was already set.</summary>
+    Task<bool> SaveGroupIdAsync(FalconRepairRoute route, string groupId, CancellationToken cancellationToken);
+
+    /// <summary>The same for the policy id (<c>WHERE Id = @id AND PolicyId IS NULL</c>).</summary>
+    Task<bool> SavePolicyIdAsync(FalconRepairRoute route, string policyId, CancellationToken cancellationToken);
+
     /// <summary>Forgets everything read or changed and not saved. After an unexpected failure on one route, so what that route half-did is
     /// not saved with the next one's changes.</summary>
     void DiscardUnsavedChanges();

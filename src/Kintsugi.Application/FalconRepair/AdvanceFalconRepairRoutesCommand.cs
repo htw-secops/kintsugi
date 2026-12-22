@@ -211,8 +211,15 @@ public class AdvanceFalconRepairRoutesCommandHandler : IRequestHandler<AdvanceFa
         if (group is null)
         {
             group = await _falcon.CreateStaticHostGroupAsync(FalconRepairRoute.GroupName(route.Id), ct);
-            route.RecordObjects(group, null);
-            await _unitOfWork.SaveChangesAsync(ct);
+            // Saved by a conditional UPDATE that checks no concurrency token, so a cancel that landed first can never lose this id; the route is
+            // reloaded, and if it is no longer Requested the step stops here and the next attempt cleans up what is stored (IP-1342 fourth review).
+            await _routes.SaveGroupIdAsync(route, group, ct);
+            if (route.State != State.Requested)
+            {
+                return;
+            }
+
+            group = route.GroupId ?? group;
         }
 
         await _falcon.AddHostToGroupAsync(group, deviceId, ct);
@@ -220,8 +227,13 @@ public class AdvanceFalconRepairRoutesCommandHandler : IRequestHandler<AdvanceFa
         if (policy is null)
         {
             policy = await _falcon.CreateUninstallProtectionOffPolicyAsync(FalconRepairRoute.PolicyName(route.Id), route.SensorVersionBefore!, ct);
-            route.RecordObjects(null, policy);
-            await _unitOfWork.SaveChangesAsync(ct);
+            await _routes.SavePolicyIdAsync(route, policy, ct);
+            if (route.State != State.Requested)
+            {
+                return;
+            }
+
+            policy = route.PolicyId ?? policy;
         }
 
         await _falcon.AssignGroupToPolicyAsync(policy, group, ct);
@@ -412,7 +424,14 @@ public class AdvanceFalconRepairRoutesCommandHandler : IRequestHandler<AdvanceFa
         switch (collection.EffectiveStatusAt(now))
         {
             case LogCollectionStatus.Requested:
-                await _collections.DeleteAsync(collection, ct);
+                // Conditional on it still being unclaimed: a PC that claims it between the read above and this delete runs the uninstall, and an
+                // unconditional delete lost that claim and let the route close (IP-1342 fourth review). No row deleted means it was claimed: record that and wait.
+                if (!await _collections.WithdrawIfUnclaimedAsync(collection, ct))
+                {
+                    route.RecordUninstallClaimed(collection.ClaimedUtc ?? now);
+                    return false;
+                }
+
                 route.ForgetUninstallCollection();
                 await _events.FalconRepairRouteAsync(route.HostId, null, "The CrowdStrike uninstall request was withdrawn before the PC took it.", now, ct);
                 return true;
@@ -475,7 +494,10 @@ public class AdvanceFalconRepairRoutesCommandHandler : IRequestHandler<AdvanceFa
             return;
         }
 
-        if (row is { Status: SecurityAgentStatus.Ok } && row.CheckedAtUtc > claimed + FalconRepairRoute.UninstallSettleGrace)
+        // The PC's own check time and the time the server received the report must both be past the claim and the grace: a PC whose clock runs fast can
+        // date an Ok check made before the claim as after it, but not make the server receive it later (IP-1342 fourth review).
+        if (row is { Status: SecurityAgentStatus.Ok }
+            && row.CheckedAtUtc > claimed + FalconRepairRoute.UninstallSettleGrace && row.LastReportedUtc > claimed + FalconRepairRoute.UninstallSettleGrace)
         {
             route.MarkReinstallDone();
             await _events.FalconRepairRouteAsync(route.HostId, null, "The PC reports CrowdStrike ok after the uninstall request, so it was not removed (or is back).", now, ct);
