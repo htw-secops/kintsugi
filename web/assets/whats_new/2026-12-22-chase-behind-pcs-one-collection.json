@@ -1,8 +1,0 @@
-{
-  "changes": [
-    {
-      "kind": "fixed",
-      "text": "The automatic repair install for a PC that Windows Update offers nothing to now waits while that PC has a log collection open, instead of asking for a second one."
-    }
-  ]
-}
