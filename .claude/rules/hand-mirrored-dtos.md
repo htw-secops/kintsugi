@@ -102,7 +102,7 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   longer one ignored rather than refused). Nothing judges it, and the build and revision are deliberately not in
   it: they travel as `operatingSystemVersionId`, which `WindowsPatchCompliance` reads. Renaming a field in the Rust
   struct changes what a later reader of the JSON finds; nothing cross-checks the two. **Three parts of it are read by
-  name** (the third is `repairInstall`, below).** `featureUpgrade` (`feature_repair::Report`) is `FeatureUpgradeStatus.Describe`'s (see `src/CLAUDE.md`).
+  name** (the third is `repairInstall`, below). `featureUpgrade` (`feature_repair::Report`) is `FeatureUpgradeStatus.Describe`'s (see `src/CLAUDE.md`).
   `pendingFeatureUpgrade` (`feature_update::Report`: `target`, `title`, `waiting`, `installing`) becomes the
   "Feature upgrade" row on a host's Pending updates in `GetHostActivityQueryHandler.FeatureUpgradeRow`, which the admin UI
   reads as `PendingUpdateDto`'s `kind` `FeatureUpgrade`, `note` and `installing` (`pendingUpdateFromJson`). Pinned on the
