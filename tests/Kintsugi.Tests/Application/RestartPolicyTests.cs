@@ -188,12 +188,12 @@ public class RestartPolicyValidationTests
     public void TheSafetyLimitsAreHeldByTheEntityAsWellAsTheValidator()
     {
         string[] one = ["1h"];
-        Assert.Throws<DomainException>(() => RestartPolicySettings.Create(0, "22:00-05:00", one, 24, 30, 5, true));   // deadline under an hour
-        Assert.Throws<DomainException>(() => RestartPolicySettings.Create(3, "22:00-05:00", one, 24, 30, 4, true));   // countdown under 5 minutes
+        Assert.Throws<DomainException>(() => RestartPolicySettings.Create(-1, "22:00-05:00", one, 24, 30, 5, true));   // deadline below 0
+        Assert.Throws<DomainException>(() => RestartPolicySettings.Create(3, "22:00-05:00", one, 24, 30, -1, true));   // countdown below 0
         Assert.Throws<DomainException>(() => RestartPolicySettings.Create(3, "12:00-13:00", one, 24, 30, 5, true));   // not a night
         Assert.Throws<DomainException>(() => RestartPolicySettings.Create(3, "22:00-05:00", [], 24, 30, 5, true));    // no snooze offered
         Assert.Throws<DomainException>(() => RestartPolicySettings.Create(3, "22:00-05:00", one, 24, 30, 5, false));  // hold for calls off
-        Assert.Throws<DomainException>(() => RestartDepartmentRule.Create("Engineering", RestartTreatment.AdvanceNotice, 0, 24));
+        Assert.Throws<DomainException>(() => RestartDepartmentRule.Create("Engineering", RestartTreatment.AdvanceNotice, -1, 24));
     }
 
     [Fact]
@@ -203,14 +203,13 @@ public class RestartPolicyValidationTests
     [Fact]
     public void ValuesOutsideTheirLimitsAreRefused()
     {
-        Assert.False(_validator.Validate(Valid() with { DeadlineHours = 0 }).IsValid);
-        Assert.False(_validator.Validate(Valid() with { CountdownMinutes = 4 }).IsValid);
+        Assert.False(_validator.Validate(Valid() with { CountdownMinutes = -1 }).IsValid);
         Assert.False(_validator.Validate(Valid() with { DeferDuringCalls = false }).IsValid);
-        Assert.False(_validator.Validate(Valid(new RestartDepartmentRuleInput("Engineering", RestartTreatment.AdvanceNotice, 0, 24))).IsValid);
+        Assert.False(_validator.Validate(Valid(new RestartDepartmentRuleInput("Engineering", RestartTreatment.AdvanceNotice, -1, 24))).IsValid);
         Assert.False(_validator.Validate(Valid() with { DeadlineHours = -1 }).IsValid);
         Assert.False(_validator.Validate(Valid() with { DeadlineHours = 1441 }).IsValid);
         Assert.False(_validator.Validate(Valid() with { BusyExtensionHours = -1 }).IsValid);
-        Assert.False(_validator.Validate(Valid() with { FinalWarningMinutes = 4 }).IsValid);
+        Assert.False(_validator.Validate(Valid() with { FinalWarningMinutes = -1 }).IsValid);
         Assert.False(_validator.Validate(Valid() with { CountdownMinutes = 31 }).IsValid);
         Assert.False(_validator.Validate(Valid() with { SnoozeOptions = ["2h"] }).IsValid);
         Assert.False(_validator.Validate(Valid() with { SnoozeOptions = ["1h", "1h"] }).IsValid);
@@ -226,10 +225,35 @@ public class RestartPolicyValidationTests
     }
 
     [Fact]
+    public void ZeroMeansAsSoonAsReady_ForTheDeadlineTheFinalWarningAndTheCountdown()
+    {
+        Assert.True(_validator.Validate(Valid() with { DeadlineHours = 0 }).IsValid);
+        Assert.True(_validator.Validate(Valid() with { FinalWarningMinutes = 0 }).IsValid);
+        Assert.True(_validator.Validate(Valid() with { CountdownMinutes = 0 }).IsValid);
+        Assert.True(_validator.Validate(Valid() with { DeadlineHours = 0, FinalWarningMinutes = 0, CountdownMinutes = 0 }).IsValid);
+        Assert.False(_validator.Validate(Valid() with { DeadlineHours = -1 }).IsValid);
+        Assert.False(_validator.Validate(Valid() with { FinalWarningMinutes = -1 }).IsValid);
+        Assert.False(_validator.Validate(Valid() with { CountdownMinutes = -1 }).IsValid);
+
+        var settings = RestartPolicySettings.Create(0, "22:00-05:00", ["1h"], 24, 0, 0, true);
+        Assert.Equal((0, 0, 0), (settings.DeadlineHours, settings.FinalWarningMinutes, settings.CountdownMinutes));
+        Assert.Throws<DomainException>(() => RestartPolicySettings.Create(-1, "22:00-05:00", ["1h"], 24, 30, 5, true));
+        Assert.Throws<DomainException>(() => RestartPolicySettings.Create(8, "22:00-05:00", ["1h"], 24, -1, 5, true));
+        Assert.Throws<DomainException>(() => RestartPolicySettings.Create(8, "22:00-05:00", ["1h"], 24, 30, -1, true));
+
+        Assert.Equal(0, RestartDepartmentRule.Create("Engineering", RestartTreatment.AdvanceNotice, 0, 24).DeadlineHours);
+        Assert.True(_validator.Validate(Valid(new RestartDepartmentRuleInput("Engineering", RestartTreatment.AdvanceNotice, 0, 24))).IsValid);
+    }
+
+    [Fact]
+    public void AnOlderAgentIsSentZeroDaysForAZeroDeadline_SoItKeepsItsOwnDefault() =>
+        Assert.Equal(0, RestartPolicySettings.DeadlineDaysForOlderAgents(0));
+
+    [Fact]
     public void RuleProblemsAreRefused_AndADepartmentCanHaveOnlyOneRule()
     {
         Assert.False(_validator.Validate(Valid(new RestartDepartmentRuleInput("", RestartTreatment.AdvanceNotice, null, 24))).IsValid);
-        Assert.False(_validator.Validate(Valid(new RestartDepartmentRuleInput("Eng", RestartTreatment.AdvanceNotice, 0, 24))).IsValid);
+        Assert.False(_validator.Validate(Valid(new RestartDepartmentRuleInput("Eng", RestartTreatment.AdvanceNotice, -1, 24))).IsValid);
         Assert.False(_validator.Validate(Valid(new RestartDepartmentRuleInput("Eng", RestartTreatment.AdvanceNotice, null, 0))).IsValid);
         Assert.False(_validator.Validate(Valid(new RestartDepartmentRuleInput("Eng", (RestartTreatment)99, null, 24))).IsValid);
         Assert.False(_validator.Validate(Valid(

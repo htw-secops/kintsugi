@@ -221,7 +221,8 @@ class _RestartPolicyFormState extends State<_RestartPolicyForm> {
                 const SubHeadingTight('For everyone'),
                 LabelledField(
                   label: 'Deadline',
-                  hints: const [HintText('Hours from when a restart is needed until the restart, for example 8, or 72 for three days. The final warning comes just before it, and the reminder repeats every hour until then.')],
+                  hints: const [HintText('Hours from when a restart is needed until the restart, for example 8, or 72 for three days. The final warning comes just before it, and the reminder repeats every hour until then. '
+                      '0 restarts a PC as soon as Windows has finished installing, with Windows\' own one-minute notice; set the final warning and the countdown to 0 as well for that.')],
                   child: _number(_deadlineHours, state, 'DeadlineHours'),
                 ),
                 LabelledField(

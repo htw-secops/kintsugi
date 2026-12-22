@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "improved",
+      "text": "Restart Policy: a deadline, final warning and countdown of 0 now restart a PC as soon as Windows has finished installing, with Windows' own one-minute notice. Kintsugi waits while Windows is still working, checks the restart really happened, and stops after three restarts that installed nothing."
+    }
+  ]
+}

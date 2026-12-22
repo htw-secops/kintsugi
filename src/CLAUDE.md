@@ -3006,14 +3006,22 @@ and the host page shows a card; nothing restarts the host.
 ## The restart policy, and special treatment by department
 
 `RestartPolicySettings` (singleton, `restart_policy_settings`) holds the numbers the Windows agent's restart policy
-follows: the deadline in hours (default 72, 1 to 1440; it was days, at least two, until an RMM's 8 hours had to be
+follows: the deadline in hours (default 72, 0 to 1440; it was days, at least two, until an RMM's 8 hours had to be
 matched), quiet hours (`22:00-05:00`, the device's own local time), the snooze choices
-(`1h`, `4h`, `tonight`), the "I'm busy" extension (24 hours; 0 offers none, so the restart happens at the deadline), the final warning (30 minutes), the countdown (5 minutes) and
+(`1h`, `4h`, `tonight`), the "I'm busy" extension (24 hours; 0 offers none, so the restart happens at the deadline), the final warning (30 minutes, 0 to 240), the countdown (5 minutes, 0 to 30) and
 whether a call or presentation holds a restart back once. The values and their limits mirror the agent's
 `restart_policy.rs`; nothing is saved until an administrator does, and until then the agreed defaults apply
 (`RestartPolicySettings.Defaults()`, not stored). `GET` and `PUT /api/admin/settings/restart-policy` on
 `AdminSettingsController` (`[RequireAdminSession]`, outside nginx's agent regex), which saves the policy and replaces
 its department rules in one request. The agent can read none of it and write nothing.
+
+**0 means "restart as soon as Windows has finished installing".** The deadline (hours), the final warning and the countdown
+(minutes) may each be 0, and a department rule's deadline too. With all three at 0 the agent restarts a PC the moment a restart
+is needed, with Windows' own 60-second notice instead of Kintsugi's countdown. It still waits while Windows itself is servicing
+(TiWorker and the like), checks the restart happened, and stops after three restarts that installed nothing: the rules are in
+`clients/windows-agent/CLAUDE.md`, "The restart policy". An agent older than this change reads days, and
+`DeadlineDaysForOlderAgents(0)` is 0, which it refuses and replaces with its default (72 hours), so an old agent never restarts
+sooner than before. Legal values from before (1+ hours, 5+ minutes) behave as they did.
 
 **`MaxUptimeDays` makes a PC up too long need a restart** (0, the default and the migration's value, is off; at most 90).
 It is set apart from the numbers (`SetMaxUptimeDays`, like `SetRollout`), because it decides what starts a restart rather

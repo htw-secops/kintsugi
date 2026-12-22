@@ -18,16 +18,18 @@ namespace Kintsugi.Domain.Entities;
 /// </remarks>
 public class RestartPolicySettings : BaseEntity
 {
-    /// <summary>At least an hour, so the hourly reminder is seen at least once before the final warning. It was two days, to leave
-    /// a working day to find a good moment; it came down so the policy can match an RMM's 8 hours with a reminder every hour,
-    /// which is what people were used to when Kintsugi took over Windows restarts from it.</summary>
-    public const int MinDeadlineHours = 1;
+    /// <summary>0 means "restart as soon as Windows has finished installing", with Windows' own one-minute notice (set the final
+    /// warning and the countdown to 0 as well). Otherwise at least an hour, so the hourly reminder is seen at least once before
+    /// the final warning. It was two days, to leave a working day to find a good moment; it came down so the policy can match an
+    /// RMM's 8 hours with a reminder every hour, which is what people were used to when Kintsugi took over Windows restarts from it.</summary>
+    public const int MinDeadlineHours = 0;
     public const int MaxDeadlineHours = 60 * 24;
     public const int MaxBusyExtensionHours = 168;
-    public const int MinFinalWarningMinutes = 5;
+    public const int MinFinalWarningMinutes = 0;
     public const int MaxFinalWarningMinutes = 240;
-    /// <summary>The last countdown cannot be dismissed, so it must leave time to save work.</summary>
-    public const int MinCountdownMinutes = 5;
+    /// <summary>The last countdown cannot be dismissed, so it leaves time to save work. 0 hands the notice to Windows: its own
+    /// 60 seconds before the restart.</summary>
+    public const int MinCountdownMinutes = 0;
     public const int MaxCountdownMinutes = 30;
     /// <summary>The longest <see cref="MaxUptimeDays"/> an administrator may set: past three months the limit would never bite.</summary>
     public const int MaxMaxUptimeDays = 90;
@@ -172,7 +174,8 @@ public class RestartPolicySettings : BaseEntity
     public static readonly string DeadlineMessage = $"The deadline must be between {MinDeadlineHours} and {MaxDeadlineHours} hours.";
 
     /// <summary>The deadline as an agent older than Windows 0.78.0 reads it, in whole days, rounded up so it never restarts
-    /// sooner than the hours say: 8 hours is 1 day there. That agent refuses less than 1 and falls back to its default.</summary>
+    /// sooner than the hours say: 8 hours is 1 day there. That agent refuses less than 1 and falls back to its default, so a
+    /// deadline of 0 hours sends 0 days and an old agent uses its default (72 hours): it never restarts sooner than before.</summary>
     public static int DeadlineDaysForOlderAgents(int deadlineHours) => (deadlineHours + 23) / 24;
 
     public const string QuietHoursMessage = "Quiet hours must look like 22:00-05:00: a night that starts between 18:00 and 02:00, ends by 08:00 (or before midnight) and lasts at most 10 hours.";
