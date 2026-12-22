@@ -1330,10 +1330,13 @@ mod tests {
         open_cycle(&mut saved, |t| snap(t, NIGHT, true, true, true), START);
         let due = OPENED + 3 * DAY;
 
-        let log = advance(&policy(), &mut saved, &snap(due, DAYTIME, true, false, true));
-
-        assert!(log.iter().any(|l| l.contains("final warning")), "the call moved the deadline by the grace: {log:?}");
+        // The countdown would start 5 minutes before the deadline: the call holds it, and the restart moves by the grace.
+        advance(&policy(), &mut saved, &snap(due - 300, DAYTIME, true, false, true));
         assert!(saved.state.as_ref().unwrap().call_grace_used);
+        assert_eq!(policy().deadline(saved.state.as_ref().unwrap()), due + 30 * 60);
+
+        let log = advance(&policy(), &mut saved, &snap(due + 60, DAYTIME, true, false, true));
+        assert!(log.iter().any(|l| l.contains("final warning")), "the call moved the restart by the grace: {log:?}");
     }
 
     #[test]
@@ -1562,16 +1565,17 @@ mod tests {
         let due = OPENED + 3 * DAY;
         due_pending(&mut saved, DAYTIME);
 
-        advance(&policy(), &mut saved, &snap(due - 600, DAYTIME, true, false, false));
+        // The final warning starts 30 minutes before the deadline, the countdown 5 minutes before it.
+        advance(&policy(), &mut saved, &snap(due - 1000, DAYTIME, true, false, false));
         let warning = |saved: &mut Saved, at| answer_with(&policy(), saved, Command::Poll, at, DAYTIME, &mut || unreachable!()).view;
-        assert!(matches!(warning(&mut saved, due - 590), PromptView::FinalWarning { can_extend: true, .. }));
-        assert_eq!(warning(&mut saved, due - 560), PromptView::None, "closed, and not nagged for five minutes");
-        advance(&policy(), &mut saved, &snap(due - 280, DAYTIME, true, false, false));
-        assert!(matches!(warning(&mut saved, due - 279), PromptView::FinalWarning { .. }));
+        assert!(matches!(warning(&mut saved, due - 990), PromptView::FinalWarning { can_extend: true, .. }));
+        assert_eq!(warning(&mut saved, due - 960), PromptView::None, "closed, and not nagged for five minutes");
+        advance(&policy(), &mut saved, &snap(due - 680, DAYTIME, true, false, false));
+        assert!(matches!(warning(&mut saved, due - 679), PromptView::FinalWarning { .. }));
 
-        advance(&policy(), &mut saved, &snap(due + 30, DAYTIME, true, false, false));
-        assert!(matches!(warning(&mut saved, due + 31), PromptView::Countdown { .. }));
-        assert!(matches!(warning(&mut saved, due + 35), PromptView::Countdown { .. }), "a countdown that was closed comes straight back");
+        advance(&policy(), &mut saved, &snap(due - 270, DAYTIME, true, false, false));
+        assert!(matches!(warning(&mut saved, due - 269), PromptView::Countdown { .. }));
+        assert!(matches!(warning(&mut saved, due - 265), PromptView::Countdown { .. }), "a countdown that was closed comes straight back");
     }
 
     #[test]
@@ -1668,8 +1672,7 @@ mod tests {
         let mut saved = Saved::default();
         open_cycle(&mut saved, |t| snap_on(t, DAYTIME, false, false, false, true), START);
         advance(&policy(), &mut saved, &snap_on(due - 600, DAYTIME, false, false, false, true));
-        advance(&policy(), &mut saved, &snap_on(due + 60, DAYTIME, false, false, false, true));
-        let log = advance(&policy(), &mut saved, &snap_on(due + 400, DAYTIME, false, false, false, true));
+        let log = advance(&policy(), &mut saved, &snap_on(due + 60, DAYTIME, false, false, false, true));
 
         assert_eq!(saved.pending_order, None, "nobody was ever warned, so nobody is restarted");
         assert!(log.iter().any(|l| l.contains("the prompts are off")), "{log:?}");
@@ -1686,12 +1689,12 @@ mod tests {
         at(&mut saved, due - 600);
         deliver(&mut saved, due - 600);
         assert_eq!(saved.warned_since, Some(due - 600), "the tray collected the final warning");
-        ticks(&mut saved, due - 540, due + 240);
+        ticks(&mut saved, due - 540, due - 60);
         assert_eq!(saved.pending_order, None, "the countdown is running");
-        at(&mut saved, due + 5 * 60);
+        at(&mut saved, due);
 
-        assert_eq!(saved.pending_order, Some(Method::Forced));
-        assert_eq!(saved.restart_ordered_at, Some(due + 5 * 60));
+        assert_eq!(saved.pending_order, Some(Method::Forced), "the restart is at the deadline");
+        assert_eq!(saved.restart_ordered_at, Some(due));
     }
 
     /// The final warning was on screen, then the lid was closed for two days. Waking is not "the person was warned".
@@ -1726,8 +1729,8 @@ mod tests {
         open_cycle(&mut saved, |t| snap_on(t, DAYTIME, false, false, true, true), START);
         advance(&policy(), &mut saved, &snap_on(due - 600, DAYTIME, false, false, true, true));
         deliver(&mut saved, due - 600);
-        ticks(&mut saved, due - 540, due + 120);
-        deliver(&mut saved, due + 120);
+        ticks(&mut saved, due - 540, due - 120);
+        deliver(&mut saved, due - 120);
 
         let wake = due + DAY;
         advance(&policy(), &mut saved, &snap_on(wake, DAYTIME, false, false, true, true));
@@ -1767,10 +1770,9 @@ mod tests {
         let off = |now| snap_on(now, DAYTIME, false, false, false, true);
         open_cycle(&mut saved, off, START);
         advance(&policy(), &mut saved, &off(due - 600));
-        advance(&policy(), &mut saved, &off(due + 60));
-        let first = advance(&policy(), &mut saved, &off(due + 400));
-        let second = advance(&policy(), &mut saved, &off(due + 460));
-        let third = advance(&policy(), &mut saved, &off(due + 520));
+        let first = advance(&policy(), &mut saved, &off(due + 60));
+        let second = advance(&policy(), &mut saved, &off(due + 400));
+        let third = advance(&policy(), &mut saved, &off(due + 460));
 
         assert!(first.iter().any(|l| l.contains("the prompts are off")), "{first:?}");
         assert!(!second.iter().chain(&third).any(|l| l.contains("the prompts are off")), "{second:?} {third:?}");
@@ -1908,7 +1910,7 @@ mod tests {
 
         open_cycle_with(&notice, &mut saved, |t| snap_on(t, NIGHT, true, false, true, true), START);
         assert_eq!(saved.pending_order, None, "idle at night, enforcing, and still not restarted early");
-        assert!(matches!(saved.view, Some(PromptView::Notify { restart_at: Some(at), heads_up: false, .. }) if at == due + 300), "{:?}", saved.view);
+        assert!(matches!(saved.view, Some(PromptView::Notify { restart_at: Some(at), heads_up: false, .. }) if at == due), "{:?}", saved.view);
 
         let log = advance(&notice, &mut saved, &snap_on(due - 24 * 3600, DAYTIME, false, false, true, true));
         assert!(log.iter().any(|l| l.contains("heads-up")), "{log:?}");
