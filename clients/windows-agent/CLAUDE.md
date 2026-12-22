@@ -1174,6 +1174,19 @@ whole process would change the resolution of every remote session.
 public. `branding.rs` decodes the logo with a size cap and image limits, since the SYSTEM session
 helper reads the same cache for the consent dialog and the banner.
 
+**A laptop held only by battery is told to plug in** (IP-1333, `battery_notice.rs`). The agent installs Windows updates,
+feature upgrades and repairs only on mains (`update_download::battery`, `feature_update::host_blocks`,
+`update_repair::repair_blocked`), so a laptop never plugged in was never updated and nobody said so (the server's Autonomy
+page now names it, "Waiting for mains power"). After each check-in `Agent::tick_battery_notice` records when the hold began
+(`battery_hold_since` in `battery-notice.json`: on battery, room on the disk, a Windows update or feature upgrade waiting;
+cleared on mains or when nothing waits), and the feature upgrade's repair, which waits on battery too, notes it as well
+(`battery_notice::note_held`). The card rides on the tray's poll like the Downloads warning, as `restart_watch::answer`'s
+third notice after the memory test and the clean-up: the service decides (`should_show`, pure: the hold at least 60
+minutes old, somebody signed in, the device's **local time 08:00 to 18:00**, none in the last 4 hours, `battery_notice_at`),
+and the tray only draws it, so a request from the tray side is a prompt, never an instruction. It also asks whether the
+PC is still on battery, since the hold is only refreshed hourly. Title "Plug in your laptop", one OK button, 50 minutes
+up; a tray too old to draw it shows the same words as a balloon. Never on a server. `agent.exe --preview-popups` shows it.
+
 ## Couplings nothing enforces
 
 - `forced_patch_run`'s application name `Windows` is also `os_update::OS_FAILURE_APPLICATION_NAME`

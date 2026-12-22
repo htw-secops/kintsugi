@@ -743,9 +743,11 @@ pub fn answer(body: &str) -> String {
         saved.save(&path);
     }
     // Whatever the prompts are doing: a memory test the investigation scheduled, and Downloads about to be emptied by the
-    // disk clean-up, are each told about once, on a poll. One a poll; the other waits the 30 seconds to the next.
+    // disk clean-up, and a laptop that must be plugged in for updates to install, are each told about once, on a poll. One a poll; the others wait the 30 seconds to the next.
     if command == Command::Poll {
-        reply.notice = crate::hardware_check::take_notice().or_else(crate::disk_cleanup::take_notice);
+        reply.notice = crate::hardware_check::take_notice()
+            .or_else(crate::disk_cleanup::take_notice)
+            .or_else(crate::battery_notice::take_notice);
     }
     // Whatever the prompts are doing too: the tray warns anybody who shuts down under an install.
     reply.installing = installing_windows();
