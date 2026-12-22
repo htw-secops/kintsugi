@@ -2,7 +2,11 @@
   "changes": [
     {
       "kind": "improved",
-      "text": "A script that hides its code in a packed blob (base64 plus compression, or an encoded command) can no longer be signed, because antivirus blocks it before it runs. The AI is asked to rewrite it as plain text."
+      "text": "A script that hides its code in a packed blob (base64 plus compression, or an encoded command) can no longer be signed, whichever way it arrives: written by you, by the AI, or adopted from another server. Antivirus blocks such a script before it runs. The AI is asked to rewrite it as plain text."
+    },
+    {
+      "kind": "fixed",
+      "text": "With the next Windows agent, the remote shell has the usual Windows environment, so commands that could not find their programs or temporary folder there now run."
     }
   ]
 }
