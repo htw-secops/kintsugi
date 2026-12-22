@@ -9,8 +9,9 @@ namespace Kintsugi.Domain.Entities;
 /// and the secret is never returned to a browser.
 /// </summary>
 /// <remarks>
-/// The API client behind <see cref="ClientId"/> needs the read scopes "Vulnerabilities: Read" (Spotlight) and
-/// "Hosts: Read" for this sync, and more for the sensor install and the device tag (see src/CLAUDE.md). Nothing may capture these values at construction: an administrator can rotate the
+/// The API client behind <see cref="ClientId"/> needs "Hosts: Read" (the install check), "Sensor Download: Read" (the sensor
+/// installer) and, when tagging is on, "Hosts: Write". Kintsugi stopped reading findings on 16 Dec, so "Vulnerabilities: Read" is
+/// no longer needed (see src/CLAUDE.md). Nothing may capture these values at construction: an administrator can rotate the
 /// secret while the process runs (see <c>VantaSettingsProvider</c> for the same rule).
 /// </remarks>
 public class FalconSettings : BaseEntity
@@ -25,6 +26,7 @@ public class FalconSettings : BaseEntity
     public static readonly TimeSpan MaxSyncAge = TimeSpan.FromHours(3);
 
     public const int MaxErrorLength = 1000;
+    public const string AddressRequired = "Choose your CrowdStrike cloud region: enter the API address, for example https://api.us-2.crowdstrike.com (US-1, US-2, EU-1 or US-GOV-1).";
     public const string StatusOk = "ok";
     public const string StatusError = "error";
 
@@ -53,6 +55,22 @@ public class FalconSettings : BaseEntity
     public int? LastSyncUnmatched { get; private set; }
     public int? LastSyncStale { get; private set; }
     public string? LastError { get; private set; }
+
+    /// <summary>When <see cref="LastError"/> was recorded. Null when there is no error.</summary>
+    public DateTimeOffset? LastErrorUtc { get; private set; }
+
+    /// <summary>When any Falcon call (token, installer list, download, device lookup, tag) last worked. Null until one has.</summary>
+    public DateTimeOffset? LastConnectedUtc { get; private set; }
+
+    /// <summary>Background install passes in a row that failed to reach Falcon. Back to 0 by a pass that worked.</summary>
+    public int FailedPasses { get; private set; }
+
+    /// <summary>True once the "cannot reach CrowdStrike" alert went out for the current run of failures, so it is raised once
+    /// and not again until a pass has worked.</summary>
+    public bool ConnectionAlertSent { get; private set; }
+
+    /// <summary>Failed passes in a row before the alert is raised.</summary>
+    public const int AlertAfterFailedPasses = 3;
 
     private FalconSettings()
     {
@@ -110,6 +128,52 @@ public class FalconSettings : BaseEntity
         MarkUpdated();
     }
 
+    /// <summary>Any successful Falcon call: the stored error is stale from here on.</summary>
+    public void RecordConnected(DateTimeOffset at)
+    {
+        LastConnectedUtc = at;
+        LastError = null;
+        LastErrorUtc = null;
+        MarkUpdated();
+    }
+
+    /// <summary>A Falcon call that failed. The text is an <c>ExternalServiceException</c> message, which holds no secret.</summary>
+    public void RecordConnectionError(string error, DateTimeOffset at)
+    {
+        LastError = string.IsNullOrWhiteSpace(error) ? "Falcon could not be reached." : (error.Length > MaxErrorLength ? error[..MaxErrorLength] : error);
+        LastErrorUtc = at;
+        MarkUpdated();
+    }
+
+    /// <summary>One background pass that failed to reach Falcon. True when the alert is due: the run of failures has reached
+    /// <see cref="AlertAfterFailedPasses"/> and the alert has not gone out for it. The caller posts it, then calls
+    /// <see cref="MarkConnectionAlertSent"/>, so a post that failed is tried again on the next pass.</summary>
+    public bool RecordFailedPass()
+    {
+        FailedPasses++;
+        MarkUpdated();
+        return FailedPasses >= AlertAfterFailedPasses && !ConnectionAlertSent;
+    }
+
+    public void MarkConnectionAlertSent()
+    {
+        ConnectionAlertSent = true;
+        MarkUpdated();
+    }
+
+    /// <summary>One background pass that reached Falcon: the run of failures is over and the alert can be raised again.</summary>
+    public void RecordGoodPass()
+    {
+        if (FailedPasses == 0 && !ConnectionAlertSent)
+        {
+            return;
+        }
+
+        FailedPasses = 0;
+        ConnectionAlertSent = false;
+        MarkUpdated();
+    }
+
     private void Apply(bool enabled, string? clientId, string? clientSecret, string? apiBaseUrl, int? graceHours)
     {
         var newUrl = NormalizeUrl(apiBaseUrl);
@@ -128,6 +192,12 @@ public class FalconSettings : BaseEntity
             }
 
             GraceHours = graceHours.Value;
+        }
+
+        // A blank address used to mean US-1. A tenant on another cloud then got a redirect and nothing said why, so the region is chosen.
+        if (IsConfigured && ApiBaseUrl is null)
+        {
+            throw new DomainException(AddressRequired);
         }
 
         Enabled = enabled;

@@ -517,6 +517,7 @@ class SecurityTool {
     this.statusReason,
     this.version,
     this.checkedUtc,
+    this.installEnabled,
   });
 
   final String provider;
@@ -524,4 +525,8 @@ class SecurityTool {
   final String? statusReason;
   final String? version;
   final DateTime? checkedUtc;
+
+  /// Whether the device has its per-device install switch (the `security-agent-install-enabled` file): true allowed, false
+  /// not allowed, null an older agent that did not say.
+  final bool? installEnabled;
 }

@@ -1024,13 +1024,15 @@ class FalconSettings extends Equatable {
     this.lastSyncStale,
     this.lastError,
     this.browserUpdateApps = const [],
+    this.lastErrorUtc,
+    this.lastConnectedUtc,
   });
 
   final bool enabled;
   final String clientId;
   final bool hasClientSecret;
 
-  /// The effective value, default included.
+  /// The address the secret is sent to. Empty until a cloud region has been chosen: a blank address no longer means US-1.
   final String apiBaseUrl;
   final bool isApiBaseUrlDefault;
 
@@ -1045,7 +1047,12 @@ class FalconSettings extends Equatable {
   final int? lastSyncFindings;
   final int? lastSyncUnmatched;
   final int? lastSyncStale;
+  /// The last CrowdStrike connection problem, in words, and when it happened. Cleared by any call that works.
   final String? lastError;
+  final DateTime? lastErrorUtc;
+
+  /// When any CrowdStrike call last worked.
+  final DateTime? lastConnectedUtc;
 
   /// The browsers (`chrome`, `edge`) Kintsugi may update when a known-exploited finding names them.
   final List<String> browserUpdateApps;
@@ -1065,6 +1072,8 @@ class FalconSettings extends Equatable {
         lastSyncUnmatched,
         lastSyncStale,
         lastError,
+        lastErrorUtc,
+        lastConnectedUtc,
         browserUpdateApps,
       ];
 }

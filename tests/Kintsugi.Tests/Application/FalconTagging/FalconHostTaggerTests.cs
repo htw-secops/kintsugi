@@ -13,7 +13,7 @@ public class FalconHostTaggerTests
 {
     private sealed class Settings : IFalconSettingsRepository
     {
-        public FalconSettings? Row { get; set; } = FalconSettings.Create(false, "client-id", "s3cret-value-xyz", null, null);
+        public FalconSettings? Row { get; set; } = FalconSettings.Create(false, "client-id", "s3cret-value-xyz", "https://api.crowdstrike.com", null);
         public Task<FalconSettings?> GetAsync(CancellationToken ct) => Task.FromResult(Row);
         public Task AddAsync(FalconSettings settings, CancellationToken ct) { Row = settings; return Task.CompletedTask; }
     }
@@ -105,6 +105,31 @@ public class FalconHostTaggerTests
     }
 
     [Fact]
+    public async Task ARedirect_NamesTheOtherRegion_IsNotFollowed_AndIsKeptOnTheSettings()
+    {
+        var settings = new Settings();
+        var moved = new FakeHttp(_ => { var r = new HttpResponseMessage(HttpStatusCode.PermanentRedirect); r.Headers.Location = new Uri("https://api.eu-1.crowdstrike.com/oauth2/token"); return r; });
+
+        var ex = await Assert.ThrowsAsync<ExternalServiceException>(() => new FalconHostTagger(new HttpClient(moved), settings).SetTagAsync(["a"], true, default));
+
+        Assert.Contains("another cloud region (api.eu-1.crowdstrike.com)", ex.Message);
+        Assert.Equal(ex.Message, settings.Row!.LastError);
+        Assert.Single(moved.Requests);
+    }
+
+    [Fact]
+    public async Task ASuccessfulTagChange_ClearsAStaleError()
+    {
+        var settings = new Settings();
+        settings.Row!.RecordConnectionError("old", DateTimeOffset.UtcNow.AddHours(-2));
+
+        await new FalconHostTagger(new HttpClient(new FakeHttp(Ok)), settings).SetTagAsync(["a"], true, default);
+
+        Assert.Null(settings.Row.LastError);
+        Assert.NotNull(settings.Row.LastConnectedUtc);
+    }
+
+    [Fact]
     public async Task AnswerThatNamesNoDevice_FailsTheDevicesItCannotConfirm_NotTheWholeCall()
     {
         // Errors that say nothing about which devices, and no device listed as changed: none is confirmed, so each
@@ -178,7 +203,7 @@ public class FalconHostTaggerTests
     [InlineData("https://user:pw@api.crowdstrike.com")]
     public async Task ABaseUrlThatIsNotCrowdStrikes_EvenWrittenBehindTheDomainRules_SendsNothing(string url)
     {
-        var row = FalconSettings.Create(false, "client-id", "s3cret-value-xyz", null, null);
+        var row = FalconSettings.Create(false, "client-id", "s3cret-value-xyz", "https://api.crowdstrike.com", null);
         typeof(FalconSettings).GetProperty(nameof(FalconSettings.ApiBaseUrl))!.SetValue(row, url);
         var http = new FakeHttp(Ok);
 

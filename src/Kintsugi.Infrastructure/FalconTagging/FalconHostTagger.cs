@@ -60,24 +60,26 @@ public class FalconHostTagger : IFalconHostTagger
                 // "not found", and holding the row for a retry would keep a deleted host's row for ever.
                 if (!add && response.StatusCode == HttpStatusCode.NotFound)
                 {
+                    await FalconApi.ConnectedAsync(_settings, cancellationToken);
                     continue;
                 }
 
                 if (!response.IsSuccessStatusCode)
                 {
-                    throw new ExternalServiceException(FalconApi.Describe(response.StatusCode, "Falcon refused the tag change: check the API client has the Hosts Write scope"));
+                    throw await FalconApi.FailureAsync(_settings, response, "Falcon refused the tag change: check the API client has the Hosts Write scope", cancellationToken);
                 }
 
                 using var doc = JsonDocument.Parse(await FalconApi.ReadBodyAsync(response, cancellationToken));
+                await FalconApi.ConnectedAsync(_settings, cancellationToken);
                 failed.UnionWith(FailedIn(doc.RootElement, batch, add));
             }
             catch (HttpRequestException ex)
             {
-                throw new ExternalServiceException($"Falcon could not be reached ({ex.HttpRequestError}).");
+                throw await FalconApi.UnreachableAsync(_settings, ex, cancellationToken);
             }
             catch (JsonException)
             {
-                throw new ExternalServiceException("Falcon answered with something that is not the expected JSON.");
+                throw await FalconApi.NotJsonAsync(_settings, cancellationToken);
             }
         }
 

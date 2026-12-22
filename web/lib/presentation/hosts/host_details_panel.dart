@@ -1024,6 +1024,11 @@ class _SecurityTool extends StatelessWidget {
       children: [
         Text(parts.join(' · ')),
         if (tool.statusReason != null) HintText(tool.statusReason!.replaceAll('_', ' ')),
+        // Only CrowdStrike installs go through Kintsugi, and only when the agent said: null is an older agent.
+        if (tool.provider == 'crowdstrike_falcon' && tool.installEnabled != null)
+          HintText(tool.installEnabled!
+              ? 'CrowdStrike install: allowed on this device'
+              : 'CrowdStrike install: not allowed on this device (no switch file)'),
       ],
     );
   }
