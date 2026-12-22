@@ -16,12 +16,16 @@ public class RequestAutonomyPatchNowCommandHandler : IRequestHandler<RequestAuto
     private readonly IUpgradePathRepository _upgradePaths;
     private readonly ISender _sender;
 
+    private readonly IFalconRepairRouteRepository? _falconRoutes;
+
     public RequestAutonomyPatchNowCommandHandler(
         IHostRepository hosts,
         IPatchFailureRepository failures,
         IUpgradePathRepository upgradePaths,
-        ISender sender)
+        ISender sender,
+        IFalconRepairRouteRepository? falconRoutes = null)
     {
+        _falconRoutes = falconRoutes;
         _hosts = hosts;
         _failures = failures;
         _upgradePaths = upgradePaths;
@@ -30,7 +34,7 @@ public class RequestAutonomyPatchNowCommandHandler : IRequestHandler<RequestAuto
 
     public async Task<AutonomyPatchNowResult> Handle(RequestAutonomyPatchNowCommand request, CancellationToken cancellationToken)
     {
-        var inputs = await AutonomyInputs.LoadAsync(_hosts, _failures, _upgradePaths, cancellationToken);
+        var inputs = await AutonomyInputs.LoadAsync(_hosts, _failures, _upgradePaths, cancellationToken, null, _falconRoutes);
         var cause = inputs.Causes(DateTimeOffset.UtcNow).FirstOrDefault(c => c.Key == request.Key)
             ?? throw new NotFoundException($"No cause '{request.Key}' is holding patching up.");
 
