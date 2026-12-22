@@ -18,6 +18,10 @@ public record FalconRepairRouteStatusDto(bool Blocked, bool CanStart, string? Wh
 
 public record GetFalconRepairRouteQuery(Guid HostId) : IRequest<FalconRepairRouteStatusDto>;
 
+/// <summary>An administrator stops the route on this PC. It fails the route, and the ordinary clean-up does the rest: the temporary Falcon objects
+/// are deleted, an uninstall request no PC has taken is withdrawn, and CrowdStrike is put back if it had been removed.</summary>
+public record CancelFalconRepairRouteCommand(Guid HostId, string Actor) : IRequest<FalconRepairRouteDto>;
+
 /// <summary>An administrator's click. The only thing that starts a route: there is no setting and no background trigger.</summary>
 public record RequestFalconRepairRouteCommand(Guid HostId, string RequestedBy) : IRequest<FalconRepairRouteDto>;
 
@@ -107,6 +111,8 @@ public class RequestFalconRepairRouteCommandHandler : IRequestHandler<RequestFal
 
     public async Task<FalconRepairRouteDto> Handle(RequestFalconRepairRouteCommand request, CancellationToken cancellationToken)
     {
+        // Under the same lock as the background pass, so two clicks, or a click and a pass on another replica, never both see "no open route".
+        await using var gate = await _routes.LockAsync(wait: true, cancellationToken);
         var host = await _hosts.GetByIdAsync(request.HostId, cancellationToken) ?? throw new NotFoundException($"No device with id '{request.HostId}'.");
         if (DevicePlatform.Of(host.OperatingSystem) != "Windows" || host.Role == HostRole.Server)
         {
@@ -146,6 +152,42 @@ public class RequestFalconRepairRouteCommandHandler : IRequestHandler<RequestFal
         await _routes.AddAsync(route, cancellationToken);
         await _events.FalconRepairRouteAsync(host.Id, request.RequestedBy, "Requested: CrowdStrike will be removed for the repair install and put back afterwards.", now, cancellationToken);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
+        await gate!.CommitAsync(cancellationToken);
+        return FalconRepairRouteMapping.ToDto(route);
+    }
+}
+
+public class CancelFalconRepairRouteCommandHandler : IRequestHandler<CancelFalconRepairRouteCommand, FalconRepairRouteDto>
+{
+    private readonly IFalconRepairRouteRepository _routes;
+    private readonly IHostEventRecorder _events;
+    private readonly IUnitOfWork _unitOfWork;
+    private readonly TimeProvider _time;
+
+    public CancelFalconRepairRouteCommandHandler(IFalconRepairRouteRepository routes, IHostEventRecorder events, IUnitOfWork unitOfWork, TimeProvider time)
+    {
+        _routes = routes;
+        _events = events;
+        _unitOfWork = unitOfWork;
+        _time = time;
+    }
+
+    public async Task<FalconRepairRouteDto> Handle(CancelFalconRepairRouteCommand request, CancellationToken cancellationToken)
+    {
+        await using var gate = await _routes.LockAsync(wait: true, cancellationToken);
+        var route = (await _routes.GetOpenAsync(cancellationToken)).FirstOrDefault(r => r.HostId == request.HostId)
+            ?? throw new NotFoundException("No CrowdStrike repair route is open for this PC.");
+        if (route.State == FalconRepairRouteState.Failed)
+        {
+            throw new ConflictException("This route has already stopped and is finishing: it is cleaning up and putting CrowdStrike back if it was removed.");
+        }
+
+        var now = _time.GetUtcNow();
+        var putBack = route.UninstalledUtc is not null ? " CrowdStrike is being put back." : string.Empty;
+        route.Fail($"Cancelled by {request.Actor}.", now);
+        await _events.FalconRepairRouteAsync(route.HostId, request.Actor, $"Cancelled: the route stops and cleans up.{putBack}", now, cancellationToken);
+        await _unitOfWork.SaveChangesAsync(cancellationToken);
+        await gate!.CommitAsync(cancellationToken);
         return FalconRepairRouteMapping.ToDto(route);
     }
 }

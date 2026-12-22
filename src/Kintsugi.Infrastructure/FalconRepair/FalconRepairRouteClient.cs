@@ -19,7 +19,7 @@ namespace Kintsugi.Infrastructure.FalconRepair;
 /// when Falcon says it is called anything else: a wrong stored id can never delete somebody's own policy or group. Nothing here edits
 /// an existing policy or group, and the one change to something already there is the precedence order, which puts the temporary policy
 /// first and keeps every other policy in the order Falcon listed it.</para>
-/// <para><b>Not confirmed against a live tenant.</b> The paths, bodies and field names (<c>sensor_version</c>, <c>uninstall_protection</c>,
+/// <para><b>Not confirmed against a live tenant.</b> The paths, bodies and field names (<c>build</c>, <c>uninstall_protection</c>,
 /// <c>device_policies.sensor_update</c>) are from Falcon's documentation; the tests use synthetic answers. Nothing in the build ran
 /// against the real tenant.</para>
 /// </remarks>
@@ -30,7 +30,7 @@ public class FalconRepairRouteClient : IFalconRepairRouteClient
     private const string Policies = "/policy/entities/sensor-update/v2";
     private const string PolicyActions = "/policy/entities/sensor-update-actions/v1";
     private const string Precedence = "/policy/entities/sensor-update-precedence/v1";
-    private const string PolicyQuery = "/policy/queries/sensor-update/v1";
+    private const string PolicyCombined = "/policy/combined/sensor-update/v2";
     private const string Devices = "/devices/entities/devices/v2";
 
     private readonly HttpClient _http;
@@ -72,7 +72,7 @@ public class FalconRepairRouteClient : IFalconRepairRouteClient
                     name,
                     description = "Temporary: Kintsugi's CrowdStrike repair route. Applies to one PC and is deleted when the route ends.",
                     platform_name = "Windows",
-                    settings = new { sensor_version = SensorVersion(sensorVersion), uninstall_protection = "DISABLED" },
+                    settings = new { build = SensorBuild(sensorVersion), uninstall_protection = "DISABLED" },
                 },
             },
         };
@@ -89,9 +89,52 @@ public class FalconRepairRouteClient : IFalconRepairRouteClient
 
     public async Task SetPolicyFirstInPrecedenceAsync(string policyId, CancellationToken cancellationToken)
     {
-        using var listed = await SendAsync(HttpMethod.Get, $"{PolicyQuery}?filter={Uri.EscapeDataString("platform_name:'Windows'")}&sort=precedence.asc&limit=500", null, "Sensor update policies: Write", cancellationToken);
-        var others = Resources(listed).Where(id => id != policyId).ToList();
-        (await SendAsync(HttpMethod.Patch, Precedence, new { ids = new[] { policyId }.Concat(others), platform_name = "Windows" }, "Sensor update policies: Write", cancellationToken)).Dispose();
+        var before = await ListWindowsPoliciesAsync(cancellationToken);
+        var others = before.Where(p => p != policyId).ToList();
+        // Nothing is changed unless Falcon's list really is in precedence order: every other policy keeps the place it has only if it is.
+        var expected = new[] { policyId }.Concat(others).ToList();
+        (await SendAsync(HttpMethod.Patch, Precedence, new { ids = expected, platform_name = "Windows" }, "Sensor update policies: Write", cancellationToken)).Dispose();
+        var after = await ListWindowsPoliciesAsync(cancellationToken);
+        if (!after.SequenceEqual(expected))
+        {
+            throw new FalconPrecedenceException("Falcon's Windows sensor update order is not what the route set after the change, so the route stops and cleans up.");
+        }
+    }
+
+    /// <summary>The ids of the Windows sensor update policies in precedence order, **without the platform default**, which cannot be
+    /// part of a precedence change. Refuses (<see cref="FalconPrecedenceException"/>) a list whose <c>precedence</c> numbers are missing or not
+    /// ascending, because then Falcon did not sort it and writing it back would reorder other devices' policies.</summary>
+    private async Task<List<string>> ListWindowsPoliciesAsync(CancellationToken cancellationToken)
+    {
+        using var listed = await SendAsync(HttpMethod.Get, $"{PolicyCombined}?filter={Uri.EscapeDataString("platform_name:'Windows'")}&sort=precedence.asc&limit=500", null, "Sensor update policies: Write", cancellationToken);
+        return OrderedPolicyIds(listed.RootElement);
+    }
+
+    internal static List<string> OrderedPolicyIds(JsonElement answer)
+    {
+        var ids = new List<string>();
+        long last = long.MinValue;
+        if (answer.TryGetProperty("resources", out var resources) && resources.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var policy in resources.EnumerateArray())
+            {
+                if (policy.TryGetProperty("platform_default", out var isDefault) && isDefault.ValueKind == JsonValueKind.True)
+                {
+                    continue;
+                }
+
+                if (!policy.TryGetProperty("id", out var id) || id.ValueKind != JsonValueKind.String
+                    || !policy.TryGetProperty("precedence", out var precedence) || !precedence.TryGetInt64(out var rank) || rank < last)
+                {
+                    throw new FalconPrecedenceException("Falcon's list of Windows sensor update policies has no usable precedence order, so nothing was reordered.");
+                }
+
+                last = rank;
+                ids.Add(id.GetString()!);
+            }
+        }
+
+        return ids;
     }
 
     public async Task<FalconDevicePolicy?> GetDevicePolicyAsync(string deviceId, CancellationToken cancellationToken)
@@ -135,11 +178,20 @@ public class FalconRepairRouteClient : IFalconRepairRouteClient
         }
     }
 
-    /// <summary><c>7.18.17106.0</c> (what the sensor reports) to <c>7.18.17106</c>: the form a sensor update policy names. Anything else is sent as it is.</summary>
-    internal static string SensorVersion(string reported)
+    /// <summary>The sensor build a sensor update policy names, from the version the sensor reports: <c>7.18.17106.0</c> and <c>7.18.17106</c> are build
+    /// <c>17106</c>, and a bare number is itself. **Not confirmed against a tenant**: Falcon's documentation names the policy setting <c>build</c> and
+    /// shows values such as <c>20008|n-1|tagged|1</c>; whether a bare number is accepted is for the first real run. Anything else is refused
+    /// (<see cref="FalconRepairFatalException"/>) rather than sent.</summary>
+    internal static string SensorBuild(string reported)
     {
-        var parts = reported.Trim().Split('.');
-        return parts.Length == 4 && parts.All(p => p.Length > 0 && p.All(char.IsDigit)) ? string.Join('.', parts.Take(3)) : reported.Trim();
+        var text = reported.Trim();
+        var parts = text.Split('.');
+        if (parts.Length is 3 or 4 && parts.All(p => p.Length > 0 && p.All(char.IsDigit)))
+        {
+            return parts[2];
+        }
+
+        return text.Length > 0 && text.All(char.IsDigit) ? text : throw new FalconRepairFatalException($"Kintsugi cannot tell the sensor build from the version \"{(text.Length > 40 ? text[..40] : text)}\", so nothing was changed in Falcon.");
     }
 
     internal static FalconDevicePolicy? ReadDevicePolicy(JsonElement answer)

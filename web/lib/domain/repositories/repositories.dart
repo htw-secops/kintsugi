@@ -297,6 +297,9 @@ abstract interface class FalconRepairRouteRepository {
   /// Starts a route. Throws the server's own words when it refuses (no CrowdStrike block, a route already open, Falcon not set up).
   Future<FalconRepairRoute> start(String hostId);
 
+  /// Stops the open route on this PC. The server cleans up, and puts CrowdStrike back if it had been removed.
+  Future<FalconRepairRoute> cancel(String hostId);
+
   Future<FalconRepairScopes> scopes();
 }
 

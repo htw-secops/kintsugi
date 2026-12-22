@@ -15,6 +15,7 @@ class _Routes implements FalconRepairRouteRepository {
 
   FalconRepairStatus current;
   final started = <String>[];
+  final cancelled = <String>[];
   ApiException? refuse;
 
   @override
@@ -25,6 +26,14 @@ class _Routes implements FalconRepairRouteRepository {
     if (refuse case final error?) throw error;
     started.add(hostId);
     final route = falconRepairRouteFromJson(_routeJson('Requested', open: true));
+    current = FalconRepairStatus(blocked: true, canStart: false, route: route);
+    return route;
+  }
+
+  @override
+  Future<FalconRepairRoute> cancel(String hostId) async {
+    cancelled.add(hostId);
+    final route = falconRepairRouteFromJson(_routeJson('Failed', open: true));
     current = FalconRepairStatus(blocked: true, canStart: false, route: route);
     return route;
   }
@@ -53,6 +62,7 @@ void main() {
     locator
       ..registerSingleton(GetFalconRepairStatus(routes))
       ..registerSingleton(StartFalconRepairRoute(routes))
+      ..registerSingleton(CancelFalconRepairRoute(routes))
       ..registerSingleton(GetFalconRepairScopes(routes));
     tester.view.physicalSize = const Size(1200, 1600);
     tester.view.devicePixelRatio = 1;
@@ -117,6 +127,25 @@ void main() {
     expect(find.text('Failed'), findsOneWidget);
     expect(find.textContaining('within an hour'), findsOneWidget);
     expect(find.text('Started by sara@example.com.'), findsOneWidget);
+  });
+
+  testWidgets('an open route can be cancelled, only through its confirm dialog, and a stopped one cannot', (tester) async {
+    final open = falconRepairRouteFromJson(_routeJson('ProtectionOff'));
+    await pump(tester, FalconRepairStatus(blocked: true, canStart: false, route: open));
+
+    await tester.tap(find.text('Cancel route'));
+    await tester.pumpAndSettle();
+    expect(find.text(falconRepairCancelText), findsOneWidget);
+    await tester.tap(find.text('Keep going'));
+    await tester.pumpAndSettle();
+    expect(routes.cancelled, isEmpty);
+
+    await tester.tap(find.text('Cancel route'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.descendant(of: find.byType(AlertDialog), matching: find.text('Cancel route')));
+    await tester.pumpAndSettle();
+    expect(routes.cancelled, ['h1']);
+    expect(find.text('Cancel route'), findsNothing, reason: 'it has stopped and is finishing by itself');
   });
 
   testWidgets('the Falcon settings note names both scopes', (tester) async {

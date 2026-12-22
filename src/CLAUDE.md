@@ -3866,9 +3866,21 @@ uninstall Falcon, run the repair again, put Falcon back through its own security
 temporary. **Nothing starts a route but that click**: no setting, no background trigger (Shane, 22 Dec: "per pc click").
 
 - **The entity** `FalconRepairRoute` (`falcon_repair_routes`), states `Requested` → `Unprotected` → `ProtectionOff` → `Uninstalled` →
-  `Repairing` → `Reinstalling` → `Verified` → `CleanedUp`, and `Failed` from any of them. A failed route is open until `CleanupDone`.
-  At most one open route per host and `MaxOpenFleetWide` (3) across the fleet; each holds a policy and a group in Falcon.
-  `FalconRepairRouteBackgroundService` runs `AdvanceFalconRepairRoutesCommand` every two minutes and does nothing with no open route.
+  `Repairing` → `Reinstalling` → `Verified` → `CleanedUp`, and `Failed` from any of them. **A failed route stays open until all of three are
+  true** (`FalconRepairRoute.IsOpen`, `OpenExpression`): the uninstall request is settled, the Falcon objects are deleted (`CleanupDone`), and nothing is owed to the PC
+  (`ReinstallDone`: Falcon was never removed, or the reinstall job is Verified, or Falcon reported ok again after the uninstall). A PC without CrowdStrike is
+  never lost track of (IP-1342 review). At most one open route per host (**a unique partial index on `HostId` for open routes**, plus the lock below) and
+  `MaxOpenFleetWide` (3) across the fleet. `FalconRepairRouteBackgroundService` runs `AdvanceFalconRepairRoutesCommand` every two minutes.
+- **One click or pass at a time.** Both the start and the pass take `IFalconRepairRouteRepository.LockAsync`: a Postgres transaction holding
+  `pg_advisory_xact_lock` (the pass uses the try form and skips when another replica has it). Other providers (the tests' InMemory) have none.
+- **Cancel.** `POST /api/admin/hosts/{id}/falcon-repair-route/cancel` (`CancelFalconRepairRouteCommand`) fails the open route with "Cancelled by <who>", and the
+  ordinary clean-up does the rest, putting CrowdStrike back if it had been removed. A route stuck in `Requested` fails by itself after 30 minutes (`RequestedWithin`):
+  the temporary policy may already be live, so Falcon calls are never retried for ever.
+- **The uninstall request cannot outlive the route.** Its `ExpiresUtc` is capped at `ProtectionOffUtc + 24 h` (`LogCollection.Request(notAfter)`). When a route fails
+  with one outstanding (`SettleUninstallRequestAsync`): one no PC has taken is **deleted**; one a PC is running (`Collecting`) is **waited for**, with the policy still in place, then
+  settled; one that finished with `done` is recorded (`RecordUninstalledAfterFailure`) so the reinstall is queued and the people told. Only then is the clean-up done.
+- **A host with an open route is not removed**: `HostRepository.DeleteAsync` (ConfirmHostRemoval and the hostname merge) and `RequestHostRemoval` refuse with a conflict, and the
+  route's foreign key is `Restrict`, so a delete could never take the record of the Falcon objects with it. A finished route is deleted with its host.
 - **Kintsugi changes only the Falcon objects it made.** The group and policy are named `Kintsugi repair <route id> temporary`
   (`GroupName`, `PolicyName`, no host name), their ids are stored from Falcon's own answer, and the client's delete calls read the object first and
   refuse (`left alone`) when its name is anything else. The one change to something already there is Windows sensor update
@@ -3876,24 +3888,28 @@ temporary. **Nothing starts a route but that click**: no setting, no background 
 - **The Falcon client** (`IFalconRepairRouteClient`, `FalconRepairRouteClient`) needs **Host groups: Write** and **Sensor update
   policies: Write** on the API client, which Shane grants in the Falcon console himself; Claude never handles the secret. A 403 is a
   `FalconScopeMissingException` naming the scope in words, kept as the route's error and shown by `GET /api/admin/falcon-repair-route-scopes`
-  (for the Falcon settings screen). **Not confirmed against a live tenant**: the paths, bodies and field names (`sensor_version`,
-  `uninstall_protection`, `device_policies.sensor_update`) are from Falcon's documentation, and every test uses synthetic answers.
+  (for the Falcon settings screen). **Not confirmed against a live tenant**: the paths, bodies and field names are from Falcon's documentation, and every test uses
+  synthetic answers. **The policy's setting is `build`**, not `sensor_version` (Falcon's docs and its Terraform and Ansible providers name `build`), taken from the third part of the sensor's
+  reported version (`7.18.17106.0` is `17106`; `SensorBuild`); whether a bare number is accepted, rather than the tagged form its docs show (`20008|n-1|tagged|1`), is for the first real run.
+  **The reinstall job's version is the sensor's own four-part string** (`7.18.17106.0`), not the three-part form the install policy pins (`7.18.17106`), and nothing has shown the Sensor Download
+  filter accepts it: **unverified, check on the first real run** (a failure there ends as an alert, not silently).
+  **Precedence** is changed only after the combined policy list (`/policy/combined/sensor-update/v2`) is checked to be in `precedence` order, with the platform default left out of the
+  PATCH; the order is read back afterwards, and either mismatch is a `FalconPrecedenceException` that fails a route still in `Requested` at once (a `FalconRepairFatalException`, as a missing scope is).
 - **Protection off** is when Falcon reports the temporary policy applied to the device, **or** `uninstall_protection` `DISABLED`:
   the second PC done by hand showed `applied=false` while protection was already off. Limit one hour.
 - **The uninstall** is a log collection carrying only the `falcon-uninstall` action (`LogCollection.FalconUninstallAction`), asked for
   once protection is off, and read back from the upload's `hardware.actions`. `done` moves the route on (and alerts); `deferred` or a collection
   nobody answered is asked again inside the 24 hours after protection went off (the PC may be switched off); anything else fails the route.
-- **When the repair has finished is a guess, and says so.** The server is not told when a repair install ends, so `Repairing` ends
-  at the first restart after the uninstall (`Host.LastBootUtc`), **never in the first hour** (`RepairMinimum`: a restart before setup
-  has started, which waits for mains power, must not bring Falcon back under it). Success or rollback, the next step is the same.
-  A better signal would be the agent reporting the repair install's stage; until then, three days (`RepairWithin`) is the limit.
+- **When the repair has finished is what the agent says** (IP-1342 review). `Repairing` ends when `windowsUpdateState.repairInstall` (`RepairInstallReport`, from the
+  agent's `repair_install::report`) shows an outcome, `repaired` or `gaveUp`, later than the uninstall. A restart is not used: one before setup has started (it waits for mains power) would have put
+  Falcon back under the repair. The 3-day limit (`RepairWithin`) stays, and past it the route fails, still putting Falcon back.
 - **The reinstall** is a `SecurityAgentInstallJob` made by `ForRepairRoute` at the version the PC had (`SensorVersionBefore`), with
   `BypassReason` set. It ignores the policy's `InstallsEnabled` kill switch and its pinned version, **and nothing else**:
   a server, maintenance, a removed host and an excluded host still stop it (`SecurityAgentInstallPlanner.WhyNot(..., repairRouteJob)`, at `next` and `claim`).
   While a route is open the planner makes no job of its own for the host. Installer fetch, caching and verification are the existing
   flow, and the route follows the job: `Verified` is the job's.
-- **A failed route still cleans up, and still puts Falcon back** when it had already been uninstalled (a limit passed, the repair gave up).
-  A clean-up Falcon refuses is retried every pass, and the route stays open meanwhile.
+- **A failed route still cleans up, and still puts Falcon back** when it had already been uninstalled (a limit passed, the repair gave up), and is watched until it is back (`WatchReinstallAsync`):
+  an alert, at most once a day, when the reinstall job Failed or PrechecksFailed or is still not Verified after 3 days. A clean-up Falcon refuses is retried every pass, and the route stays open meanwhile.
 - **Alerts** go to the CVE alert webhook (else the investigation one) when Falcon is uninstalled, when it is verified back, and when a
   route fails after the uninstall. Every state change is a `FalconRepairRoute` host event.
 - **Autonomy:** a PC with an open route is listed under the cause `falcon-repair` (`AutonomyCauseAnalyzer.FalconRepair`, `PatchNowEligible` false), while it is open only. `AutonomyInputs.LoadAsync`

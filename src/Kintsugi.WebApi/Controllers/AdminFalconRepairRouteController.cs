@@ -33,6 +33,13 @@ public class AdminFalconRepairRouteController : ControllerBase
     public async Task<ActionResult<FalconRepairRouteDto>> Start(Guid id, CancellationToken cancellationToken) =>
         Ok(await _sender.Send(new RequestFalconRepairRouteCommand(id, AdminRemoteControlController.DescribeRequester(User)), cancellationToken));
 
+    /// <summary>Stops the route on this PC. It then cleans up on the next pass; CrowdStrike is put back if it had been removed.</summary>
+    [HttpPost("api/admin/hosts/{id:guid}/falcon-repair-route/cancel")]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    public async Task<ActionResult<FalconRepairRouteDto>> Cancel(Guid id, CancellationToken cancellationToken) =>
+        Ok(await _sender.Send(new CancelFalconRepairRouteCommand(id, AdminRemoteControlController.DescribeRequester(User)), cancellationToken));
+
     /// <summary>The two Falcon scopes a route needs, and the last time Falcon said one was missing. For the Falcon settings screen.</summary>
     [HttpGet("api/admin/falcon-repair-route-scopes")]
     public async Task<ActionResult<FalconRepairScopesDto>> Scopes(CancellationToken cancellationToken) =>
