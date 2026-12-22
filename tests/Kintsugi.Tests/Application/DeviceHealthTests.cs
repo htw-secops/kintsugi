@@ -270,6 +270,9 @@ public class DeviceHealthOnTheAutonomyPageTests
     private readonly Mock<IHostEventRepository> _events = new();
     private readonly Mock<IPatchFailureRepository> _failures = new();
     private readonly Mock<IUpgradePathRepository> _paths = new();
+    private readonly Mock<IHostUpdateDownloadRepository> _downloads = new();
+    private readonly Mock<IForcedPatchRunRepository> _forcedRuns = new();
+    private readonly Mock<IWindowsPatchBaselineRepository> _baselines = new();
     private readonly Mock<IKpiSnapshotRepository> _snapshots = new();
     private readonly Mock<IAiUsageRepository> _aiUsage = new();
 
@@ -281,9 +284,12 @@ public class DeviceHealthOnTheAutonomyPageTests
         _events.Setup(r => r.GetOldestEventUtcAsync(It.IsAny<CancellationToken>())).ReturnsAsync((DateTimeOffset?)null);
         _failures.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync([]);
         _paths.Setup(r => r.GetInstallationPatchStatusesAsync(It.IsAny<CancellationToken>())).ReturnsAsync([]);
+        _downloads.Setup(r => r.GetBlockedAsync(It.IsAny<CancellationToken>())).ReturnsAsync([]);
+        _forcedRuns.Setup(r => r.GetUnexpiredAsync(It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>())).ReturnsAsync([]);
+        _baselines.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync([]);
         _snapshots.Setup(r => r.GetSinceAsync(It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>())).ReturnsAsync([]);
         _aiUsage.Setup(r => r.GetSinceAsync(It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>())).ReturnsAsync([]);
-        return new GetAutonomyQueryHandler(_hosts.Object, _events.Object, _failures.Object, _paths.Object, _snapshots.Object, _aiUsage.Object);
+        return new GetAutonomyQueryHandler(_hosts.Object, _events.Object, _failures.Object, _paths.Object, _downloads.Object, _forcedRuns.Object, _baselines.Object, _snapshots.Object, _aiUsage.Object);
     }
 
     private void GivenHealth(params HealthEventRecord[] events) =>
