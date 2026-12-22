@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "improved",
+      "text": "A restart now happens at the restart deadline itself: the final warning and the countdown run in the minutes before it, instead of the countdown starting at the deadline. With a 1-hour deadline, a 30-minute warning and a 5-minute countdown, a PC restarts one hour after its updates finish."
+    }
+  ]
+}
