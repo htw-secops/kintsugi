@@ -14,8 +14,10 @@
 //!    there is no scheduled task here. It gets [`UNINSTALL_BUDGET`], and the bounded runner kills its tree after that.
 //! 3. **`CSAgent` must be gone** afterwards, else the action fails: the repair would roll back on the same driver.
 //! 4. **The repair install is armed again** exactly as a `repair-install` request does ([`crate::repair_install::request`]).
-//! 5. **When Falcon is reported ok again** and the flag still says [`FLAG_CONTENT`], [`after_probe`] deletes it, so the install
-//!    pass goes back to off, as it was put by hand on 22 Dec.
+//! 5. **When a fresh check finds Falcon ok again** and the flag still says [`FLAG_CONTENT`], [`after_probe`] deletes it, so the
+//!    install pass goes back to off, as it was put by hand on 22 Dec. "Fresh" is the point (IP-1342 review): the security-agent
+//!    check is cached for 55 minutes, so one made before the uninstall still says ok. The flag therefore carries the time the
+//!    uninstall finished (`uninstalled=<epoch>`), and only a check made after it, with `CSAgent` actually present, counts.
 //!
 //! Nothing here switches uninstall protection off: that is a Falcon-console setting the server changes, through the API, for
 //! one host. With protection on, the uninstaller refuses and the action fails with its log's last lines.
@@ -25,8 +27,10 @@ use std::time::Duration;
 
 use crate::{config, logging};
 
-/// What the flag file holds while a repair route owns it.
+/// What the flag file's first line says while a repair route owns it. A second line, `uninstalled=<epoch seconds>`, is added when
+/// the uninstall has finished ([`stamp_uninstalled`]).
 pub const FLAG_CONTENT: &str = "falcon-repair-route";
+const UNINSTALLED_KEY: &str = "uninstalled=";
 /// The uninstaller's time limit. Falcon's own takes a minute or two; the rest is for a PC that is busy.
 pub const UNINSTALL_BUDGET: Duration = Duration::from_secs(15 * 60);
 /// How many of the uninstaller's last log lines go into the report.
@@ -105,9 +109,30 @@ pub fn write_flag(path: &Path) -> std::io::Result<bool> {
     }
 }
 
-/// Whether the flag is there and says it is the repair route's.
+/// Whether the flag is there and its first line says it is the repair route's.
 pub fn flag_is_ours(path: &Path) -> bool {
-    std::fs::read_to_string(path).is_ok_and(|text| text.trim() == FLAG_CONTENT)
+    std::fs::read_to_string(path).is_ok_and(|text| text.lines().next().is_some_and(|line| line.trim() == FLAG_CONTENT))
+}
+
+/// Adds the time the uninstall finished to the flag, when it is the route's. False when it is not (an administrator's flag is not touched).
+pub fn stamp_uninstalled(path: &Path, epoch: u64) -> bool {
+    flag_is_ours(path) && std::fs::write(path, format!("{FLAG_CONTENT}\n{UNINSTALLED_KEY}{epoch}\n")).is_ok()
+}
+
+/// When the uninstall finished, from the flag. None when the flag is not the route's or has no stamp: [`after_probe`] then waits.
+pub fn uninstalled_at(path: &Path) -> Option<u64> {
+    if !flag_is_ours(path) {
+        return None;
+    }
+    std::fs::read_to_string(path).ok()?.lines().find_map(|line| line.trim().strip_prefix(UNINSTALLED_KEY)?.trim().parse().ok())
+}
+
+/// Whether a security-agent check that says Falcon is ok may end the route's hold on the install switch: it must have been made
+/// after the uninstall finished, or it is the 55-minute cache still describing the PC as it was.
+pub fn check_ends_the_hold(checked_at_rfc3339: &str, uninstalled_epoch: u64, falcon_present: bool) -> bool {
+    use time::format_description::well_known::Rfc3339;
+    falcon_present
+        && time::OffsetDateTime::parse(checked_at_rfc3339, &Rfc3339).is_ok_and(|checked| checked.unix_timestamp() > i64::try_from(uninstalled_epoch).unwrap_or(i64::MAX))
 }
 
 /// Deletes the flag when it is the repair route's. True when it did.
@@ -115,13 +140,61 @@ pub fn clear_flag_if_ours(path: &Path) -> bool {
     flag_is_ours(path) && std::fs::remove_file(path).is_ok()
 }
 
-/// What the service calls after each security-agent probe: Falcon reported ok again ends the route's hold on the install
-/// switch. Anything else leaves the flag, so the reinstall job still runs.
+/// What the service calls after each security-agent report: a **fresh** check that finds Falcon ok again ends the route's hold on the
+/// install switch. Anything else leaves the flag, so the reinstall job still runs. Fresh means made after the uninstall finished
+/// ([`check_ends_the_hold`]) and with `CSAgent` really present, so neither the 55-minute cache nor a half-finished uninstall can delete it.
 pub fn after_probe(entries: &[crate::security_agents::Entry]) {
-    let ok = entries.iter().any(|entry| entry.provider == crate::install_security_agent::PROVIDER && entry.status == crate::security_agents::Status::Ok);
-    if ok && clear_flag_if_ours(&config::security_install_flag_path()) {
+    let flag = config::security_install_flag_path();
+    let Some(uninstalled) = uninstalled_at(&flag) else {
+        return;
+    };
+    let ok = entries.iter().any(|entry| {
+        entry.provider == crate::install_security_agent::PROVIDER
+            && entry.status == crate::security_agents::Status::Ok
+            && check_ends_the_hold(&entry.checked_at, uninstalled, csagent_present())
+    });
+    if ok && clear_flag_if_ours(&flag) {
         logging::info("falcon repair route: Falcon is back, so the per-device security install switch is off again");
     }
+}
+
+/// Whether `canonical` (already resolved by the file system) is `<root>\<one folder>\FalconSensor_Windows.x64.exe`: the vendor's file
+/// directly inside a bundle folder of the machine's own `Package Cache`, and nowhere else. `root` is `%ProgramData%\Package Cache`
+/// resolved the same way. Pure, so the rule is tested without a disk.
+pub fn is_in_package_cache(canonical: &Path, root: &Path) -> bool {
+    let name_ok = canonical.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(UNINSTALLER_FILE));
+    let bundle = canonical.parent();
+    name_ok && bundle.and_then(Path::parent).is_some_and(|parent| parent == root) && bundle.is_some_and(|b| b != root)
+}
+
+/// The path Falcon's uninstaller will be run from, or why not. The registry value only *names* it (HKLM, admin-writable, but
+/// the service runs this as SYSTEM): it is resolved, must be inside **this machine's** `%ProgramData%\Package Cache` (not
+/// `%LOCALAPPDATA%\Package Cache`, which a user can write), must not be or sit behind a link or junction, and must carry a valid
+/// CrowdStrike signature, all checked right before it runs (IP-1342 review).
+fn validated_uninstaller(named: &Path) -> Result<PathBuf, String> {
+    let program_data = std::env::var("ProgramData").ok().filter(|v| !v.trim().is_empty()).unwrap_or_else(|| r"C:\ProgramData".to_string());
+    let root = std::fs::canonicalize(Path::new(&program_data).join("Package Cache")).map_err(|_| "this PC has no Package Cache folder".to_string())?;
+    let canonical = std::fs::canonicalize(named).map_err(|_| "Falcon's cached uninstaller is named in Add/Remove Programs but is not on the disk".to_string())?;
+    if !canonical.is_file() {
+        return Err("Falcon's cached uninstaller is not a file".to_string());
+    }
+    if !is_in_package_cache(&canonical, &root) {
+        return Err("Falcon's uninstaller is not in this PC's Package Cache, so Kintsugi will not run it".to_string());
+    }
+    for path in [canonical.as_path(), canonical.parent().unwrap_or(&canonical)] {
+        if is_reparse_point(path) {
+            return Err("Falcon's uninstaller or its folder is a link, so Kintsugi will not run it".to_string());
+        }
+    }
+    crate::security_install::crowdstrike_signature_ok(&canonical).map_err(|why| format!("Falcon's uninstaller is not signed by CrowdStrike: {why}"))?;
+    Ok(canonical)
+}
+
+/// A symbolic link, junction or other reparse point (FILE_ATTRIBUTE_REPARSE_POINT). Unreadable counts as one.
+fn is_reparse_point(path: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const REPARSE_POINT: u32 = 0x400;
+    std::fs::symlink_metadata(path).map_or(true, |m| m.file_attributes() & REPARSE_POINT != 0)
 }
 
 fn read_arp() -> Vec<ArpEntry> {
@@ -159,9 +232,10 @@ pub fn run() -> (&'static str, String) {
     let Some(uninstaller) = uninstaller else {
         return ("skipped", "Falcon is installed but its Add/Remove Programs entry names no cached uninstaller, so Kintsugi cannot run it.".to_string());
     };
-    if !uninstaller.is_file() {
-        return ("skipped", "Falcon's cached uninstaller is named in Add/Remove Programs but is not on the disk.".to_string());
-    }
+    let uninstaller = match validated_uninstaller(&uninstaller) {
+        Ok(path) => path,
+        Err(why) => return ("skipped", why),
+    };
     let flag = config::security_install_flag_path();
     match write_flag(&flag) {
         Ok(true) => logging::info("falcon repair route: the per-device security install switch is on until Falcon is back"),
@@ -185,6 +259,8 @@ pub fn run() -> (&'static str, String) {
     if csagent_present() {
         return ("failed", format!("Falcon's uninstaller exited with code {code} but the CSAgent service is still there. Its log: {tail}"));
     }
+    // From here the security-agent check must be newer than this, or `after_probe` would take the cache's old "ok" for Falcon back.
+    stamp_uninstalled(&flag, crate::repair_install::now_epoch());
     // Armed exactly as a `repair-install` request does; one already wanted or running is the step under way.
     let armed = match crate::repair_install::request() {
         Ok(()) => "The repair install is wanted again.".to_string(),
@@ -249,6 +325,51 @@ mod tests {
         wide.extend("one\r\ntwo\r\n".encode_utf16().flat_map(u16::to_le_bytes));
         assert_eq!(log_tail(&wide, 20), "one | two");
         assert_eq!(log_tail(b"", 20), "");
+    }
+
+    #[test]
+    fn only_the_vendors_file_in_a_bundle_folder_of_the_machines_package_cache_is_in_it() {
+        let root = Path::new(r"C:\ProgramData\Package Cache");
+        let ok = Path::new(r"C:\ProgramData\Package Cache\{3f2a1c9e}\FalconSensor_Windows.x64.exe");
+        assert!(is_in_package_cache(ok, root));
+        assert!(is_in_package_cache(Path::new(r"C:\ProgramData\Package Cache\{x}\falconsensor_windows.x64.EXE"), root));
+        // A user's own Package Cache, another drive, the folder itself, a deeper folder, the wrong file: none.
+        assert!(!is_in_package_cache(Path::new(r"C:\Users\a\AppData\Local\Package Cache\{x}\FalconSensor_Windows.x64.exe"), root));
+        assert!(!is_in_package_cache(Path::new(r"D:\ProgramData\Package Cache\{x}\FalconSensor_Windows.x64.exe"), root));
+        assert!(!is_in_package_cache(Path::new(r"C:\ProgramData\Package Cache\FalconSensor_Windows.x64.exe"), root));
+        assert!(!is_in_package_cache(Path::new(r"C:\ProgramData\Package Cache\{x}\sub\FalconSensor_Windows.x64.exe"), root));
+        assert!(!is_in_package_cache(Path::new(r"C:\ProgramData\Package Cache\{x}\other.exe"), root));
+    }
+
+    #[test]
+    fn a_check_made_before_the_uninstall_never_ends_the_hold() {
+        let uninstalled = 1_766_000_000; // 2025-12-17T19:33:20Z
+        assert!(!check_ends_the_hold("2025-12-17T19:30:00Z", uninstalled, true), "the 55-minute cache, made before");
+        assert!(!check_ends_the_hold("2025-12-17T19:33:20Z", uninstalled, true), "not strictly after");
+        assert!(check_ends_the_hold("2025-12-17T19:40:00Z", uninstalled, true));
+        assert!(!check_ends_the_hold("2025-12-17T19:40:00Z", uninstalled, false), "CSAgent must really be there");
+        assert!(!check_ends_the_hold("yesterday", uninstalled, true), "an unreadable time is not fresh");
+    }
+
+    #[test]
+    fn the_flag_carries_the_uninstall_time_and_only_a_stamped_routes_flag_can_be_cleared_by_a_probe() {
+        let folder = std::env::temp_dir().join(format!("kintsugi-falcon-stamp-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let flag = folder.join("security-agent-install-enabled");
+
+        assert_eq!(uninstalled_at(&flag), None);
+        assert!(!stamp_uninstalled(&flag, 5), "no flag, nothing to stamp");
+        assert!(write_flag(&flag).unwrap());
+        assert_eq!(uninstalled_at(&flag), None, "before the uninstall has finished, a probe waits");
+        assert!(stamp_uninstalled(&flag, 1_766_000_000));
+        assert!(flag_is_ours(&flag), "the stamp does not make it someone else's");
+        assert_eq!(uninstalled_at(&flag), Some(1_766_000_000));
+
+        std::fs::write(&flag, "uninstalled=5\n").unwrap();
+        assert_eq!(uninstalled_at(&flag), None, "an administrator's flag is never the route's");
+        assert!(!stamp_uninstalled(&flag, 9));
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]

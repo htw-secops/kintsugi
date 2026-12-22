@@ -1400,9 +1400,13 @@ with Falcon off the PC, then Kintsugi's own security-agent install puts Falcon b
 PC starts it**; the agent never decides. Done by hand for two PCs on 21 and 22 Dec 2026 (IP-1273), and this is that route.
 
 - **Falcon's own cached uninstaller, as a direct child of the service.** `pick_uninstaller` reads the CrowdStrike Windows
-  Sensor's Add/Remove Programs entry (both HKLM views) and takes `BundleCachePath`, else the program in `UninstallString`,
-  **only if it is `FalconSensor_Windows.x64.exe` directly inside a folder of `Package Cache`** with no `..`: the service
-  runs it as SYSTEM, so a registry value naming anything else is never run. It runs `/uninstall /quiet /norestart /log
+  Sensor's Add/Remove Programs entry (both HKLM views) and takes `BundleCachePath`, else the program in `UninstallString`, but
+  the registry only *names* a file and the service runs it as SYSTEM, so `validated_uninstaller` checks it again right before
+  it runs (IP-1342 review): it is resolved (`canonicalize`), must be `FalconSensor_Windows.x64.exe` directly inside a bundle folder
+  of **this machine's `%ProgramData%\Package Cache`** (`is_in_package_cache`; a user's `%LOCALAPPDATA%\Package Cache` or another drive is
+  refused), neither it nor its folder may be a link, junction or other reparse point, and Windows must report a valid
+  **CrowdStrike, Inc.** Authenticode signature on it (`security_install::crowdstrike_signature_ok`, the check the downloaded installer
+  already gets). Any failure is `skipped` with the reason, and nothing runs. It then runs `/uninstall /quiet /norestart /log
   <falcon-uninstall.log in the state directory>` through `upgrade::run_bounded` (15 minutes, tree killed on timeout). **Not
   a scheduled task**: from Task Scheduler it failed 0x80070005, and on battery a scheduled task never started (IP-1273
   items 25, 26). IP-1336's job object was not merged when this was written; move to it when it is.
@@ -1413,11 +1417,20 @@ PC starts it**; the agent never decides. Done by hand for two PCs on 21 and 22 D
   fine). `skipped`: a server, Windows setup running, Falcon not installed, no uninstall entry, installer not on the disk.
 - **The per-device security-install flag** (`security-agent-install-enabled`) is written with `falcon-repair-route` before
   the uninstaller runs, so the install pass will run the reinstall job the server queues. **Only when absent**: an
-  administrator's own flag is left as it is. `falcon_uninstall::after_probe`, called after each security-agent report,
-  deletes the flag when Falcon reports ok again and the flag still says `falcon-repair-route`, so the install pass goes
-  back to off as it was by hand on 22 Dec.
+  administrator's own flag is left as it is. When the uninstall has finished the flag gains a second line,
+  `uninstalled=<epoch>` (`stamp_uninstalled`). `falcon_uninstall::after_probe`, called after each security-agent report, deletes
+  the flag only on a **fresh** check: one whose `checked_at` is after that stamp, that says Falcon is ok, with the `CSAgent`
+  service key really present (`check_ends_the_hold`). **Why:** the security-agent check is cached for 55 minutes, so a check made
+  before the uninstall still said ok and deleted the flag in the same cycle as the uninstall, and the reinstall job was never asked for
+  (IP-1342 review). A flag with no stamp is left alone. After that the install pass goes back to off, as it was by hand on 22 Dec.
 - **The rollback report already names the driver**: `rollback_reason` says "setup could not copy CrowdStrike\CSBoot.sys
   into the new Windows" with "setup result 0xC1900101-0x20017", which is what the server matches to offer the button.
+- **The repair install's outcome is reported, for the server** (`repair_install::report`, `windowsUpdateState.repairInstall`):
+  `{stage: idle|wanted|running|staged, outcome: repaired|gaveUp, outcomeUtc}`, in the check-in's existing `windowsUpdateState`, no new
+  route. `repaired` is the restart that showed `InstallDate` moved; `gaveUp` is a rollback, a setup refusal, a failed copy or every medium
+  on offer already tried (said once per request, so its time stays the first). Only a repair's, never an upgrade's. The route
+  waits on it before Falcon goes back, instead of guessing from a restart. Pinned by `the_repair_install_goes_under_the_name_the_server_reads`
+  here and `RepairInstallReportTests` on the server.
 - Tests: the ARP pick (`the_sensors_cached_uninstaller_is_picked_from_its_entry`, `nothing_but_falcons_installer_...`),
   the command line, the log tail and the flag round trip. **The uninstall itself has not run against a real sensor from
   here**; `hardware_check`'s Fake covers the action's wiring.
