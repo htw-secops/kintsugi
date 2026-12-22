@@ -1268,6 +1268,17 @@ names it. `HostVendorVerdictReader` turns the rows into what the screens show, c
   in the list, never Patch-now eligible, and left out of the page's totals and shares so no patching figure moves. Report
   only: nothing runs a release upgrade.
 
+**What needs the package.** The check-in answer (`POST /api/host`, `CreateHostResult.ExplainPackages`, read by the Linux agent's
+`RegisterHostResponse.explain_packages`) names up to ten source packages with a KEV or critical finding on this host, KEV
+first, then score: read from the stored OSV matches (`GetHostPackageFindingsAsync`), so it asks OSV and NVD nothing. It rides an
+existing response and no new agent route, so `nginx/default.conf` is untouched. The agent answers on the package report it sends
+straight after (`POST /api/applications`, `RegisterApplicationsCommand.PackageDependants`, source → dependants, at most 50):
+`RegisterApplicationsCommandValidator` holds every key and name to a Debian package name and refuses more than ten packages or fifty
+dependants. `host_package_dependants` (host, source package, `text[]`, reported time) is **replaced as the host's whole set** by a
+report that carries the field and left alone by one that does not, so an older agent or a failed `apt-cache` never erases an answer.
+`HostExploitedItemDto.NeededBy` reads it for a package finding only, by source package. Names only: display, never an input to
+matching, scoring or anything an agent runs.
+
 **The Linux re-check.** A device's counts are derived at read time from installed packages × assessments (the Hosts screen's CVE
 columns, `GetPackageCveMatchesAsync` joined to `GetHostPackageTriplesAsync`), so nothing is stored per host to recompute; what
 lagged was the assessment of the *new* package versions a patch run installs, which waited for the next pass.

@@ -883,6 +883,7 @@ class _KevSectionState extends State<_KevSection> {
                       if (item.vendorVerdict!.noVendorFix)
                         const HintText('No fix available from the vendor: a patch run cannot clear this.'),
                     ],
+                    if (item.neededByLine() case final needed?) HintText(needed),
                     if (item.detectedUtc != null)
                       HintText('First detected on this device ${DateFormat('d MMM yyyy HH:mm').format(item.detectedUtc!.toLocal())}'),
                     HintText(_exploitedListing(item)),

@@ -979,7 +979,7 @@ A distribution-package count has no host rows (it is counted by package triple),
 on a CVE Reporting finding (`VendorStatus`, one line per LTS release and source package, shown under "Affected") and as
 `vendorVerdict` on a device's known-exploited row (`HostExploited`, `host_exploited_mapper.dart`), with its own wording in `line`:
 the client never works a verdict out. `noVendorFix` adds "no fix available from the vendor" so a deferred or ignored CVE is not read
-as a failed patch run. A device's `releaseUpgrade` ("Release upgrade needed") shows at the top of its known-exploited section, and a
+as a failed patch run. A device's package finding also reads "Needed by: gnome-shell, gjs (+12)" from `neededBy` (`HostExploitedItem.neededByLine`: the first three names and a count; no answer and an empty one say nothing, because neither shows that nothing needs it). A device's `releaseUpgrade` ("Release upgrade needed") shows at the top of its known-exploited section, and a
 `notAffected` row stays listed but is not counted in the CISA KEV badge. The Autonomy page's `ReleaseUpgrade` cause is report only:
 `patchNowConnected`/`patchNowOffline` are 0, so it has no Patch now.
 
