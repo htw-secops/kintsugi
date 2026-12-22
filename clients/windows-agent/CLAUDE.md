@@ -1196,7 +1196,7 @@ cleared on mains or when nothing waits), and the feature upgrade's repair, which
 (`battery_notice::note_held`). The card rides on the tray's poll like the Downloads warning, as `restart_watch::answer`'s
 third notice after the memory test and the clean-up: the service decides (`should_show`, pure: the hold at least 60
 minutes old, somebody signed in, the device's **local time 08:00 to 18:00**, none in the last 4 hours, `battery_notice_at`),
-and the tray only draws it, so a request from the tray side is a prompt, never an instruction. **It does not show while the Downloads warning's card is up unanswered** (`disk_cleanup::warning_awaits_answer`): `NoticeAnswered` names no notice, so one OK would start the hour before that person's Downloads is emptied. It also asks whether the
+and the tray only draws it, so a request from the tray side is a prompt, never an instruction. **It does not show while the Downloads warning's card is up unanswered** (`disk_cleanup::warning_awaits_answer`). And the tray now says which card was answered (`notice-answered:downloads` / `notice-answered:plug-in`, the kind taken from the notice it drew, `restart_prompt::NoticeKind`), so only the Downloads warning's OK calls `disk_cleanup::note_answered` whichever card came first. A bare `notice-answered` from a tray still on the build before kinds counts as the Downloads warning, as it always did; the plug-in card also waits while that warning is unanswered, since an old tray cannot say which it answered. It also asks whether the
 PC is still on battery, since the hold is only refreshed hourly. Title "Plug in your laptop", one OK button, 50 minutes
 up; a tray too old to draw it shows the same words as a balloon. Never on a server. `agent.exe --preview-popups` shows it.
 

@@ -684,6 +684,7 @@ fn notice() -> crate::restart_prompt::Notice {
             warning: NOTICE_WARNING.to_string(),
             open_downloads: true,
         }),
+        kind: Some(crate::restart_prompt::NoticeKind::Downloads),
     }
 }
 

@@ -675,7 +675,7 @@ pub fn answer_with(
             Reply { view: PromptView::None, message: Some(format!("OK. We will remind you {when}.")), notice: None, installing: false, update: None }
         }
         // Handled by `answer` before it gets here.
-        Command::NoticeAnswered => nothing,
+        Command::NoticeAnswered(_) => nothing,
         Command::Busy => {
             let state = saved.state.as_mut().expect("a cycle is open (checked above)");
             let message = match policy.request_busy_extension(state, now) {
@@ -727,9 +727,12 @@ pub fn answer(body: &str) -> String {
     let _state = STATE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let nothing = || serde_json::to_string(&Reply { view: PromptView::None, message: None, notice: None, installing: false, update: None }).unwrap_or_default();
     let Some((command, presenting)) = restart_prompt::parse_request(body) else { return nothing() };
-    // Not a restart choice: the person answered the Downloads warning's card, whatever the restart prompts are doing.
-    if command == Command::NoticeAnswered {
-        crate::disk_cleanup::note_answered();
+    // Not a restart choice: the person answered a notice's card, whatever the restart prompts are doing. Only the Downloads
+    // warning's answer is the disk clean-up's; another card's OK must not start the hour before somebody's files are deleted.
+    if let Command::NoticeAnswered(kind) = command {
+        if answer_starts_downloads_hour(kind) {
+            crate::disk_cleanup::note_answered();
+        }
         return nothing();
     }
     let mut reply = Reply { view: PromptView::None, message: None, notice: None, installing: false, update: None };
@@ -820,6 +823,12 @@ fn call_in_progress(now: i64) -> bool {
 pub fn user_is_busy() -> bool {
     let now = now_epoch();
     call_in_progress(now) || PRESENTING_UNTIL.load(Ordering::SeqCst) > now
+}
+
+/// Whether an answered card of this kind is the Downloads warning's.
+/// A bare answer (`None`) is a tray from before kinds, whose only card was that warning's.
+pub(crate) fn answer_starts_downloads_hour(kind: Option<restart_prompt::NoticeKind>) -> bool {
+    matches!(kind, None | Some(restart_prompt::NoticeKind::Downloads))
 }
 
 /// The device's own clock, in minutes since local midnight.
@@ -994,6 +1003,16 @@ pub fn tick() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_the_downloads_warnings_answer_starts_its_hour() {
+        use crate::restart_prompt::NoticeKind;
+        assert!(answer_starts_downloads_hour(Some(NoticeKind::Downloads)));
+        // A tray from before kinds sends the bare word, and only ever drew that card.
+        assert!(answer_starts_downloads_hour(None));
+        // The plug-in card's OK must not start the hour before somebody's Downloads is emptied.
+        assert!(!answer_starts_downloads_hour(Some(NoticeKind::PlugIn)));
+    }
+
     use super::*;
     use crate::restart_policy::Method;
 

@@ -148,6 +148,7 @@ pub(crate) fn notice() -> crate::restart_prompt::Notice {
             warning: ACTION.to_string(),
             open_downloads: false,
         }),
+        kind: Some(crate::restart_prompt::NoticeKind::PlugIn),
     }
 }
 
