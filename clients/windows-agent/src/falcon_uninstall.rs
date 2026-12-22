@@ -43,12 +43,13 @@ pub struct ArpEntry {
     pub bundle_cache_path: String,
 }
 
-/// The first quoted token of an uninstall string, or its first word when there are no quotes.
+/// The first quoted token of an uninstall string, or, with no quotes, everything up to the first `.exe`.
 fn program_of(uninstall_string: &str) -> &str {
     let text = uninstall_string.trim();
     match text.strip_prefix('"') {
         Some(rest) => rest.split('"').next().unwrap_or_default(),
-        None => text.split_whitespace().next().unwrap_or_default(),
+        // Unquoted, the path may hold spaces ("Package Cache"): it ends at the first ".exe".
+        None => text.to_ascii_lowercase().find(".exe").map_or_else(|| text.split_whitespace().next().unwrap_or_default(), |at| &text[..at + 4]),
     }
 }
 
