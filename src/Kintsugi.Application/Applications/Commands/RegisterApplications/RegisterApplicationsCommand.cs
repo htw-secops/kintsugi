@@ -27,6 +27,9 @@ namespace Kintsugi.Application.Applications.Commands.RegisterApplications;
 /// rather than a flag. Reporting it does not make apt or dnf a package manager this system
 /// patches through; that decision is unchanged and is about something else entirely.
 /// </remarks>
+/// <param name="PackageDependants">The Linux agent's answer to <c>CreateHostResult.ExplainPackages</c> (IP-1341): for each
+/// source package asked about, the installed packages that depend on it, at most 50 each. Package names only. Absent
+/// leaves what is stored alone; present replaces this host's whole set. Display only: never matching, scoring or a script.</param>
 /// <param name="RecentUserProfileInventory">Optional evidence from unloaded Windows profiles, never an installation list.</param>
 /// <param name="ApplicationPublishers">Optional Windows installer evidence for exact versions and scopes.</param>
 /// <param name="WindowsPackageInventory">Optional Windows package families, other signed user versions
@@ -41,7 +44,8 @@ public record RegisterApplicationsCommand(
     bool? AllUserProfilesScanned = null,
     RecentUserProfileInventory? RecentUserProfileInventory = null,
     IReadOnlyList<ApplicationPublisher>? ApplicationPublishers = null,
-    WindowsPackageInventory? WindowsPackageInventory = null)
+    WindowsPackageInventory? WindowsPackageInventory = null,
+    IReadOnlyDictionary<string, IReadOnlyList<string>>? PackageDependants = null)
     : IRequest<RegisterApplicationsResult>, IAgentScopedRequest;
 
 public sealed record ApplicationPublisher(string Name, string Version, bool? PerUser, string Publisher);

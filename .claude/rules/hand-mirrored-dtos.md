@@ -31,6 +31,11 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   `timer|wake|networkChange`, `ok|deviceLocationOff|serviceDisabled|accessDenied|noFix|error`), never ordinals: the C# enums are
   `LocationSource`, `LocationTrigger` and `LocationStatus`, read leniently (an unknown word maps to `unknown` / `timer` / `error`).
   The answer is `{accepted, skipped, location}`. An agent that predates `location` on the check-in answer ignores it.
+- **`CreateHostResult.ExplainPackages` and `RegisterApplicationsCommand.PackageDependants`** (IP-1341) are mirrored by the Linux agent only
+  (`RegisterHostResponse.explain_packages`, `RegisterApplicationsRequest.package_dependants`); the other agents ignore the first and never
+  send the second, which is why both are optional. `MaxExplainedPackages` (10) and `HostPackageDependants.MaxDependants` (50) on the server
+  are `MAX_EXPLAINED_PACKAGES` and `MAX_DEPENDANTS` in `package_dependants.rs`; raise the server's first. The admin UI reads the answer as
+  `HostExploitedItem.neededBy` in `host_exploited_mapper.dart`, and Ubuntu's verdict (`vendorVerdict`, `releaseUpgrade`) the same way.
 - Rust request/response structs mirror C# command/DTO shapes by hand with explicit `serde(rename)`
   — changing a command's JSON shape means changing the matching struct in **all three** agents.
 - **`RegisterHostResponse` reads `suggestedCheckInMinute` and `removalRequested` at the top level of

@@ -157,6 +157,7 @@ public static class DependencyInjection
         services.AddScoped<IVulnerabilitySettingsProvider, VulnerabilitySettingsProvider>();
         services.AddScoped<IVulnerabilityRepository, VulnerabilityRepository>();
         services.AddScoped<IDistroCveStatusRepository, DistroCveStatusRepository>();
+        services.AddScoped<IHostPackageDependantsRepository, HostPackageDependantsRepository>();
         services.AddScoped<IInstalledPackageRepository, InstalledPackageRepository>();
         services.AddSingleton<IAgentPackageStorage, AgentPackageFileStorage>();
         services.AddSingleton<IAgentPackageArchiveRewriter, AgentPackageArchiveRewriter>();
