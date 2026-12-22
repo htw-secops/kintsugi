@@ -3857,8 +3857,11 @@ regex, `[RequireAgentIdentity]`); the wire is hand-mirrored in each agent's `ins
   region (<host>). Set the API address on Settings > CrowdStrike to https://<host>." (the host only when the `Location`
   header is a CrowdStrike API host, so a hostile redirect is never suggested), or, with no usable `Location`, "the API
   address is probably for the wrong cloud region (US-1, US-2, EU-1, US-GOV-1)". **A blank API address is not US-1 any
-  more:** `FalconApi.RootAsync` refuses it ("No Falcon API address is set"), the settings validator refuses an empty one
-  and `FalconSettings.Apply` refuses a configured connection without one. Every Falcon client (`FalconApi`, the install
+  more:** `FalconApi.RootAsync` refuses it ("No Falcon API address is set"; it and its other refusals are kept on
+  `LastError` but are plain `ExternalServiceException`s), and the settings validator and `FalconSettings.Apply` refuse an
+  empty one only while the integration is Enabled, so a blank row can still be switched off. Only `FalconConnectionException`
+  (HTTP status, redirect, unreachable, not JSON) counts as a failed pass or appears in the alert; "installer larger than the
+  limit" or "no installer at the pinned version" never do. Every Falcon client (`FalconApi`, the install
   provider, `FalconHostTagger`) records on the tracked `FalconSettings` row: any call that works clears `LastError` and sets
   `LastConnectedUtc`; any that fails sets `LastError` and `LastErrorUtc` (saved by the caller's next save). `next` still answers
   the agent "no job" when Falcon fails (the agent contract is unchanged), but now also puts the scrubbed words on the job

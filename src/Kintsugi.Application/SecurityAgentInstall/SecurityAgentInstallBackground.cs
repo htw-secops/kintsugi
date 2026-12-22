@@ -92,7 +92,10 @@ public class RunSecurityAgentInstallMaintenanceCommandHandler : IRequestHandler<
             }
             catch (ExternalServiceException ex)
             {
-                pass.Failure = InstallHandlerSupport.Scrub(ex.Message) ?? "Falcon could not be reached.";
+                if (ex is FalconConnectionException)
+                {
+                    pass.Failure = InstallHandlerSupport.Scrub(ex.Message) ?? "Falcon could not be reached.";
+                }
             }
         }
 
@@ -155,7 +158,7 @@ public class RunSecurityAgentInstallMaintenanceCommandHandler : IRequestHandler<
             {
                 _storage.Delete(SecurityInstallerStorage.Directory, name);
                 problems.Add($"{label} could not be fetched: {ex.Message}");
-                if (ex is ExternalServiceException)
+                if (ex is FalconConnectionException)
                 {
                     pass.Failure = InstallHandlerSupport.Scrub(ex.Message) ?? "Falcon could not be reached.";
                 }
@@ -203,7 +206,10 @@ public class RunSecurityAgentInstallMaintenanceCommandHandler : IRequestHandler<
                 catch (ExternalServiceException ex)
                 {
                     problems.Add($"Could not ask {job.Provider} whether a device is there: {ex.Message}");
-                    pass.Failure = InstallHandlerSupport.Scrub(ex.Message) ?? "Falcon could not be reached.";
+                    if (ex is FalconConnectionException)
+                    {
+                        pass.Failure = InstallHandlerSupport.Scrub(ex.Message) ?? "Falcon could not be reached.";
+                    }
                 }
             }
 

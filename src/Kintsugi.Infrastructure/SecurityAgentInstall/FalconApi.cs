@@ -24,11 +24,15 @@ internal static class FalconApi
         }
 
         // No default: a blank address used to mean US-1, and a tenant on another cloud region then got a redirect nothing explained.
-        var baseUrl = settings.ApiBaseUrl
-            ?? throw new ExternalServiceException("No Falcon API address is set, so nothing was sent. On Settings > CrowdStrike, enter the API address for your cloud region (US-1, US-2, EU-1 or US-GOV-1).");
+        // These are not connection failures (nothing was sent), but they are kept on the settings so the screen shows them.
+        if (settings.ApiBaseUrl is not { } baseUrl)
+        {
+            throw await RecordedAsync(settingsRepository, new ExternalServiceException("No Falcon API address is set, so nothing was sent. On Settings > CrowdStrike, enter the API address for your cloud region (US-1, US-2, EU-1 or US-GOV-1)."), cancellationToken);
+        }
+
         if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var root) || root.Scheme != Uri.UriSchemeHttps)
         {
-            throw new ExternalServiceException("The Falcon API base URL is not an absolute https:// URL, so nothing was sent.");
+            throw await RecordedAsync(settingsRepository, new ExternalServiceException("The Falcon API base URL is not an absolute https:// URL, so nothing was sent."), cancellationToken);
         }
 
         // Checked again here, not only when it is saved: the client secret, and the installer or tag change this API
@@ -36,7 +40,7 @@ internal static class FalconApi
         // would otherwise be used. Every Falcon client takes its address from here.
         return FalconSettings.IsCrowdStrikeApi(root)
             ? root
-            : throw new ExternalServiceException("The Falcon API base URL is not one of CrowdStrike's API hosts, so nothing was sent.");
+            : throw await RecordedAsync(settingsRepository, new ExternalServiceException("The Falcon API base URL is not one of CrowdStrike's API hosts, so nothing was sent."), cancellationToken);
     }
 
     public static async Task<string> TokenAsync(HttpClient http, IFalconSettingsRepository settingsRepository, Uri root, CancellationToken cancellationToken)
@@ -58,7 +62,7 @@ internal static class FalconApi
             var token = doc.RootElement.TryGetProperty("access_token", out var t) ? t.GetString() : null;
             if (string.IsNullOrEmpty(token))
             {
-                throw await RecordedAsync(settingsRepository, new ExternalServiceException("Falcon returned no access token."), cancellationToken);
+                throw await RecordedAsync(settingsRepository, new FalconConnectionException("Falcon returned no access token."), cancellationToken);
             }
 
             await ConnectedAsync(settingsRepository, cancellationToken);
@@ -85,7 +89,7 @@ internal static class FalconApi
         var message = response.StatusCode is HttpStatusCode.MovedPermanently or HttpStatusCode.Found or HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect
             ? RedirectMessage(response.Headers.Location)
             : Describe(response.StatusCode, hint);
-        return await RecordedAsync(settingsRepository, new ExternalServiceException(message), cancellationToken);
+        return await RecordedAsync(settingsRepository, new FalconConnectionException(message), cancellationToken);
     }
 
     public const string RegionList = "US-1, US-2, EU-1, US-GOV-1";
@@ -102,10 +106,10 @@ internal static class FalconApi
     }
 
     public static async Task<ExternalServiceException> UnreachableAsync(IFalconSettingsRepository settingsRepository, HttpRequestException ex, CancellationToken cancellationToken) =>
-        await RecordedAsync(settingsRepository, new ExternalServiceException($"Falcon could not be reached ({ex.HttpRequestError})."), cancellationToken);
+        await RecordedAsync(settingsRepository, new FalconConnectionException($"Falcon could not be reached ({ex.HttpRequestError})."), cancellationToken);
 
     public static async Task<ExternalServiceException> NotJsonAsync(IFalconSettingsRepository settingsRepository, CancellationToken cancellationToken) =>
-        await RecordedAsync(settingsRepository, new ExternalServiceException("Falcon answered with something that is not the expected JSON."), cancellationToken);
+        await RecordedAsync(settingsRepository, new FalconConnectionException("Falcon answered with something that is not the expected JSON."), cancellationToken);
 
     /// <summary>Any Falcon call that worked: the stored error is stale. Changes the tracked settings row; the caller's save keeps it.</summary>
     public static async Task ConnectedAsync(IFalconSettingsRepository settingsRepository, CancellationToken cancellationToken) =>
