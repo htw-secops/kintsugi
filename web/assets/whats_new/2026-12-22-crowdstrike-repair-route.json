@@ -2,11 +2,15 @@
   "changes": [
     {
       "kind": "new",
-      "text": "When a Windows repair install rolls back because of a CrowdStrike driver, Kintsugi can now take CrowdStrike off that one PC, run the repair again and put CrowdStrike back, all from one click by an administrator. Nothing ever starts it by itself. The button arrives on the device page in a later update; each step already shows on the device's Activity timeline."
+      "text": "When a Windows repair install rolls back because of a CrowdStrike driver, the device page now says \"Repair blocked by CrowdStrike\" with a button, \"Remove CrowdStrike for the repair\". One click on one PC takes CrowdStrike off it, runs the repair again and puts CrowdStrike back, and the page shows each step and any error. Nothing ever starts it by itself."
+    },
+    {
+      "kind": "new",
+      "text": "A PC with a repair route running is listed on Autonomy as \"CrowdStrike is being removed for a repair install\", and each step is on its Activity timeline."
     },
     {
       "kind": "improved",
-      "text": "The CrowdStrike API client needs two more permissions for this, Host groups: Write and Sensor update policies: Write. If one is missing, the route stops before it changes anything and says which."
+      "text": "The CrowdStrike settings screen now lists two more permissions the API client needs for this, Host groups: Write and Sensor update policies: Write. If one is missing, the route stops before it changes anything and says which."
     }
   ]
 }

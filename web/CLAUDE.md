@@ -408,6 +408,26 @@ copy. A changed address makes the server drop the stored secret (it was given fo
 not a number is refused in the form, because null means "keep the stored value" and would otherwise read as a save. What the sync found is on
 Vulnerabilities > CrowdStrike.
 
+## The CrowdStrike repair route on the device page (IP-1342)
+
+`falcon_repair_route_panel.dart` in `presentation/autonomy/`, shown by `device_report_screen.dart` for a Windows PC only. It reads
+its own status (`GET /api/admin/hosts/{id}/falcon-repair-route`) and **shows nothing at all for a PC that is not blocked and has no
+route**, so every other device page is as it was. When the server says a Windows failure names a CrowdStrike driver with 0xC1900101 it
+shows "Repair blocked by CrowdStrike" and the one button, "Remove CrowdStrike for the repair". **Only that button, and only through its confirm
+dialog's "Remove CrowdStrike", starts a route** (the dialog's words are `falconRepairConfirmText`, pinned by a test); nothing on the page starts one
+by itself, and the server refuses it for a PC the trigger does not match. While a route is open the panel reads it again every 30 seconds and
+shows its step (`FalconRepairRouteState.label`) and `lastError`, in the server's words. A refusal (a route already open, three
+open fleet-wide, Falcon not set up) is shown as the server wrote it.
+
+- **Mirrored by hand** (`.claude/rules/hand-mirrored-dtos.md`'s rule): `FalconRepairRouteDto`, `FalconRepairRouteStatusDto` and `FalconRepairScopesDto` in
+  `falcon_repair_route_mapper.dart`. The state crosses as a **name**; an unknown one reads as `requested`. The host-event kind is
+  `FalconRepairRoute` (`host_activity_mapper.dart`, appended to `_kindNames`).
+- **The Falcon settings screen** shows `FalconRepairScopeNote`: the two scopes the API client needs for a route (**Host groups: Write** and **Sensor update
+  policies: Write**), and, in red, the last time Falcon answered 403 to a route and which scope it named. It is an extra: a failed read leaves it out.
+- **Autonomy** lists a PC with an open route under the cause `falcon-repair` (server side: `AutonomyCauseAnalyzer.FalconRepair`). Patch now cannot reach it.
+- A test that pumps `DeviceReportScreen` or `FalconSettingsScreen` registers `GetFalconRepairStatus` / `GetFalconRepairScopes`, or the panel's
+  `locator` lookup throws.
+
 ## What's new
 
 **One JSON file per pull request in `assets/whats_new/`, read from the bundle, not the API.** Named

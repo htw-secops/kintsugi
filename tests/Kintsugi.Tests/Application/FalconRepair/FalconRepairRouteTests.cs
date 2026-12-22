@@ -2,6 +2,7 @@ using System.Net;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
 using Moq;
+using Kintsugi.Application.Autonomy;
 using Kintsugi.Application.Common.Exceptions;
 using Kintsugi.Application.Common.Interfaces;
 using Kintsugi.Application.FalconRepair;
@@ -413,6 +414,22 @@ public class FalconRepairRouteTests
         await new SecurityAgentInstallPlanner(installs, expectations.Object).PlanAsync(_host, [row], _clock.Now, CancellationToken.None);
         await _db.SaveChangesAsync();
         Assert.Single(_db.SecurityAgentInstallJobs);
+    }
+
+    // ---- Autonomy ---------------------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task AnOpenRouteIsAnAutonomyCauseOfItsOwnThatPatchNowCannotReachAndAClosedOneIsNot()
+    {
+        var route = await RouteIn(FalconRepairRouteState.Repairing);
+        var causes = AutonomyCauseAnalyzer.Analyze([_host], [], new Dictionary<Guid, int>(), _clock.Now, [route]);
+        var cause = Assert.Single(causes, c => c.Key == AutonomyCauseAnalyzer.FalconRepair);
+        var device = Assert.Single(cause.Devices);
+        Assert.Equal((_host.Id, false), (device.HostId, device.PatchNowEligible));
+        Assert.Contains("Repairing", device.Detail);
+
+        Assert.DoesNotContain(AutonomyCauseAnalyzer.Analyze([_host], [], new Dictionary<Guid, int>(), _clock.Now, []), c => c.Key == AutonomyCauseAnalyzer.FalconRepair);
+        Assert.DoesNotContain(AutonomyCauseAnalyzer.Analyze([_host], [], new Dictionary<Guid, int>(), _clock.Now), c => c.Key == AutonomyCauseAnalyzer.FalconRepair);
     }
 
     // ---- the guard: only what the route made ------------------------------------------------------------------
