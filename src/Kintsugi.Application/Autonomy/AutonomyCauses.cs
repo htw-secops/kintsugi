@@ -207,7 +207,7 @@ public static class AutonomyCauseAnalyzer
                 disconnected),
             new(Restart, "Updated, restart pending", CauseCategory.Restart, true,
                 "The updates are installed but the device has not restarted, usually because the person keeps postponing it.",
-                "Kintsugi restarts it by itself at the Restart Policy's deadline (at once, with a one-minute notice, when the deadline is 0). A PC that stays here is on a department rule, exempt, or was switched off.",
+                "Kintsugi restarts it by itself on the Restart Policy's schedule, after its notice and warnings. A PC that stays here is on a department rule, exempt, or was switched off.",
                 restart),
             new(Maintenance, "In maintenance mode", CauseCategory.Maintenance, true,
                 "An administrator put the device in maintenance mode, usually to fix something. Kintsugi gives it no patch work and refuses Patch now until it ends. The device stays on and keeps checking in. Operating-system updates, baselines and agent updates still run.",

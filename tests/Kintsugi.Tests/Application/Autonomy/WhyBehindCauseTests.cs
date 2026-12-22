@@ -169,11 +169,11 @@ public class WhyBehindCauseTests
     }
 
     [Fact]
-    public void TheRestartCause_SaysKintsugiRestartsItAtTheDeadline()
+    public void TheRestartCause_SaysKintsugiRestartsItOnThePolicysSchedule()
     {
         var cause = Cause(Analyze([Pc("a")], AutonomyHolds.None), AutonomyCauseAnalyzer.Restart)!;
 
-        Assert.Contains("Kintsugi restarts it by itself at the Restart Policy's deadline", cause.SuggestedFix);
+        Assert.Contains("Kintsugi restarts it by itself on the Restart Policy's schedule, after its notice and warnings", cause.SuggestedFix);
         Assert.DoesNotContain("Ask the person", cause.SuggestedFix);
     }
 

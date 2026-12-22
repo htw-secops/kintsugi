@@ -3082,7 +3082,7 @@ offline PC below its baseline counts even with nothing reported waiting, because
 Patch now stays eligible). None of the three new ones offers Patch now: it cannot charge a battery, free a disk or unstick a
 poll. Battery is checked before metered on the agent, so a battery hold used to hide a metered one. **The widened
 `disconnected` also feeds the KPI `reachability.unreachable_with_updates`**, which now counts such a PC (it is behind, so it has
-an update waiting in effect). The `restart` fix now says Kintsugi restarts the PC itself at the Restart Policy's deadline.
+an update waiting in effect). The `restart` fix now says Kintsugi restarts the PC itself on the Restart Policy's schedule, after its notice and warnings.
 
 **Causes, not device lists.** `AutonomyCauseAnalyzer` (pure) decides what is holding patching up: devices
 that have not checked in with an update waiting (`disconnected`), installed-but-not-restarted
