@@ -79,6 +79,10 @@ pub fn run(args: &[String]) -> Result<()> {
     popup::run_modal(restart_prompt::final_warning_card(30, true, 24), DIALOG_TIMEOUT_SECONDS, &Branding::current())?;
     popup::run_modal(restart_prompt::countdown_card(5), DIALOG_TIMEOUT_SECONDS, &Branding::current())?;
 
+    logging::info("preview: the card that asks the person to plug in when Windows updates wait for mains power");
+    let plug_in = crate::battery_notice::notice();
+    popup::run_modal(restart_prompt::notice_card(&plug_in.title, plug_in.popup.as_ref().expect("the plug-in notice is a card")), DIALOG_TIMEOUT_SECONDS, &Branding::current())?;
+
     logging::info("preview: the progress window");
     let steps = [
         ("Updates start in 5 minutes. Save your work.".to_string(), 0, 0),

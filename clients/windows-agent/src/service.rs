@@ -911,6 +911,27 @@ impl Agent {
         crate::maker_bios::tick();
     }
 
+    /// Keeps the record of how long Windows updates have waited only for mains power, which `battery_notice` turns into a card
+    /// asking the person to plug in. Held by battery means: on battery, room on the disk (a full disk is its own hold, which
+    /// plugging in does not mend) and a Windows update or feature upgrade waiting. The check-in's search says what waits;
+    /// an unreadable search counts as nothing waiting, so a failing search never nags. Never on a server: nothing
+    /// there patches by itself and nobody is asked.
+    pub fn tick_battery_notice(&self) {
+        if system_info::is_server() {
+            return;
+        }
+        let on_battery = update_download::battery().is_some_and(|(on_battery, _)| on_battery);
+        let room = update_download::free_bytes_on_system_drive().is_none_or(|free| free >= update_download::MIN_FREE_BYTES);
+        let target = cached_target_release().as_deref().and_then(crate::feature_update::parse_release);
+        let waiting = crate::battery_notice::updates_waiting(
+            self.os_update_waiting,
+            !self.offered_upgrades.is_empty(),
+            target,
+            crate::feature_update::current_release(),
+        );
+        crate::battery_notice::tick(on_battery && room && waiting, on_battery, now_epoch());
+    }
+
     /// Starts a Windows feature upgrade, if the patching policy names a newer release than this PC's and nothing comes
     /// first — see `feature_update`. It runs on a thread of its own, so this returns at once.
     pub fn tick_feature_update(&self) {
@@ -1938,6 +1959,7 @@ pub fn run_loop(shutdown: Arc<AtomicBool>) {
                     // Kept standalone packages: a week old, or the drive low (IP-1182 review). See `update_repair`.
                     crate::update_repair::tidy_kept_packages();
                     agent.tick_repair_install();
+                    agent.tick_battery_notice();
                     agent.tick_feature_update();
                     agent.predownload_windows_updates();
                     history.send_once(|| agent.report_update_history());

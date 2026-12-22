@@ -1041,6 +1041,19 @@ RMM goes, nothing would set them, so `tick` (after every check-in, off the refre
   yet changes nothing either way, so a first check-in that fails cannot hand Windows Update back.
 - **A Group Policy that sets these differently and this would undo each other every hour.** Nothing detects it; switch one
   off. The rules (`take`, `give_back`) are tested against a map, and `Registry` itself against a scratch key under HKCU.
+- **A leftover that stops the target release being offered is cleared too** (IP-1333), only while `manageWindowsUpdate` is
+  on **and** `windowsTargetRelease` is set, never on Windows Server. Under the parent key
+  `HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate` (the two above are under its `AU` subkey):
+  `DeferFeatureUpdates` = 1 or `DeferFeatureUpdatesPeriodInDays` > 0 deletes both; `TargetReleaseVersion` = 1 with a
+  `TargetReleaseVersionInfo` older than the target (`YYH1`/`YYH2`, compared as `feature_update::choose` does) deletes
+  `TargetReleaseVersion`, `TargetReleaseVersionInfo` and `ProductVersion`. A pin to the target or newer, or text that is
+  not a release, is left alone. Each deleted value is recorded with what it held (`deleted` in
+  `windows-update-policy.json`, the first time only) and `release` puts it back (switched off, removal,
+  `--release-windows-update`) **unless it is there again by then**: somebody set it, so it is theirs. A value that cannot
+  be deleted is not recorded, one that cannot be put back is kept to try next hour. With a blank target (management still on) the deferral or pin
+  is somebody's choice, not something in the way: nothing is cleared, and what was deleted is put back (`feature_step`). **A Group Policy that sets these back would undo
+  this every hour**, as it would the two above. The rules (`clear_feature_blocks`, `restore_feature_blocks`) run against a
+  map; the registry's number and text round trip against a scratch key under HKCU.
 
 ## Disk clean-up (`disk_cleanup.rs`, `disk_cleanup.ps1`)
 
@@ -1173,6 +1186,19 @@ whole process would change the resolution of every remote session.
 `config.toml`, which self-update never replaces, and not compiled in, because the repository is
 public. `branding.rs` decodes the logo with a size cap and image limits, since the SYSTEM session
 helper reads the same cache for the consent dialog and the banner.
+
+**A laptop held only by battery is told to plug in** (IP-1333, `battery_notice.rs`). The agent installs Windows updates,
+feature upgrades and repairs only on mains (`update_download::battery`, `feature_update::host_blocks`,
+`update_repair::repair_blocked`), so a laptop never plugged in was never updated and nobody said so (the server's Autonomy
+page now names it, "Waiting for mains power"). After each check-in `Agent::tick_battery_notice` records when the hold began
+(`battery_hold_since` in `battery-notice.json`: on battery, room on the disk, a Windows update or feature upgrade waiting, which includes a target release set and not yet reached, so a PC held only by the feature upgrade's repair counts;
+cleared on mains or when nothing waits), and the feature upgrade's repair, which waits on battery too, notes it as well
+(`battery_notice::note_held`). The card rides on the tray's poll like the Downloads warning, as `restart_watch::answer`'s
+third notice after the memory test and the clean-up: the service decides (`should_show`, pure: the hold at least 60
+minutes old, somebody signed in, the device's **local time 08:00 to 18:00**, none in the last 4 hours, `battery_notice_at`),
+and the tray only draws it, so a request from the tray side is a prompt, never an instruction. **It does not show while the Downloads warning's card is up unanswered** (`disk_cleanup::warning_awaits_answer`). And the tray now says which card was answered (`notice-answered:downloads` / `notice-answered:plug-in`, the kind taken from the notice it drew, `restart_prompt::NoticeKind`), so only the Downloads warning's OK calls `disk_cleanup::note_answered` whichever card came first. A bare `notice-answered` from a tray still on the build before kinds counts as the Downloads warning, as it always did; the plug-in card also waits while that warning is unanswered, since an old tray cannot say which it answered. It also asks whether the
+PC is still on battery, since the hold is only refreshed hourly. Title "Plug in your laptop", one OK button, 50 minutes
+up; a tray too old to draw it shows the same words as a balloon. Never on a server. `agent.exe --preview-popups` shows it.
 
 ## Couplings nothing enforces
 
