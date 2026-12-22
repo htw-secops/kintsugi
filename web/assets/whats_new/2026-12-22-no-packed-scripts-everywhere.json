@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "improved",
+      "text": "The packed-script check now also applies when you take a script approved on another server (Adopt, and the refresh of approved scripts): a script that hides its code in a packed blob is left unsigned there too."
+    }
+  ]
+}
