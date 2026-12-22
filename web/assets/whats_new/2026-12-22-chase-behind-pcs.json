@@ -6,7 +6,7 @@
     },
     {
       "kind": "new",
-      "text": "A PC that Windows Update offers nothing to, although it is behind, now gets the repair install by itself. This happens only when \"Reinstall Windows\" is on in Device Investigation."
+      "text": "A PC that Windows Update offers nothing to, although it is behind, now gets the repair install by itself. This happens only when Device Investigation and its \"Reinstall Windows\" are both on."
     }
   ]
 }
