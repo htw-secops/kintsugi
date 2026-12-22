@@ -39,6 +39,11 @@ const HOUR: i64 = 60 * MINUTE;
 #[cfg(test)]
 const DAY: i64 = 24 * HOUR;
 const MINUTES_PER_DAY: u32 = 24 * 60;
+/// The urgent schedule (a PC a week or more out of date): the restart is this long after the urgency was first seen, the final
+/// warning this long before it and the countdown for its last minutes. Fixed, not settings: Shane chose them.
+const URGENT_DEADLINE_MINUTES: i64 = 60;
+const URGENT_FINAL_WARNING_MINUTES: i64 = 30;
+const URGENT_COUNTDOWN_MINUTES: i64 = 5;
 
 /// A window of the day, in device local time, that may wrap past midnight (`22:00-05:00`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -155,6 +160,9 @@ pub struct RestartPolicy {
     pub treatment: Treatment,
     /// For [`Treatment::AdvanceNotice`]: how many hours before the deadline the one heads-up goes out. 0 for none.
     pub advance_notice_hours: u32,
+    /// The server says this PC is a week or more out of date and its treatment is standard (`HostRestartPolicyDto.urgent`): the
+    /// one-hour schedule applies, with no snooze, extension or call hold. See [`RestartPolicy::schedule`].
+    pub urgent: bool,
 }
 
 impl Default for RestartPolicy {
@@ -172,6 +180,7 @@ impl Default for RestartPolicy {
             excluded_groups: vec!["servers".to_string(), "meeting-rooms".to_string()],
             treatment: Treatment::Standard,
             advance_notice_hours: 0,
+            urgent: false,
         }
     }
 }
@@ -221,6 +230,10 @@ pub struct RestartState {
     /// Whether the one advance-notice heads-up of this cycle has been raised.
     #[serde(default)]
     pub heads_up_sent: bool,
+    /// When this cycle was first seen urgent (while [`RestartPolicy::urgent`] holds). The urgent hour counts from here, or from
+    /// `required_at` when that is later. Cleared when urgency goes: the cycle is then on the regular schedule again.
+    #[serde(default)]
+    pub urgent_since: Option<i64>,
 }
 
 impl RestartState {
@@ -237,6 +250,7 @@ impl RestartState {
             restart_issued: None,
             outcome: None,
             heads_up_sent: false,
+            urgent_since: None,
         }
     }
 }
@@ -328,6 +342,26 @@ impl RestartPolicy {
             + state.late_seconds
     }
 
+    /// Whether the urgent schedule is running for this cycle: the server said urgent and the agent has seen it.
+    pub fn urgent_active(&self, state: &RestartState) -> bool {
+        self.urgent && state.urgent_since.is_some()
+    }
+
+    /// When the restart is due, and the final warning and countdown lengths in seconds. Regular: [`deadline`] and the settings.
+    /// Urgent: an hour from the later of when the restart became necessary and when urgency was first seen, with fixed 30- and
+    /// 5-minute warnings, and **never later than the regular deadline**, so urgency never delays a restart.
+    pub fn schedule(&self, state: &RestartState) -> (i64, i64, i64) {
+        let regular = self.deadline(state);
+        match state.urgent_since.filter(|_| self.urgent) {
+            Some(since) => (
+                (state.required_at.max(since) + URGENT_DEADLINE_MINUTES * MINUTE).min(regular),
+                URGENT_FINAL_WARNING_MINUTES * MINUTE,
+                URGENT_COUNTDOWN_MINUTES * MINUTE,
+            ),
+            None => (regular, i64::from(self.final_warning_minutes) * MINUTE, i64::from(self.countdown_minutes) * MINUTE),
+        }
+    }
+
     /// What should happen now. Changes `state` only for what it must remember: a prompt just raised, a grace
     /// just given, a restart just decided, the cycle's end.
     pub fn step(&self, state: &mut RestartState, input: &Inputs) -> Decision {
@@ -345,21 +379,34 @@ impl RestartPolicy {
             return decision(Action::Nothing);
         }
 
+        // Urgency is read each step: first seen starts the urgent hour, gone puts the cycle back on the regular schedule.
+        if self.urgent {
+            if state.urgent_since.is_none() {
+                // The notice comes at once, whatever reminder or snooze the regular schedule had running.
+                state.urgent_since = Some(input.now);
+                state.last_notified_at = None;
+                state.snoozed_until = None;
+            }
+        } else {
+            state.urgent_since = None;
+        }
+        let urgent = self.urgent_active(state);
+
         let in_call = self.defer_during_calls && input.in_call_or_presenting;
-        let mut due = self.deadline(state);
+        let (mut due, final_warning, countdown) = self.schedule(state);
         // A host first seen past its deadline (an agent started late, a restored state) has had no warning:
         // give it a fresh final warning, with the busy extension still available.
         if !state.seen {
             state.seen = true;
             if input.now >= due {
-                state.late_seconds += input.now + i64::from(self.final_warning_minutes) * MINUTE - due;
-                due = self.deadline(state);
+                state.late_seconds += input.now + final_warning - due;
+                due = self.schedule(state).0;
             }
         }
         // Once: the countdown was about to start (or is running) in a call or a presentation. The grace counts from
         // now when that is later than the countdown's start, so it is always the full length.
-        let countdown = i64::from(self.countdown_minutes) * MINUTE;
-        if input.now >= due - countdown && in_call && !state.call_grace_used {
+        // Not on the urgent schedule: Shane asked for no call hold on those restarts.
+        if !urgent && input.now >= due - countdown && in_call && !state.call_grace_used {
             state.call_grace_used = true;
             state.late_seconds += input.now - (due - countdown);
             due = self.deadline(state);
@@ -373,7 +420,7 @@ impl RestartPolicy {
         if input.now >= due - countdown {
             return decision(Action::Countdown { restart_at: due });
         }
-        if input.now >= due - i64::from(self.final_warning_minutes) * MINUTE {
+        if input.now >= due - final_warning {
             return decision(Action::FinalWarning { restart_at: due });
         }
 
@@ -392,7 +439,8 @@ impl RestartPolicy {
             state.restart_issued = Some(Method::Quiet);
             return decision(Action::RestartQuietly);
         }
-        if state.snoozed_until.is_some_and(|until| until > input.now) {
+        // No snooze on the urgent schedule, one taken before urgency began included.
+        if !urgent && state.snoozed_until.is_some_and(|until| until > input.now) {
             return decision(Action::Nothing);
         }
         let reminded_recently =
@@ -406,7 +454,7 @@ impl RestartPolicy {
 
     /// When the restart will happen if nothing intervenes: the deadline. The countdown runs before it.
     pub fn restart_time(&self, state: &RestartState) -> i64 {
-        self.deadline(state)
+        self.schedule(state).0
     }
 
     /// Whether the reminders name the time of the restart: for an advance-notice host.
@@ -417,6 +465,10 @@ impl RestartPolicy {
     /// The person chose Snooze. Returns when the prompt may come back, which is never later than the start of
     /// the final warning: a snooze does not move the deadline.
     pub fn snooze(&self, state: &mut RestartState, choice: Snooze, now: i64, local_minute_of_day: u32) -> i64 {
+        // Not offered on the urgent schedule, and a request that still arrives (a stale card) postpones nothing.
+        if self.urgent_active(state) {
+            return now;
+        }
         let wanted = now
             + match choice {
                 Snooze::OneHour => HOUR,
@@ -433,7 +485,7 @@ impl RestartPolicy {
     /// "I'm busy": moves the deadline by `busy_extension_hours`, once per cycle and only before the countdown.
     /// Returns the new deadline. The caller logs it.
     pub fn request_busy_extension(&self, state: &mut RestartState, now: i64) -> Result<i64, ExtensionRefused> {
-        if self.busy_extension_hours == 0 {
+        if self.busy_extension_hours == 0 || self.urgent_active(state) {
             return Err(ExtensionRefused::NotOffered);
         }
         if state.extension_used {
@@ -449,7 +501,7 @@ impl RestartPolicy {
     pub fn report(&self, state: &RestartState) -> RestartReport {
         RestartReport {
             required_at: state.required_at,
-            deadline_at: self.deadline(state),
+            deadline_at: self.restart_time(state),
             method: state.outcome,
             snoozes_used: state.snoozes_used,
             extension_used: state.extension_used,
@@ -851,5 +903,114 @@ mod tests {
         p.step(&mut state, &inputs(REQUIRED_AT));
         assert_eq!(p.step(&mut state, &inputs(REQUIRED_AT + 49 * MINUTE)).action, Action::Nothing);
         assert_eq!(p.step(&mut state, &inputs(REQUIRED_AT + 50 * MINUTE)).action, Action::Countdown { restart_at: REQUIRED_AT + HOUR });
+    }
+
+    fn urgent_policy() -> RestartPolicy {
+        RestartPolicy { urgent: true, ..policy() }
+    }
+
+    /// Urgent from the start: the notice at once, the final warning at 30, the countdown at 55 and the restart at 60 minutes,
+    /// whatever the settings say (72 hours, 30 minutes, 5 minutes here).
+    #[test]
+    fn urgent_from_the_start_is_0_30_55_60() {
+        let p = urgent_policy();
+        let mut state = RestartState::new(REQUIRED_AT);
+        let t = |minutes: i64| inputs(REQUIRED_AT + minutes * MINUTE);
+
+        assert_eq!(p.step(&mut state, &t(0)).action, Action::Notify);
+        assert_eq!(state.urgent_since, Some(REQUIRED_AT));
+        assert_eq!(p.step(&mut state, &t(29)).action, Action::Nothing);
+        assert_eq!(p.step(&mut state, &t(30)).action, Action::FinalWarning { restart_at: REQUIRED_AT + HOUR });
+        assert_eq!(p.step(&mut state, &t(54)).action, Action::FinalWarning { restart_at: REQUIRED_AT + HOUR });
+        assert_eq!(p.step(&mut state, &t(55)).action, Action::Countdown { restart_at: REQUIRED_AT + HOUR });
+        assert_eq!(p.step(&mut state, &t(60)).action, Action::ForceRestart);
+        assert_eq!(p.restart_time(&state), REQUIRED_AT + HOUR);
+        assert_eq!(p.report(&state).deadline_at, REQUIRED_AT + HOUR);
+    }
+
+    /// A cycle that turns urgent part-way gets the whole hour from that moment, never an immediate restart.
+    #[test]
+    fn turning_urgent_three_hours_into_a_regular_cycle_gives_a_full_hour_from_then() {
+        let regular = policy();
+        let urgent = urgent_policy();
+        let mut state = RestartState::new(REQUIRED_AT);
+        let later = REQUIRED_AT + 3 * HOUR;
+
+        assert_eq!(regular.step(&mut state, &inputs(REQUIRED_AT)).action, Action::Notify);
+        assert_eq!(regular.step(&mut state, &inputs(later - MINUTE)).action, Action::Notify);
+        assert_eq!(state.urgent_since, None);
+
+        assert_eq!(urgent.step(&mut state, &inputs(later)).action, Action::Notify, "the notice at once, not a restart");
+        assert_eq!(state.urgent_since, Some(later));
+        assert_eq!(urgent.step(&mut state, &inputs(later + 29 * MINUTE)).action, Action::Nothing);
+        assert_eq!(urgent.step(&mut state, &inputs(later + 30 * MINUTE)).action, Action::FinalWarning { restart_at: later + HOUR });
+        assert_eq!(urgent.step(&mut state, &inputs(later + 55 * MINUTE)).action, Action::Countdown { restart_at: later + HOUR });
+        assert_eq!(urgent.step(&mut state, &inputs(later + 60 * MINUTE)).action, Action::ForceRestart);
+    }
+
+    /// The PC caught up: the cycle is on the regular schedule again, and urgency coming back starts a new hour.
+    #[test]
+    fn urgent_ending_goes_back_to_the_regular_schedule() {
+        let regular = policy();
+        let urgent = urgent_policy();
+        let mut state = RestartState::new(REQUIRED_AT);
+
+        urgent.step(&mut state, &inputs(REQUIRED_AT));
+        assert_eq!(urgent.step(&mut state, &inputs(REQUIRED_AT + 40 * MINUTE)).action, Action::FinalWarning { restart_at: REQUIRED_AT + HOUR });
+        assert_eq!(regular.step(&mut state, &inputs(REQUIRED_AT + 41 * MINUTE)).action, Action::Nothing, "72 hours, not 60 minutes");
+        assert_eq!(state.urgent_since, None);
+        assert_eq!(regular.restart_time(&state), REQUIRED_AT + 3 * DAY);
+        assert_eq!(regular.step(&mut state, &inputs(REQUIRED_AT + HOUR)).action, Action::Notify, "an ordinary hourly reminder, not a restart");
+
+        let back = REQUIRED_AT + 2 * HOUR;
+        urgent.step(&mut state, &inputs(back));
+        assert_eq!(state.urgent_since, Some(back));
+        assert_eq!(urgent.restart_time(&state), back + HOUR);
+    }
+
+    #[test]
+    fn urgent_is_never_later_than_the_regular_deadline() {
+        let p = RestartPolicy { urgent: true, deadline_hours: 1, ..policy() };
+        let mut state = RestartState::new(REQUIRED_AT);
+        // Urgency seen 30 minutes into a 1-hour regular cycle: its own hour would end at 90 minutes, the regular one at 60.
+        p.step(&mut state, &inputs(REQUIRED_AT + 30 * MINUTE));
+        assert_eq!(p.restart_time(&state), REQUIRED_AT + HOUR);
+        assert_eq!(p.step(&mut state, &inputs(REQUIRED_AT + HOUR)).action, Action::ForceRestart);
+    }
+
+    /// No snooze (even one taken before), no extension, and no call hold while urgent.
+    #[test]
+    fn no_snooze_extension_or_call_hold_while_urgent() {
+        let p = urgent_policy();
+        let mut state = RestartState::new(REQUIRED_AT);
+        // A snooze taken on the regular schedule before it turned urgent does not silence it.
+        state.snoozed_until = Some(REQUIRED_AT + 5 * HOUR);
+        assert_eq!(p.step(&mut state, &inputs(REQUIRED_AT)).action, Action::Notify);
+
+        assert_eq!(p.snooze(&mut state, Snooze::FourHours, REQUIRED_AT + MINUTE, DAYTIME), REQUIRED_AT + MINUTE);
+        assert_eq!((state.snoozes_used, state.snoozed_until), (0, None), "a stale snooze request changes nothing, and urgency cleared the old one");
+        assert_eq!(p.request_busy_extension(&mut state, REQUIRED_AT + MINUTE), Err(ExtensionRefused::NotOffered));
+        assert!(!state.extension_used);
+
+        let in_call = |minutes: i64| Inputs { in_call_or_presenting: true, ..inputs(REQUIRED_AT + minutes * MINUTE) };
+        assert_eq!(p.step(&mut state, &in_call(55)).action, Action::Countdown { restart_at: REQUIRED_AT + HOUR }, "no grace in a call");
+        assert!(!state.call_grace_used);
+        assert_eq!(p.step(&mut state, &in_call(60)).action, Action::ForceRestart);
+    }
+
+    #[test]
+    fn the_quiet_restart_still_comes_sooner_when_urgent() {
+        let p = urgent_policy();
+        let mut state = RestartState::new(REQUIRED_AT);
+        let at_night = Inputs { local_minute_of_day: NIGHT, idle: true, ..inputs(REQUIRED_AT + 10 * MINUTE) };
+        assert_eq!(p.step(&mut state, &at_night).action, Action::RestartQuietly);
+    }
+
+    /// An exempt host is left alone, urgent or not (the server also never sets it, and the agent checks again).
+    #[test]
+    fn an_exempt_host_stays_alone_even_if_marked_urgent() {
+        let p = RestartPolicy { urgent: true, treatment: Treatment::Exempt, ..policy() };
+        let mut state = RestartState::new(REQUIRED_AT);
+        assert_eq!(p.step(&mut state, &inputs(REQUIRED_AT + 2 * HOUR)).action, Action::Nothing);
     }
 }

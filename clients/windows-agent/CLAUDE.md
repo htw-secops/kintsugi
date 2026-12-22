@@ -584,6 +584,18 @@ own 60-second `shutdown.exe` notice then follows the order). A final warning sho
 own. The "I'm busy" extension is refused once the countdown has started; the call grace is checked when the countdown would
 start and moves the restart by its length. An agent older than this change keeps the old timing until it updates.
 
+**A PC a week or more out of date has the urgent schedule** (IP-1331 part G). The server sets `urgent` on the policy it sends (a
+Windows client whose running build is behind a baseline row Microsoft released 7 or more days ago, or is no longer serviced; the
+treatment is standard; see `RestartUrgency` in `src/CLAUDE.md`), and the other fields stay the regular values. While it is set:
+`RestartState::urgent_since` is the first time the agent saw it for the cycle (cleared when the cycle ends or `urgent` goes false),
+the restart is `max(required_at, urgent_since)` plus 60 minutes or the regular deadline, **whichever is earlier** (urgency never
+delays a restart), with a final warning at 30 and the countdown at the last 5 minutes (fixed constants, `RestartPolicy::schedule`).
+The notice comes at once when urgency starts, even mid-cycle (a regular cycle that turns urgent three hours in gets its full hour
+from then, never an immediate restart); there is **no snooze, no "I'm busy" extension and no call hold** (a snooze taken earlier is
+ignored); the quiet attempt (idle in quiet hours) still restarts sooner; the servicing hold, the confirmation and the loop guard
+apply unchanged. The reminder says "This PC is more than a week behind on updates. It will restart on <time>." and offers only
+Restart now. An older server never sends the flag, and an older agent ignores it.
+
 **Around every restart the policy orders** (`restart_watch::carry_out`, IP-1331), in this order:
 - **Windows' own servicing holds it** (`windows_servicing_busy`): a running `TiWorker.exe`, `TrustedInstaller.exe`,
   `dism.exe`, `DismHost.exe`, `SetupHost.exe` or `setupprep.exe`, or a process list that cannot be read, means "held, Windows
