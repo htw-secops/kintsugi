@@ -1041,6 +1041,19 @@ RMM goes, nothing would set them, so `tick` (after every check-in, off the refre
   yet changes nothing either way, so a first check-in that fails cannot hand Windows Update back.
 - **A Group Policy that sets these differently and this would undo each other every hour.** Nothing detects it; switch one
   off. The rules (`take`, `give_back`) are tested against a map, and `Registry` itself against a scratch key under HKCU.
+- **A leftover that stops the target release being offered is cleared too** (IP-1333), only while `manageWindowsUpdate` is
+  on **and** `windowsTargetRelease` is set, never on Windows Server. Under the parent key
+  `HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate` (the two above are under its `AU` subkey):
+  `DeferFeatureUpdates` = 1 or `DeferFeatureUpdatesPeriodInDays` > 0 deletes both; `TargetReleaseVersion` = 1 with a
+  `TargetReleaseVersionInfo` older than the target (`YYH1`/`YYH2`, compared as `feature_update::choose` does) deletes
+  `TargetReleaseVersion`, `TargetReleaseVersionInfo` and `ProductVersion`. A pin to the target or newer, or text that is
+  not a release, is left alone. Each deleted value is recorded with what it held (`deleted` in
+  `windows-update-policy.json`, the first time only) and `release` puts it back (switched off, removal,
+  `--release-windows-update`) **unless it is there again by then**: somebody set it, so it is theirs. A value that cannot
+  be deleted is not recorded, one that cannot be put back is kept to try next hour. With a blank target the deferral or pin
+  is somebody's choice, not something in the way, so nothing is touched. **A Group Policy that sets these back would undo
+  this every hour**, as it would the two above. The rules (`clear_feature_blocks`, `restore_feature_blocks`) run against a
+  map; the registry's number and text round trip against a scratch key under HKCU.
 
 ## Disk clean-up (`disk_cleanup.rs`, `disk_cleanup.ps1`)
 
