@@ -1456,7 +1456,8 @@ impl crate::server_patch::Steps for WindowsServerRun<'_> {
     }
 
     fn restart(&mut self) -> bool {
-        // Not the restart policy's: a server patch run orders its own, so the loop guard neither counts nor refuses it.
+        // `Origin::Person` on purpose, though no person asked: servers are excluded from the restart policy, and the run has its own
+        // one-restart-per-need guard (`server_patch::restart_decision`), so the policy's loop guard neither counts nor refuses it.
         match os_update::restart(SERVER_RUN_RESTART_DELAY_SECS, os_update::Origin::Person) {
             Ok(()) => true,
             Err(err) => {

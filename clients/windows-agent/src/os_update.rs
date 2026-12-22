@@ -1242,7 +1242,7 @@ pub fn restart(delay_seconds: u64, origin: Origin) -> Result<()> {
         let build = crate::system_info::operating_system_build();
         let pending = build.is_some() && reboot_pending();
         if let Some(build) = build.as_deref().filter(|_| pending) {
-            if let Err(message) = loop_state.count_restart(build, origin, true, crate::schedule::now_epoch() as i64) {
+            if let Err(message) = loop_state.count_restart(build, origin, true, crate::schedule::now_epoch() as i64, boot_epoch()) {
                 loop_state.report_message.get_or_insert_with(|| {
                     format!(
                         "Kintsugi restarted this PC {LOOP_MAX_RESTARTS} times in 24 hours for the same pending update and it is still on {build}. Restart pending because: {}. Kintsugi has stopped restarting it until the build changes or somebody presses Patch now.",
@@ -1398,6 +1398,10 @@ pub struct LoopState {
     pub first_at: i64,
     pub held_since: Option<i64>,
     pub reported: bool,
+    /// When the last counted order was made. The next order counts only if the PC has booted since: a repeat order on a PC
+    /// that never restarted (somebody ran `shutdown /a`, or the restart did not happen) is not a restart that changed nothing.
+    #[serde(default)]
+    pub last_counted_at: i64,
     /// The text of the failure to file once ([`report_loop_hold`]); set when the hold starts.
     #[serde(default)]
     pub report_message: Option<String>,
@@ -1418,14 +1422,20 @@ impl LoopState {
     /// [`Origin::Policy`] restart with a restart pending counts or is refused. Same build and inside the 24 hours of
     /// `first_at`: one more; anything else starts again at 1. When the count is already [`LOOP_MAX_RESTARTS`] for this
     /// build inside the window the restart is refused (`Err`) and `held_since` is set. The caller saves the state only
-    /// when the restart then really started, so a refused or failed order leaves the count as it was.
-    pub fn count_restart(&mut self, build: &str, origin: Origin, pending: bool, now: i64) -> std::result::Result<(), String> {
+    /// when the restart then really started, so a refused or failed order leaves the count as it was. **An order counts
+    /// only when the PC has booted since the last counted one** (`booted_at` is when it last booted): the policy repeats an
+    /// order every ten minutes on a PC that is still up, and those repeats are one restart that has not happened yet, not
+    /// three that changed nothing. They are neither counted nor refused.
+    pub fn count_restart(&mut self, build: &str, origin: Origin, pending: bool, now: i64, booted_at: i64) -> std::result::Result<(), String> {
         if origin != Origin::Policy || !pending {
             return Ok(());
         }
         let inside = self.build == build && now - self.first_at < LOOP_WINDOW_SECS && self.count > 0;
         if !inside {
-            *self = LoopState { build: build.to_string(), count: 1, first_at: now, ..LoopState::default() };
+            *self = LoopState { build: build.to_string(), count: 1, first_at: now, last_counted_at: now, ..LoopState::default() };
+            return Ok(());
+        }
+        if booted_at <= self.last_counted_at {
             return Ok(());
         }
         if self.count >= LOOP_MAX_RESTARTS {
@@ -1433,6 +1443,7 @@ impl LoopState {
             return Err(format!("held: restarted {LOOP_MAX_RESTARTS} times for the same pending update and Windows is still on {build}"));
         }
         self.count += 1;
+        self.last_counted_at = now;
         Ok(())
     }
 
@@ -1445,6 +1456,13 @@ impl LoopState {
         *self = LoopState::default();
         true
     }
+}
+
+/// When this PC last booted (epoch seconds), from the tick count, which a restart resets.
+fn boot_epoch() -> i64 {
+    // SAFETY: GetTickCount64 takes no arguments and cannot fail.
+    let uptime_secs = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() } / 1000;
+    crate::schedule::now_epoch() as i64 - uptime_secs as i64
 }
 
 /// Clears the loop guard when the running build is not the one it counted. Called at service start and by each restart-watch
@@ -2120,8 +2138,9 @@ mod tests {
     const T0: i64 = 1_800_000_000;
     const HOUR: i64 = 3_600;
 
+    /// An order with a boot a minute before it, i.e. one after the previous order's restart really happened.
     fn counted(state: &mut LoopState, build: &str, now: i64) -> std::result::Result<(), String> {
-        state.count_restart(build, Origin::Policy, true, now)
+        state.count_restart(build, Origin::Policy, true, now, now - 60)
     }
 
     #[test]
@@ -2137,6 +2156,37 @@ mod tests {
         assert_eq!(state.count, 3, "a refused restart is not counted");
         // Still refused later, and the hold keeps its first time.
         assert!(counted(&mut state, "26200.9974", T0 + 8 * HOUR).is_err());
+        assert_eq!(state.held_since, Some(T0 + 6 * HOUR));
+    }
+
+    #[test]
+    fn repeat_orders_on_a_pc_that_never_booted_count_once_and_are_never_refused() {
+        let build = "26200.9974";
+        let mut state = LoopState::default();
+        let boot = T0 - HOUR; // booted long before the first order: nothing restarted since
+        // The first order, then the policy's repeat every ten minutes after somebody ran `shutdown /a`.
+        for minutes in [0, 10, 20, 30, 40, 50] {
+            assert_eq!(state.count_restart(build, Origin::Policy, true, T0 + minutes * 60, boot), Ok(()), "order at +{minutes} min");
+        }
+        assert_eq!((state.count, state.held_since), (1, None), "three or more orders with no boot between them count once");
+
+        // Even after the guard is full, a repeat of the third order is not a fourth restart.
+        let mut full = LoopState { build: build.into(), count: 3, first_at: T0, last_counted_at: T0 + HOUR, ..LoopState::default() };
+        assert_eq!(full.count_restart(build, Origin::Policy, true, T0 + HOUR + 600, T0 + HOUR - 600), Ok(()));
+        assert_eq!((full.count, full.held_since), (3, None));
+    }
+
+    #[test]
+    fn the_fourth_order_is_refused_after_three_real_boots() {
+        let build = "26200.9974";
+        let mut state = LoopState::default();
+        // Order, boot, order, boot, order, boot, order.
+        assert_eq!(state.count_restart(build, Origin::Policy, true, T0, T0 - HOUR), Ok(()));
+        assert_eq!(state.count_restart(build, Origin::Policy, true, T0 + 2 * HOUR, T0 + HOUR), Ok(()));
+        assert_eq!(state.count_restart(build, Origin::Policy, true, T0 + 4 * HOUR, T0 + 3 * HOUR), Ok(()));
+        assert_eq!(state.count, 3);
+        let refused = state.count_restart(build, Origin::Policy, true, T0 + 6 * HOUR, T0 + 5 * HOUR).unwrap_err();
+        assert!(refused.starts_with("held: restarted 3 times"), "{refused}");
         assert_eq!(state.held_since, Some(T0 + 6 * HOUR));
     }
 
@@ -2159,7 +2209,7 @@ mod tests {
         }
         assert_eq!(counted(&mut state, "26200.9974", T0 + 24 * HOUR), Ok(()));
         assert_eq!((state.count, state.first_at), (1, T0 + 24 * HOUR));
-        assert_eq!(counted(&mut state, "26200.9974", T0 + 24 * HOUR + 1), Ok(()));
+        assert_eq!(counted(&mut state, "26200.9974", T0 + 24 * HOUR + 120), Ok(()));
         assert_eq!(state.count, 2);
     }
 
@@ -2167,20 +2217,20 @@ mod tests {
     fn a_person_is_never_counted_or_refused_and_nor_is_a_restart_with_nothing_pending() {
         let mut held = LoopState { build: "26200.9974".into(), count: 3, first_at: T0, ..LoopState::default() };
         let before = held.clone();
-        assert_eq!(held.count_restart("26200.9974", Origin::Person, true, T0 + HOUR), Ok(()), "Restart now is never refused");
+        assert_eq!(held.count_restart("26200.9974", Origin::Person, true, T0 + HOUR, T0 + HOUR - 60), Ok(()), "Restart now is never refused");
         assert_eq!(held, before, "and never counted");
-        assert_eq!(held.count_restart("26200.9974", Origin::Policy, false, T0 + HOUR), Ok(()), "an uptime restart with nothing pending is not the loop");
+        assert_eq!(held.count_restart("26200.9974", Origin::Policy, false, T0 + HOUR, T0 + HOUR - 60), Ok(()), "an uptime restart with nothing pending is not the loop");
         assert_eq!(held, before);
 
         let mut fresh = LoopState::default();
-        fresh.count_restart("26200.9974", Origin::Person, true, T0).unwrap();
-        fresh.count_restart("26200.9974", Origin::Policy, false, T0).unwrap();
+        fresh.count_restart("26200.9974", Origin::Person, true, T0, T0 - 60).unwrap();
+        fresh.count_restart("26200.9974", Origin::Policy, false, T0, T0 - 60).unwrap();
         assert_eq!(fresh, LoopState::default());
     }
 
     #[test]
     fn the_hold_clears_only_when_the_running_build_is_not_the_counted_one() {
-        let mut state = LoopState { build: "26200.9974".into(), count: 3, first_at: T0, held_since: Some(T0), reported: true, report_message: Some("x".into()) };
+        let mut state = LoopState { build: "26200.9974".into(), count: 3, first_at: T0, held_since: Some(T0), reported: true, last_counted_at: T0, report_message: Some("x".into()) };
         assert!(!state.clear_if_build_changed("26200.9974"));
         assert_eq!(state.count, 3);
         assert!(state.clear_if_build_changed("26200.9980"));
@@ -2193,7 +2243,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("kintsugi-restart-loop-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("restart-loop.json");
-        let state = LoopState { build: "26200.9974".into(), count: 2, first_at: T0, held_since: None, reported: false, report_message: None };
+        let state = LoopState { build: "26200.9974".into(), count: 2, first_at: T0, held_since: None, reported: false, last_counted_at: T0, report_message: None };
         state.save(&path);
         assert_eq!(LoopState::load(&path), state);
         std::fs::write(&path, r#"{"build":"26200.9974","count":1,"first_at":5,"held_since":null,"reported":false}"#).unwrap();

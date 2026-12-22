@@ -605,7 +605,10 @@ start and moves the restart by its length. An agent older than this change keeps
   The hold is filed once as a failed Windows update (`os_update::report_loop_hold`, from the check-in, under `Windows`) saying
   what is pending. It ends when the running build changes (checked at service start and each tick) or when Patch now for
   `Windows` is collected. **A person's Restart now (`Origin::Person`, through `queue::restart_now_decision`) is never counted or
-  refused**, and nor is a restart with nothing pending (the uptime restart); a server patch run's own restart is `Person` too.
+  refused**, and nor is a restart with nothing pending (the uptime restart); a server patch run's own restart is `Person` on purpose (servers are excluded from the policy, and the run has its own one-restart-per-need guard), though no person asked.
+  **An order counts only when the PC has booted since the last counted one** (`last_counted_at` against the boot time), so the
+  policy's ten-minute repeat orders on a PC that stayed up (somebody ran `shutdown /a`, or the restart did not happen) are one
+  restart, never three.
 
 **A PC up too long needs a restart too** (0.84.0). The server's `maxUptimeDays` (Settings > Restart Policy, "Days without a
 restart"; 0, the default, is off, at most 90) makes a host up that many days count as needing a restart even when Windows asks
