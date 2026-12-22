@@ -120,6 +120,9 @@ features = [
     # the secure desktop when a UAC prompt appears. See remote_desktop.rs.
     "Win32_System_StationsAndDesktops",
     "Win32_System_Threading",
+    # CreateJobObjectW, AssignProcessToJobObject and TerminateJobObject: a script or installer the agent runs is put in a
+    # job, so a timeout ends everything it started, even a grandchild whose parent has already exited — see job.rs.
+    "Win32_System_JobObjects",
     # K32EnumProcesses: the process table `running_apps` reads to tell whether an application with
     # a patch waiting is open.
     "Win32_System_ProcessStatus",
