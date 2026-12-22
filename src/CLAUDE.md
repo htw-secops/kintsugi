@@ -3857,6 +3857,50 @@ regex, `[RequireAgentIdentity]`); the wire is hand-mirrored in each agent's `ins
   (`LinuxOsTokens`). The policy and the jobs are admin-only (`/api/admin/security-agent-install-policy`,
   `/api/hosts/{id}/security-agent-installs`); there is no policy screen yet.
 
+## CrowdStrike out of the way of a repair install (the repair route, IP-1342)
+
+When a Windows repair install rolls back on a CrowdStrike boot driver (`0xC1900101` with `CSBoot`, `CSDeviceControl`,
+`CSFirmwareAnalysis` or `CSAgent` in the failure text: `FalconRepairTrigger`), an administrator can click once, on one PC, and
+Kintsugi does what was done by hand for two PCs on 21 and 22 Dec 2026 (IP-1273): switch uninstall protection off for that one host,
+uninstall Falcon, run the repair again, put Falcon back through its own security-agent install, verify it, and delete everything
+temporary. **Nothing starts a route but that click**: no setting, no background trigger (Shane, 22 Dec: "per pc click").
+
+- **The entity** `FalconRepairRoute` (`falcon_repair_routes`), states `Requested` → `Unprotected` → `ProtectionOff` → `Uninstalled` →
+  `Repairing` → `Reinstalling` → `Verified` → `CleanedUp`, and `Failed` from any of them. A failed route is open until `CleanupDone`.
+  At most one open route per host and `MaxOpenFleetWide` (3) across the fleet; each holds a policy and a group in Falcon.
+  `FalconRepairRouteBackgroundService` runs `AdvanceFalconRepairRoutesCommand` every two minutes and does nothing with no open route.
+- **Kintsugi changes only the Falcon objects it made.** The group and policy are named `Kintsugi repair <route id> temporary`
+  (`GroupName`, `PolicyName`, no host name), their ids are stored from Falcon's own answer, and the client's delete calls read the object first and
+  refuse (`left alone`) when its name is anything else. The one change to something already there is Windows sensor update
+  precedence, which puts the temporary policy first and sends every other policy back in the order Falcon listed it.
+- **The Falcon client** (`IFalconRepairRouteClient`, `FalconRepairRouteClient`) needs **Host groups: Write** and **Sensor update
+  policies: Write** on the API client, which Shane grants in the Falcon console himself; Claude never handles the secret. A 403 is a
+  `FalconScopeMissingException` naming the scope in words, kept as the route's error and shown by `GET /api/admin/falcon-repair-route-scopes`
+  (for the Falcon settings screen). **Not confirmed against a live tenant**: the paths, bodies and field names (`sensor_version`,
+  `uninstall_protection`, `device_policies.sensor_update`) are from Falcon's documentation, and every test uses synthetic answers.
+- **Protection off** is when Falcon reports the temporary policy applied to the device, **or** `uninstall_protection` `DISABLED`:
+  the second PC done by hand showed `applied=false` while protection was already off. Limit one hour.
+- **The uninstall** is a log collection carrying only the `falcon-uninstall` action (`LogCollection.FalconUninstallAction`), asked for
+  once protection is off, and read back from the upload's `hardware.actions`. `done` moves the route on (and alerts); `deferred` or a collection
+  nobody answered is asked again inside the 24 hours after protection went off (the PC may be switched off); anything else fails the route.
+- **When the repair has finished is a guess, and says so.** The server is not told when a repair install ends, so `Repairing` ends
+  at the first restart after the uninstall (`Host.LastBootUtc`), **never in the first hour** (`RepairMinimum`: a restart before setup
+  has started, which waits for mains power, must not bring Falcon back under it). Success or rollback, the next step is the same.
+  A better signal would be the agent reporting the repair install's stage; until then, three days (`RepairWithin`) is the limit.
+- **The reinstall** is a `SecurityAgentInstallJob` made by `ForRepairRoute` at the version the PC had (`SensorVersionBefore`), with
+  `BypassReason` set. It ignores the policy's `InstallsEnabled` kill switch and its pinned version, **and nothing else**:
+  a server, maintenance, a removed host and an excluded host still stop it (`SecurityAgentInstallPlanner.WhyNot(..., repairRouteJob)`, at `next` and `claim`).
+  While a route is open the planner makes no job of its own for the host. Installer fetch, caching and verification are the existing
+  flow, and the route follows the job: `Verified` is the job's.
+- **A failed route still cleans up, and still puts Falcon back** when it had already been uninstalled (a limit passed, the repair gave up).
+  A clean-up Falcon refuses is retried every pass, and the route stays open meanwhile.
+- **Alerts** go to the CVE alert webhook (else the investigation one) when Falcon is uninstalled, when it is verified back, and when a
+  route fails after the uninstall. Every state change is a `FalconRepairRoute` host event.
+- **Routes:** `POST` and `GET /api/admin/hosts/{id}/falcon-repair-route` and `GET /api/admin/falcon-repair-route-scopes`, `[RequireAdminSession]`, no
+  nginx change. The POST refuses a host the trigger does not match, a server, a non-Windows host, a Falcon that is not reporting ok with a
+  device id and version, and Falcon not set up. The Windows agent's half is "CrowdStrike out of the way of a repair install" in
+  `clients/windows-agent/CLAUDE.md`.
+
 ## Tagging a host in Falcon while it is behind on patches
 
 When a host stays `NON_COMPLIANT` (see `WindowsPatchCompliance`) for a set time, Kintsugi adds one tag,

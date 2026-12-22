@@ -1,0 +1,523 @@
+using System.Net;
+using System.Text;
+using Microsoft.EntityFrameworkCore;
+using Moq;
+using Kintsugi.Application.Common.Exceptions;
+using Kintsugi.Application.Common.Interfaces;
+using Kintsugi.Application.FalconRepair;
+using Kintsugi.Application.HostActivity;
+using Kintsugi.Application.SecurityAgentInstall;
+using Kintsugi.Domain.Entities;
+using Kintsugi.Domain.Enums;
+using Kintsugi.Domain.Exceptions;
+using Kintsugi.Infrastructure.FalconRepair;
+using Kintsugi.Infrastructure.Persistence;
+using Kintsugi.Infrastructure.Persistence.Repositories;
+
+namespace Kintsugi.Tests.Application.FalconRepair;
+
+/// <summary>
+/// The CrowdStrike repair route (IP-1342) against an InMemory database and the real repositories, with Falcon itself a mock. Nothing
+/// here talks to a real tenant, and every id is made up.
+/// </summary>
+public class FalconRepairRouteTests
+{
+    private const string Device = "0123456789abcdef0123456789abcdef";
+    private const string Failure = @"Windows rolled it back after the restart, setup result 0xC1900101-0x20017, and setup could not copy CrowdStrike\CSBoot.sys into the new Windows";
+
+    private sealed class Clock : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = DateTimeOffset.UtcNow;
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    private readonly ApplicationDbContext _db = new(new DbContextOptionsBuilder<ApplicationDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+    private readonly Clock _clock = new();
+    private readonly Mock<IFalconRepairRouteClient> _falcon = new();
+    private readonly Mock<IChatWebhookClient> _chat = new();
+    private readonly Mock<IDeviceInvestigationRepository> _investigation = new();
+    private readonly Host _host = new("pc-1", "SERIAL-1", "Windows 11 Pro");
+
+    public FalconRepairRouteTests()
+    {
+        _db.Hosts.Add(_host);
+        _db.FalconSettings.Add(FalconSettings.Create(true, "client", "secret", null, null));
+        var row = HostSecurityAgent.Create(_host.Id, "crowdstrike_falcon", _clock.Now);
+        row.Report(SecurityAgentStatus.Ok, null, "7.18.17106.0", Device, true, _clock.Now, null, _clock.Now);
+        _db.HostSecurityAgents.Add(row);
+        _db.PatchFailures.Add(PatchFailure.Open(_host.Id, "Windows", "Windows", null, null, Failure, _clock.Now));
+        _db.SaveChanges();
+
+        var n = 0;
+        _falcon.Setup(f => f.CreateStaticHostGroupAsync(It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync(() => $"group-{++n}");
+        _falcon.Setup(f => f.CreateUninstallProtectionOffPolicyAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync(() => $"policy-{++n}");
+        _falcon.Setup(f => f.GetDevicePolicyAsync(Device, It.IsAny<CancellationToken>())).ReturnsAsync((FalconDevicePolicy?)null);
+    }
+
+    private FalconRepairRouteRepository Routes => new(_db);
+
+    private Task<FalconRepairRouteDto> Click(Guid? hostId = null) =>
+        new RequestFalconRepairRouteCommandHandler(
+            new HostRepository(_db), new PatchFailureRepository(_db), new SecurityAgentRepository(_db), new FalconSettingsRepository(_db),
+            Routes, new HostEventRecorder(new HostEventRepository(_db)), _db, _clock)
+            .Handle(new RequestFalconRepairRouteCommand(hostId ?? _host.Id, "admin@example.com"), CancellationToken.None);
+
+    private Task<FalconRepairRouteRunResult> Pass() =>
+        new AdvanceFalconRepairRoutesCommandHandler(
+            Routes, _falcon.Object, new HostRepository(_db), new LogCollectionRepository(_db), new SecurityAgentInstallRepository(_db),
+            new HostEventRecorder(new HostEventRepository(_db)), _investigation.Object, _chat.Object, _db, _clock)
+            .Handle(new AdvanceFalconRepairRoutesCommand(), CancellationToken.None);
+
+    private async Task<FalconRepairRoute> Only() => (await _db.FalconRepairRoutes.SingleAsync());
+
+    /// <summary>A route sitting in <paramref name="state"/>, with the Falcon ids and uninstall time a real one would hold there.</summary>
+    private async Task<FalconRepairRoute> RouteIn(FalconRepairRouteState state)
+    {
+        await Click();
+        var route = await Only();
+        if (state >= FalconRepairRouteState.Unprotected)
+        {
+            route.RecordObjects("group-1", "policy-1");
+        }
+
+        foreach (var step in Enum.GetValues<FalconRepairRouteState>().Where(s => s > FalconRepairRouteState.Requested && s <= state && s != FalconRepairRouteState.Failed))
+        {
+            route.MoveTo(step, _clock.Now);
+        }
+
+        await _db.SaveChangesAsync();
+        return route;
+    }
+
+    // ---- the trigger ------------------------------------------------------------------------------------------
+
+    [Theory]
+    [InlineData(@"setup result 0xC1900101-0x20017, could not copy CrowdStrike\CSBoot.sys", true)]
+    [InlineData("0xc1900101 CSDeviceControl.sys", true)]
+    [InlineData("0xC1900101 and CSFirmwareAnalysis", true)]
+    [InlineData("rolled back, 0xC1900101, CSAgent.sys missing", true)]
+    [InlineData("0xC1900101 on a printer driver", false)]
+    [InlineData("CSBoot.sys could not be copied", false)]
+    [InlineData("", false)]
+    [InlineData(null, false)]
+    public void TheTriggerNeedsACrowdStrikeDriverAndTheSetupErrorTogether(string? text, bool expected) =>
+        Assert.Equal(expected, FalconRepairTrigger.Matches(text));
+
+    [Fact]
+    public void OnlyAnOperatingSystemFailureCountsForTheTrigger()
+    {
+        var other = PatchFailure.Open(Guid.NewGuid(), "Some App", "Windows", null, null, Failure, DateTimeOffset.UtcNow);
+        Assert.False(FalconRepairTrigger.Matches([other]));
+        Assert.True(FalconRepairTrigger.Matches([PatchFailure.Open(Guid.NewGuid(), "Windows", "Windows", null, null, Failure, DateTimeOffset.UtcNow)]));
+    }
+
+    // ---- the click --------------------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task NothingStartsARouteButAClickAndAPassWithNoRouteCallsNothing()
+    {
+        var result = await Pass();
+        Assert.Equal(0, result.Advanced);
+        Assert.Empty(_db.FalconRepairRoutes);
+        _falcon.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task AClickOnABlockedPcOpensARouteAndRecordsWhoClicked()
+    {
+        var dto = await Click();
+        Assert.Equal("Requested", dto.State);
+        var route = await Only();
+        Assert.Equal("admin@example.com", route.RequestedBy);
+        Assert.Equal(Device, route.FalconDeviceIdBefore);
+        Assert.Equal("7.18.17106.0", route.SensorVersionBefore);
+        Assert.Contains(_db.HostEvents, e => e.Kind == HostEventKind.FalconRepairRoute && e.Actor == "admin@example.com");
+    }
+
+    [Fact]
+    public async Task APcWhoseRepairWasNotBlockedByCrowdStrikeIsRefused()
+    {
+        foreach (var f in _db.PatchFailures) { _db.PatchFailures.Remove(f); }
+        await _db.SaveChangesAsync();
+        await Assert.ThrowsAsync<DomainException>(() => Click());
+    }
+
+    [Fact]
+    public async Task OnlyOneRouteIsOpenPerHostAndThreeFleetWide()
+    {
+        await Click();
+        await Assert.ThrowsAsync<ConflictException>(() => Click());
+
+        for (var i = 0; i < 2; i++)
+        {
+            var other = new Host($"pc-x{i}", $"SERIAL-X{i}", "Windows 11 Pro");
+            _db.Hosts.Add(other);
+            var row = HostSecurityAgent.Create(other.Id, "crowdstrike_falcon", _clock.Now);
+            row.Report(SecurityAgentStatus.Ok, null, "7.18.17106.0", $"device{i}", true, _clock.Now, null, _clock.Now);
+            _db.HostSecurityAgents.Add(row);
+            _db.PatchFailures.Add(PatchFailure.Open(other.Id, "Windows", "Windows", null, null, Failure, _clock.Now));
+            await _db.SaveChangesAsync();
+            await Click(other.Id);
+        }
+
+        var fourth = new Host("pc-x9", "SERIAL-X9", "Windows 11 Pro");
+        _db.Hosts.Add(fourth);
+        var r = HostSecurityAgent.Create(fourth.Id, "crowdstrike_falcon", _clock.Now);
+        r.Report(SecurityAgentStatus.Ok, null, "7.18.17106.0", "device9", true, _clock.Now, null, _clock.Now);
+        _db.HostSecurityAgents.Add(r);
+        _db.PatchFailures.Add(PatchFailure.Open(fourth.Id, "Windows", "Windows", null, null, Failure, _clock.Now));
+        await _db.SaveChangesAsync();
+        await Assert.ThrowsAsync<ConflictException>(() => Click(fourth.Id));
+    }
+
+    [Fact]
+    public async Task AServerAndAHostWithoutAGoodFalconRowAreRefused()
+    {
+        var row = await _db.HostSecurityAgents.SingleAsync();
+        row.Report(SecurityAgentStatus.Missing, null, null, null, null, _clock.Now, null, _clock.Now);
+        await _db.SaveChangesAsync();
+        await Assert.ThrowsAsync<DomainException>(() => Click());
+    }
+
+    // ---- the state machine ------------------------------------------------------------------------------------
+
+    private async Task CompleteUninstall(FalconRepairRoute route, string outcome = "done", string detail = "Falcon was uninstalled (exit code 0).")
+    {
+        var collection = await _db.LogCollections.SingleAsync(c => c.Id == route.UninstallCollectionId);
+        Assert.Equal([LogCollection.FalconUninstallAction], collection.ActionList);
+        collection.MarkClaimed(_clock.Now);
+        var json = $"{{\"actions\":[{{\"action\":\"falcon-uninstall\",\"outcome\":\"{outcome}\",\"detail\":\"{detail}\"}}]}}";
+        collection.Complete(_clock.Now, [1, 2, 3], 0, null, json);
+        await _db.SaveChangesAsync();
+    }
+
+    [Fact]
+    public async Task ARouteGoesAllTheWayFromTheClickToCleanedUp()
+    {
+        await Click();
+
+        await Pass(); // Requested -> Unprotected
+        var route = await Only();
+        Assert.Equal(FalconRepairRouteState.Unprotected, route.State);
+        Assert.Equal(("group-1", "policy-2"), (route.GroupId, route.PolicyId));
+        _falcon.Verify(f => f.CreateStaticHostGroupAsync($"Kintsugi repair {route.Id:D} temporary", It.IsAny<CancellationToken>()));
+        _falcon.Verify(f => f.AddHostToGroupAsync("group-1", Device, It.IsAny<CancellationToken>()));
+        _falcon.Verify(f => f.CreateUninstallProtectionOffPolicyAsync($"Kintsugi repair {route.Id:D} temporary", "7.18.17106.0", It.IsAny<CancellationToken>()));
+        _falcon.Verify(f => f.AssignGroupToPolicyAsync("policy-2", "group-1", It.IsAny<CancellationToken>()));
+        _falcon.Verify(f => f.SetPolicyFirstInPrecedenceAsync("policy-2", It.IsAny<CancellationToken>()));
+
+        // Falcon says the policy is not applied yet: wait. Then it is applied.
+        await Pass();
+        Assert.Equal(FalconRepairRouteState.Unprotected, (await Only()).State);
+        _falcon.Setup(f => f.GetDevicePolicyAsync(Device, It.IsAny<CancellationToken>())).ReturnsAsync(new FalconDevicePolicy("policy-2", true, "DISABLED"));
+        await Pass();
+        route = await Only();
+        Assert.Equal(FalconRepairRouteState.ProtectionOff, route.State);
+
+        await Pass(); // asks the agent
+        route = await Only();
+        Assert.NotNull(route.UninstallCollectionId);
+        await Pass(); // still waiting for the agent
+        Assert.Equal(FalconRepairRouteState.ProtectionOff, (await Only()).State);
+
+        await CompleteUninstall(route);
+        await Pass(); // Uninstalled -> Repairing in one pass
+        route = await Only();
+        Assert.Equal(FalconRepairRouteState.Repairing, route.State);
+        Assert.NotNull(route.UninstalledUtc);
+
+        // A restart inside the first hour does not settle the repair.
+        _host.RecordLastBoot(_clock.Now.AddMinutes(10), _clock.Now.AddMinutes(10));
+        await _db.SaveChangesAsync();
+        _clock.Now = _clock.Now.AddMinutes(20);
+        await Pass();
+        Assert.Equal(FalconRepairRouteState.Repairing, (await Only()).State);
+
+        _clock.Now = _clock.Now.AddHours(2);
+        _host.RecordLastBoot(_clock.Now.AddMinutes(-5), _clock.Now);
+        await _db.SaveChangesAsync();
+        await Pass();
+        route = await Only();
+        Assert.Equal(FalconRepairRouteState.Reinstalling, route.State);
+
+        await Pass(); // queues the reinstall
+        route = await Only();
+        var job = await _db.SecurityAgentInstallJobs.SingleAsync();
+        Assert.Equal(route.ReinstallJobId, job.Id);
+        Assert.Equal("7.18.17106.0", job.Version);
+        Assert.NotNull(job.BypassReason);
+
+        // The existing flow verifies the job; the route follows it.
+        job.Start(_clock.Now);
+        job.Installed(false, _clock.Now);
+        job.Verify(_clock.Now);
+        await _db.SaveChangesAsync();
+        await Pass();
+        Assert.Equal(FalconRepairRouteState.Verified, (await Only()).State);
+
+        await Pass();
+        route = await Only();
+        Assert.Equal(FalconRepairRouteState.CleanedUp, route.State);
+        Assert.False(route.IsOpen);
+        _falcon.Verify(f => f.DeletePolicyAsync("policy-2", $"Kintsugi repair {route.Id:D} temporary", It.IsAny<CancellationToken>()), Times.Once);
+        _falcon.Verify(f => f.DeleteHostGroupAsync("group-1", $"Kintsugi repair {route.Id:D} temporary", It.IsAny<CancellationToken>()), Times.Once);
+        Assert.True(_db.HostEvents.Count(e => e.Kind == HostEventKind.FalconRepairRoute) >= 8, "every state change is an event");
+    }
+
+    [Fact]
+    public async Task ProtectionThatNeverTurnsOffFailsTheRouteAfterAnHourAndCleansUp()
+    {
+        await Click();
+        await Pass();
+        _clock.Now = _clock.Now.AddMinutes(61);
+        await Pass(); // Unprotected -> Failed
+        var route = await Only();
+        Assert.Equal(FalconRepairRouteState.Failed, route.State);
+        Assert.Contains("within an hour", route.LastError);
+        await Pass(); // clean-up
+        route = await Only();
+        Assert.True(route.CleanupDone);
+        Assert.False(route.IsOpen);
+        Assert.Empty(_db.SecurityAgentInstallJobs); // Falcon was never uninstalled, so nothing is put back
+    }
+
+    [Fact]
+    public async Task APcThatNeverRunsTheUninstallFailsTheRouteAfter24HoursAndNothingIsReinstalled()
+    {
+        var route = await RouteIn(FalconRepairRouteState.ProtectionOff);
+        _clock.Now = route.ProtectionOffUtc!.Value.AddHours(25);
+        await Pass();
+        Assert.Equal(FalconRepairRouteState.Failed, (await Only()).State);
+        await Pass();
+        Assert.True((await Only()).CleanupDone);
+        Assert.Empty(_db.SecurityAgentInstallJobs);
+    }
+
+    [Fact]
+    public async Task ARepairThatTakesPastThreeDaysFailsButFalconStillGoesBack()
+    {
+        var route = await RouteIn(FalconRepairRouteState.Repairing);
+        _clock.Now = route.UninstalledUtc!.Value.AddDays(3).AddMinutes(1);
+        await Pass();
+        Assert.Equal(FalconRepairRouteState.Failed, (await Only()).State);
+        await Pass();
+        route = await Only();
+        Assert.True(route.CleanupDone);
+        var job = await _db.SecurityAgentInstallJobs.SingleAsync();
+        Assert.Equal(route.ReinstallJobId, job.Id);
+        _chat.Verify(c => c.PostAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never); // no webhook set in this test
+    }
+
+    [Fact]
+    public async Task AFailedUninstallFailsTheRouteWithTheAgentsWords()
+    {
+        await Click();
+        await Pass();
+        _falcon.Setup(f => f.GetDevicePolicyAsync(Device, It.IsAny<CancellationToken>())).ReturnsAsync(new FalconDevicePolicy(null, false, "DISABLED"));
+        await Pass();
+        await Pass();
+        await CompleteUninstall(await Only(), "failed", "Falcon's uninstaller exited with code 5.");
+        await Pass();
+        var route = await Only();
+        Assert.Equal(FalconRepairRouteState.Failed, route.State);
+        Assert.Contains("exited with code 5", route.LastError);
+        Assert.Null(route.UninstalledUtc);
+    }
+
+    [Theory]
+    [InlineData(FalconRepairRouteState.Requested)]
+    [InlineData(FalconRepairRouteState.Unprotected)]
+    [InlineData(FalconRepairRouteState.ProtectionOff)]
+    [InlineData(FalconRepairRouteState.Repairing)]
+    [InlineData(FalconRepairRouteState.Reinstalling)]
+    [InlineData(FalconRepairRouteState.Verified)]
+    public async Task EveryStateCleansUpWhateverTheRouteMadeAndClosesAfterAFailure(FalconRepairRouteState state)
+    {
+        var route = await RouteIn(state);
+        route.Fail("test", _clock.Now);
+        await _db.SaveChangesAsync();
+        await Pass();
+        route = await Only();
+        Assert.True(route.CleanupDone);
+        Assert.False(route.IsOpen);
+        var expected = state >= FalconRepairRouteState.Unprotected ? Times.Once() : Times.Never();
+        _falcon.Verify(f => f.DeletePolicyAsync("policy-1", It.IsAny<string>(), It.IsAny<CancellationToken>()), expected);
+        _falcon.Verify(f => f.DeleteHostGroupAsync("group-1", It.IsAny<string>(), It.IsAny<CancellationToken>()), expected);
+        // Falcon goes back exactly when it had been taken off.
+        Assert.Equal(route.UninstalledUtc is null ? 0 : 1, _db.SecurityAgentInstallJobs.Count());
+    }
+
+    [Fact]
+    public async Task ACleanUpFalconRefusesIsRetriedAndTheRouteStaysOpen()
+    {
+        var route = await RouteIn(FalconRepairRouteState.Verified);
+        _falcon.Setup(f => f.DeletePolicyAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>())).ThrowsAsync(new ExternalServiceException("Falcon is down"));
+        await Pass();
+        route = await Only();
+        Assert.Equal(FalconRepairRouteState.Verified, route.State);
+        Assert.Contains("Falcon is down", route.LastError);
+        Assert.True(route.IsOpen);
+        _falcon.Setup(f => f.DeletePolicyAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
+        await Pass();
+        Assert.Equal(FalconRepairRouteState.CleanedUp, (await Only()).State);
+    }
+
+    [Fact]
+    public async Task AMissingScopeFailsTheRouteAtTheStartAndSaysWhichInWords()
+    {
+        _falcon.Setup(f => f.CreateStaticHostGroupAsync(It.IsAny<string>(), It.IsAny<CancellationToken>())).ThrowsAsync(new FalconScopeMissingException("Host groups: Write"));
+        await Click();
+        await Pass();
+        var route = await Only();
+        Assert.Equal(FalconRepairRouteState.Failed, route.State);
+        Assert.Contains("Host groups: Write", route.LastError);
+        var scopes = await new FalconRepairRouteQueryHandlers(new HostRepository(_db), new PatchFailureRepository(_db), Routes)
+            .Handle(new GetFalconRepairScopesQuery(), CancellationToken.None);
+        Assert.Contains("Host groups: Write", scopes.LastScopeProblem);
+        Assert.Equal(["Host groups: Write", "Sensor update policies: Write"], scopes.Required);
+    }
+
+    // ---- the reinstall bypasses the kill switch, and only that ------------------------------------------------
+
+    [Fact]
+    public void TheRouteJobIgnoresTheKillSwitchAndThePinButNotAServerOrMaintenance()
+    {
+        var policy = SecurityAgentInstallPolicy.Create("crowdstrike_falcon", false, null, null, null, null, null, null);
+        var now = DateTimeOffset.UtcNow;
+        Assert.Equal("installs_off", SecurityAgentInstallPlanner.WhyNot(_host, policy, now));
+        Assert.Null(SecurityAgentInstallPlanner.WhyNot(_host, policy, now, repairRouteJob: true));
+
+        var server = new Host("srv-1", "SERIAL-S", "Windows Server 2022");
+        Assert.Equal("server", SecurityAgentInstallPlanner.WhyNot(server, policy, now, repairRouteJob: true));
+        var job = SecurityAgentInstallJob.ForRepairRoute(_host.Id, "crowdstrike_falcon", "Windows", "7.18.17106.0", Guid.NewGuid(), now);
+        Assert.Contains("although installs are off", job.BypassReason);
+        Assert.Null(SecurityAgentInstallJob.Create(_host.Id, "crowdstrike_falcon", "Windows", "7.18.17106.0", now).BypassReason);
+    }
+
+    [Fact]
+    public async Task AHostWithAnOpenRouteGetsNoJobFromThePlanner()
+    {
+        await Click();
+        var installs = new SecurityAgentInstallRepository(_db);
+        await installs.AddPolicyAsync(SecurityAgentInstallPolicy.Create("crowdstrike_falcon", true, null, "7.18.17106", null, null, null, null), CancellationToken.None);
+        var expectations = new Mock<ISecurityAgentExpectations>();
+        expectations.Setup(e => e.ExpectedFor(It.IsAny<string>())).Returns(["crowdstrike_falcon"]);
+        var row = HostSecurityAgent.Create(_host.Id, "crowdstrike_falcon", _clock.Now);
+        row.Report(SecurityAgentStatus.Missing, null, null, null, null, _clock.Now, null, _clock.Now);
+        await _db.SaveChangesAsync();
+
+        await new SecurityAgentInstallPlanner(installs, expectations.Object, Routes).PlanAsync(_host, [row], _clock.Now, CancellationToken.None);
+        await _db.SaveChangesAsync();
+        Assert.Empty(_db.SecurityAgentInstallJobs);
+
+        await new SecurityAgentInstallPlanner(installs, expectations.Object).PlanAsync(_host, [row], _clock.Now, CancellationToken.None);
+        await _db.SaveChangesAsync();
+        Assert.Single(_db.SecurityAgentInstallJobs);
+    }
+
+    // ---- the guard: only what the route made ------------------------------------------------------------------
+
+    private sealed class Stub(Func<HttpRequestMessage, HttpResponseMessage> answer) : HttpMessageHandler
+    {
+        public List<string> Calls { get; } = [];
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Calls.Add($"{request.Method} {request.RequestUri!.PathAndQuery}");
+            return Task.FromResult(answer(request));
+        }
+    }
+
+    private static HttpResponseMessage Json(string body, HttpStatusCode status = HttpStatusCode.OK) =>
+        new(status) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
+
+    private static FalconRepairRouteClient ClientOver(Stub stub)
+    {
+        var settings = new Mock<IFalconSettingsRepository>();
+        settings.Setup(s => s.GetAsync(It.IsAny<CancellationToken>())).ReturnsAsync(FalconSettings.Create(true, "client", "secret", null, null));
+        return new FalconRepairRouteClient(new HttpClient(stub), settings.Object);
+    }
+
+    private static HttpResponseMessage Route(HttpRequestMessage request, string existingName) =>
+        request.RequestUri!.AbsolutePath == "/oauth2/token" ? Json("{\"access_token\":\"t\"}")
+        : request.Method == HttpMethod.Get ? Json($"{{\"resources\":[{{\"id\":\"x\",\"name\":\"{existingName}\"}}]}}")
+        : Json("{\"resources\":[]}");
+
+    [Fact]
+    public async Task APolicyNotCalledWhatTheRouteNamedItIsNeverDisabledOrDeleted()
+    {
+        var stub = new Stub(r => Route(r, "Our production policy"));
+        var ex = await Assert.ThrowsAsync<ExternalServiceException>(() => ClientOver(stub).DeletePolicyAsync("abc", "Kintsugi repair 1 temporary", CancellationToken.None));
+        Assert.Contains("left alone", ex.Message);
+        Assert.DoesNotContain(stub.Calls, c => c.StartsWith("DELETE") || c.StartsWith("POST /policy"));
+    }
+
+    [Fact]
+    public async Task AGroupNotCalledWhatTheRouteNamedItIsNeverDeleted()
+    {
+        var stub = new Stub(r => Route(r, "Finance PCs"));
+        await Assert.ThrowsAsync<ExternalServiceException>(() => ClientOver(stub).DeleteHostGroupAsync("abc", "Kintsugi repair 1 temporary", CancellationToken.None));
+        Assert.DoesNotContain(stub.Calls, c => c.StartsWith("DELETE"));
+    }
+
+    [Fact]
+    public async Task OurOwnPolicyAndGroupAreDisabledAndDeleted()
+    {
+        var name = "Kintsugi repair 1 temporary";
+        var stub = new Stub(r => Route(r, name));
+        var client = ClientOver(stub);
+        await client.DeletePolicyAsync("pol", name, CancellationToken.None);
+        await client.DeleteHostGroupAsync("grp", name, CancellationToken.None);
+        Assert.Contains(stub.Calls, c => c.StartsWith("POST /policy/entities/sensor-update-actions/v1?action_name=disable"));
+        Assert.Contains(stub.Calls, c => c == "DELETE /policy/entities/sensor-update/v1?ids=pol");
+        Assert.Contains(stub.Calls, c => c == "DELETE /devices/entities/host-groups/v1?ids=grp");
+    }
+
+    [Fact]
+    public async Task AnObjectAlreadyGoneIsNotAnError()
+    {
+        var stub = new Stub(r => r.RequestUri!.AbsolutePath == "/oauth2/token" ? Json("{\"access_token\":\"t\"}") : Json("{}", HttpStatusCode.NotFound));
+        var client = ClientOver(stub);
+        await client.DeletePolicyAsync("pol", "n", CancellationToken.None);
+        await client.DeleteHostGroupAsync("grp", "n", CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task A403NamesTheMissingScopeInWords()
+    {
+        var stub = new Stub(r => r.RequestUri!.AbsolutePath == "/oauth2/token" ? Json("{\"access_token\":\"t\"}") : Json("{}", HttpStatusCode.Forbidden));
+        var ex = await Assert.ThrowsAsync<FalconScopeMissingException>(() => ClientOver(stub).CreateStaticHostGroupAsync("n", CancellationToken.None));
+        Assert.Equal("Host groups: Write", ex.Scope);
+        Assert.Contains("Grant it in the Falcon console", ex.Message);
+        var policy = await Assert.ThrowsAsync<FalconScopeMissingException>(() => ClientOver(stub).CreateUninstallProtectionOffPolicyAsync("n", "7.18.17106.0", CancellationToken.None));
+        Assert.Equal("Sensor update policies: Write", policy.Scope);
+    }
+
+    [Fact]
+    public async Task ThePolicyIsCreatedWithUninstallProtectionDisabledAtTheHostsSensorVersionAndPrecedenceKeepsOthersInOrder()
+    {
+        string? created = null, precedence = null;
+        var stub = new Stub(r =>
+        {
+            if (r.RequestUri!.AbsolutePath == "/oauth2/token") { return Json("{\"access_token\":\"t\"}"); }
+            if (r.Method == HttpMethod.Post && r.RequestUri.AbsolutePath == "/policy/entities/sensor-update/v2") { created = r.Content!.ReadAsStringAsync().Result; return Json("{\"resources\":[{\"id\":\"new\"}]}"); }
+            if (r.Method == HttpMethod.Get) { return Json("{\"resources\":[\"b\",\"new\",\"a\"]}"); }
+            if (r.Method == HttpMethod.Patch) { precedence = r.Content!.ReadAsStringAsync().Result; }
+            return Json("{\"resources\":[]}");
+        });
+        var client = ClientOver(stub);
+        Assert.Equal("new", await client.CreateUninstallProtectionOffPolicyAsync("n", "7.18.17106.0", CancellationToken.None));
+        Assert.Contains("\"uninstall_protection\":\"DISABLED\"", created);
+        Assert.Contains("\"sensor_version\":\"7.18.17106\"", created);
+        await client.SetPolicyFirstInPrecedenceAsync("new", CancellationToken.None);
+        Assert.Contains("\"ids\":[\"new\",\"b\",\"a\"]", precedence);
+    }
+
+    [Fact]
+    public void TheDevicesAppliedPolicyIsReadFromTheHostsApiAnswer()
+    {
+        using var doc = System.Text.Json.JsonDocument.Parse("{\"resources\":[{\"device_policies\":{\"sensor_update\":{\"policy_id\":\"p\",\"applied\":false,\"uninstall_protection\":\"DISABLED\"}}}]}");
+        Assert.Equal(new FalconDevicePolicy("p", false, "DISABLED"), FalconRepairRouteClient.ReadDevicePolicy(doc.RootElement));
+        using var none = System.Text.Json.JsonDocument.Parse("{\"resources\":[]}");
+        Assert.Null(FalconRepairRouteClient.ReadDevicePolicy(none.RootElement));
+    }
+}

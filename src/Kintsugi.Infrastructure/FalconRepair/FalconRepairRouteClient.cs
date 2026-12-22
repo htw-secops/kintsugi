@@ -1,0 +1,213 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json;
+using Kintsugi.Application.Common.Exceptions;
+using Kintsugi.Application.Common.Interfaces;
+using Kintsugi.Application.FalconRepair;
+using Kintsugi.Infrastructure.SecurityAgentInstall;
+
+namespace Kintsugi.Infrastructure.FalconRepair;
+
+/// <summary>
+/// The Falcon calls of the CrowdStrike repair route (IP-1342), with the same token handling as every Falcon client here. It needs the
+/// API client to hold <b>Host groups: Write</b> and <b>Sensor update policies: Write</b>; a 403 says which, in words
+/// (<see cref="FalconScopeMissingException"/>).
+/// </summary>
+/// <remarks>
+/// <para><b>Only what the route made.</b> The delete calls take the name the route gave the object, read the object first, and refuse
+/// when Falcon says it is called anything else: a wrong stored id can never delete somebody's own policy or group. Nothing here edits
+/// an existing policy or group, and the one change to something already there is the precedence order, which puts the temporary policy
+/// first and keeps every other policy in the order Falcon listed it.</para>
+/// <para><b>Not confirmed against a live tenant.</b> The paths, bodies and field names (<c>sensor_version</c>, <c>uninstall_protection</c>,
+/// <c>device_policies.sensor_update</c>) are from Falcon's documentation; the tests use synthetic answers. Nothing in the build ran
+/// against the real tenant.</para>
+/// </remarks>
+public class FalconRepairRouteClient : IFalconRepairRouteClient
+{
+    private const string Groups = "/devices/entities/host-groups/v1";
+    private const string GroupActions = "/devices/entities/host-group-actions/v1";
+    private const string Policies = "/policy/entities/sensor-update/v2";
+    private const string PolicyActions = "/policy/entities/sensor-update-actions/v1";
+    private const string Precedence = "/policy/entities/sensor-update-precedence/v1";
+    private const string PolicyQuery = "/policy/queries/sensor-update/v1";
+    private const string Devices = "/devices/entities/devices/v2";
+
+    private readonly HttpClient _http;
+    private readonly IFalconSettingsRepository _settings;
+    private Uri? _root;
+    private string? _token;
+
+    public FalconRepairRouteClient(HttpClient http, IFalconSettingsRepository settings)
+    {
+        _http = http;
+        _settings = settings;
+    }
+
+    public async Task<string> CreateStaticHostGroupAsync(string name, CancellationToken cancellationToken)
+    {
+        var body = new { resources = new[] { new { name, description = "Temporary: Kintsugi's CrowdStrike repair route. Holds one PC and is deleted when the route ends.", group_type = "static", assignment_rule = "" } } };
+        using var answer = await SendAsync(HttpMethod.Post, Groups, body, "Host groups: Write", cancellationToken);
+        return FirstId(answer) ?? throw new ExternalServiceException("Falcon created the host group but returned no id.");
+    }
+
+    public async Task AddHostToGroupAsync(string groupId, string deviceId, CancellationToken cancellationToken)
+    {
+        var body = new
+        {
+            action_parameters = new[] { new { name = "filter", value = $"(device_id:['{Safe(deviceId)}'])" } },
+            ids = new[] { groupId },
+        };
+        (await SendAsync(HttpMethod.Post, $"{GroupActions}?action_name=add-hosts", body, "Host groups: Write", cancellationToken)).Dispose();
+    }
+
+    public async Task<string> CreateUninstallProtectionOffPolicyAsync(string name, string sensorVersion, CancellationToken cancellationToken)
+    {
+        var body = new
+        {
+            resources = new[]
+            {
+                new
+                {
+                    name,
+                    description = "Temporary: Kintsugi's CrowdStrike repair route. Applies to one PC and is deleted when the route ends.",
+                    platform_name = "Windows",
+                    settings = new { sensor_version = SensorVersion(sensorVersion), uninstall_protection = "DISABLED" },
+                },
+            },
+        };
+        using var answer = await SendAsync(HttpMethod.Post, Policies, body, "Sensor update policies: Write", cancellationToken);
+        return FirstId(answer) ?? throw new ExternalServiceException("Falcon created the sensor update policy but returned no id.");
+    }
+
+    public async Task AssignGroupToPolicyAsync(string policyId, string groupId, CancellationToken cancellationToken)
+    {
+        (await SendAsync(HttpMethod.Post, $"{PolicyActions}?action_name=add-host-group",
+            new { action_parameters = new[] { new { name = "group_id", value = groupId } }, ids = new[] { policyId } }, "Sensor update policies: Write", cancellationToken)).Dispose();
+        (await SendAsync(HttpMethod.Post, $"{PolicyActions}?action_name=enable", new { ids = new[] { policyId } }, "Sensor update policies: Write", cancellationToken)).Dispose();
+    }
+
+    public async Task SetPolicyFirstInPrecedenceAsync(string policyId, CancellationToken cancellationToken)
+    {
+        using var listed = await SendAsync(HttpMethod.Get, $"{PolicyQuery}?filter={Uri.EscapeDataString("platform_name:'Windows'")}&sort=precedence.asc&limit=500", null, "Sensor update policies: Write", cancellationToken);
+        var others = Resources(listed).Where(id => id != policyId).ToList();
+        (await SendAsync(HttpMethod.Patch, Precedence, new { ids = new[] { policyId }.Concat(others), platform_name = "Windows" }, "Sensor update policies: Write", cancellationToken)).Dispose();
+    }
+
+    public async Task<FalconDevicePolicy?> GetDevicePolicyAsync(string deviceId, CancellationToken cancellationToken)
+    {
+        using var answer = await SendAsync(HttpMethod.Get, $"{Devices}?ids={Uri.EscapeDataString(deviceId)}", null, "Hosts: Read", cancellationToken);
+        return ReadDevicePolicy(answer.RootElement);
+    }
+
+    public async Task DeletePolicyAsync(string policyId, string expectedName, CancellationToken cancellationToken)
+    {
+        using var found = await SendAsync(HttpMethod.Get, $"{Policies}?ids={Uri.EscapeDataString(policyId)}", null, "Sensor update policies: Write", cancellationToken, allowNotFound: true);
+        if (found is null || FirstResource(found) is not { } resource)
+        {
+            return; // already gone
+        }
+
+        RefuseUnlessOurs(resource, expectedName, "sensor update policy");
+        (await SendAsync(HttpMethod.Post, $"{PolicyActions}?action_name=disable", new { ids = new[] { policyId } }, "Sensor update policies: Write", cancellationToken)).Dispose();
+        (await SendAsync(HttpMethod.Delete, $"/policy/entities/sensor-update/v1?ids={Uri.EscapeDataString(policyId)}", null, "Sensor update policies: Write", cancellationToken, allowNotFound: true))?.Dispose();
+    }
+
+    public async Task DeleteHostGroupAsync(string groupId, string expectedName, CancellationToken cancellationToken)
+    {
+        using var found = await SendAsync(HttpMethod.Get, $"{Groups}?ids={Uri.EscapeDataString(groupId)}", null, "Host groups: Write", cancellationToken, allowNotFound: true);
+        if (found is null || FirstResource(found) is not { } resource)
+        {
+            return;
+        }
+
+        RefuseUnlessOurs(resource, expectedName, "host group");
+        (await SendAsync(HttpMethod.Delete, $"{Groups}?ids={Uri.EscapeDataString(groupId)}", null, "Host groups: Write", cancellationToken, allowNotFound: true))?.Dispose();
+    }
+
+    /// <summary>The guard behind "Kintsugi may change only the Falcon objects it made".</summary>
+    internal static void RefuseUnlessOurs(JsonElement resource, string expectedName, string what)
+    {
+        var name = resource.ValueKind == JsonValueKind.Object && resource.TryGetProperty("name", out var n) && n.ValueKind == JsonValueKind.String ? n.GetString() : null;
+        if (!string.Equals(name, expectedName, StringComparison.Ordinal))
+        {
+            throw new ExternalServiceException($"Falcon's {what} with the stored id is not called what Kintsugi named it, so it was left alone.");
+        }
+    }
+
+    /// <summary><c>7.18.17106.0</c> (what the sensor reports) to <c>7.18.17106</c>: the form a sensor update policy names. Anything else is sent as it is.</summary>
+    internal static string SensorVersion(string reported)
+    {
+        var parts = reported.Trim().Split('.');
+        return parts.Length == 4 && parts.All(p => p.Length > 0 && p.All(char.IsDigit)) ? string.Join('.', parts.Take(3)) : reported.Trim();
+    }
+
+    internal static FalconDevicePolicy? ReadDevicePolicy(JsonElement answer)
+    {
+        if (!answer.TryGetProperty("resources", out var resources) || resources.ValueKind != JsonValueKind.Array || resources.GetArrayLength() == 0
+            || !resources[0].TryGetProperty("device_policies", out var policies) || !policies.TryGetProperty("sensor_update", out var update))
+        {
+            return null;
+        }
+
+        string? Text(string field) => update.TryGetProperty(field, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+        var applied = update.TryGetProperty("applied", out var a) && a.ValueKind == JsonValueKind.True;
+        return new FalconDevicePolicy(Text("policy_id"), applied, Text("uninstall_protection"));
+    }
+
+    private static string Safe(string id) => id.All(c => char.IsLetterOrDigit(c) || c is '-' or '_') ? id : throw new ExternalServiceException("The Falcon device id has an unexpected shape, so nothing was sent.");
+
+    private static string? FirstId(JsonDocument answer) => Resources(answer).FirstOrDefault();
+
+    private static IEnumerable<string> Resources(JsonDocument answer) =>
+        answer.RootElement.TryGetProperty("resources", out var r) && r.ValueKind == JsonValueKind.Array
+            ? r.EnumerateArray().Select(e => e.ValueKind == JsonValueKind.String ? e.GetString() : e.ValueKind == JsonValueKind.Object && e.TryGetProperty("id", out var id) ? id.GetString() : null).OfType<string>()
+            : [];
+
+    private static JsonElement? FirstResource(JsonDocument answer) =>
+        answer.RootElement.TryGetProperty("resources", out var r) && r.ValueKind == JsonValueKind.Array && r.GetArrayLength() > 0 ? r[0] : null;
+
+    private async Task<JsonDocument> SendAsync(HttpMethod method, string path, object? body, string scope, CancellationToken ct) =>
+        (await SendAsync(method, path, body, scope, ct, allowNotFound: false))!;
+
+    private async Task<JsonDocument?> SendAsync(HttpMethod method, string path, object? body, string scope, CancellationToken ct, bool allowNotFound)
+    {
+        _root ??= await FalconApi.RootAsync(_settings, ct);
+        _token ??= await FalconApi.TokenAsync(_http, _settings, _root, ct);
+        try
+        {
+            using var request = new HttpRequestMessage(method, new Uri(_root, path));
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _token);
+            if (body is not null)
+            {
+                request.Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
+            }
+
+            using var response = await _http.SendAsync(request, ct);
+            if (response.StatusCode == HttpStatusCode.Forbidden)
+            {
+                throw new FalconScopeMissingException(scope);
+            }
+
+            if (allowNotFound && response.StatusCode == HttpStatusCode.NotFound)
+            {
+                return null;
+            }
+
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new ExternalServiceException(FalconApi.Describe(response.StatusCode, "Falcon refused the repair route's request"));
+            }
+
+            return JsonDocument.Parse(await FalconApi.ReadBodyAsync(response, ct));
+        }
+        catch (HttpRequestException ex)
+        {
+            throw new ExternalServiceException($"Falcon could not be reached ({ex.HttpRequestError}).");
+        }
+        catch (JsonException)
+        {
+            throw new ExternalServiceException("Falcon answered with something that is not the expected JSON.");
+        }
+    }
+}

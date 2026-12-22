@@ -22,16 +22,23 @@ public class SecurityAgentInstallPlanner
     private readonly ISecurityAgentInstallRepository _repository;
     private readonly ISecurityAgentExpectations _expectations;
 
-    public SecurityAgentInstallPlanner(ISecurityAgentInstallRepository repository, ISecurityAgentExpectations expectations)
+    private readonly IFalconRepairRouteRepository? _routes;
+
+    /// <param name="routes">When given, a host with an open CrowdStrike repair route gets no job from here: the route owns putting
+    /// Falcon back, and a job made while the repair install runs would reinstall Falcon under it (IP-1342).</param>
+    public SecurityAgentInstallPlanner(ISecurityAgentInstallRepository repository, ISecurityAgentExpectations expectations, IFalconRepairRouteRepository? routes = null)
     {
         _repository = repository;
         _expectations = expectations;
+        _routes = routes;
     }
 
     /// <summary>Why this host must not be installed to right now, or null when it may be. Pure.</summary>
-    public static string? WhyNot(Host host, SecurityAgentInstallPolicy policy, DateTimeOffset now)
+    /// <param name="repairRouteJob">The job is the CrowdStrike repair route's reinstall (<see cref="SecurityAgentInstallJob.BypassReason"/>):
+    /// it ignores the kill switch and the pinned version, and nothing else. A removed host, maintenance, a server and an excluded host still stop it.</param>
+    public static string? WhyNot(Host host, SecurityAgentInstallPolicy policy, DateTimeOffset now, bool repairRouteJob = false)
     {
-        if (!policy.InstallsEnabled)
+        if (!policy.InstallsEnabled && !repairRouteJob)
         {
             return "installs_off";
         }
@@ -42,7 +49,7 @@ public class SecurityAgentInstallPlanner
         }
 
         var platform = PlatformBucket.From(host.OperatingSystem);
-        if (policy.PinnedVersionFor(platform) is null)
+        if (policy.PinnedVersionFor(platform) is null && !repairRouteJob)
         {
             return "no_pinned_version";
         }
@@ -65,6 +72,11 @@ public class SecurityAgentInstallPlanner
     {
         var policy = await _repository.GetPolicyAsync(cancellationToken);
         if (policy is null || WhyNot(host, policy, now) is not null)
+        {
+            return;
+        }
+
+        if (_routes is not null && (await _routes.GetOpenAsync(cancellationToken)).Any(r => r.HostId == host.Id))
         {
             return;
         }
