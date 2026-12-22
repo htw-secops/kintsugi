@@ -3896,6 +3896,8 @@ temporary. **Nothing starts a route but that click**: no setting, no background 
   A clean-up Falcon refuses is retried every pass, and the route stays open meanwhile.
 - **Alerts** go to the CVE alert webhook (else the investigation one) when Falcon is uninstalled, when it is verified back, and when a
   route fails after the uninstall. Every state change is a `FalconRepairRoute` host event.
+- **Autonomy:** a PC with an open route is listed under the cause `falcon-repair` (`AutonomyCauseAnalyzer.FalconRepair`, `PatchNowEligible` false), while it is open only. `AutonomyInputs.LoadAsync`
+  takes the route repository as an optional last argument, so a handler built without it simply has no such cause.
 - **Routes:** `POST` and `GET /api/admin/hosts/{id}/falcon-repair-route` and `GET /api/admin/falcon-repair-route-scopes`, `[RequireAdminSession]`, no
   nginx change. The POST refuses a host the trigger does not match, a server, a non-Windows host, a Falcon that is not reporting ok with a
   device id and version, and Falcon not set up. The Windows agent's half is "CrowdStrike out of the way of a repair install" in

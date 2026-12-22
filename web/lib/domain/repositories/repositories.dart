@@ -11,6 +11,7 @@ library;
 
 import 'dart:typed_data';
 
+import '../entities/falcon_repair_route.dart';
 import '../entities/agent_package.dart';
 import '../entities/appearance.dart';
 import '../entities/ai_usage.dart';
@@ -287,6 +288,16 @@ abstract interface class AutonomyRepository {
   Future<ExposureReport> exposureReport();
 
   Future<AutonomyPatchNowResult> patchNow(String key, {required int expectedConnected, required bool includeOffline});
+}
+
+/// The CrowdStrike repair route (IP-1342): one administrator's click on one PC, and where it is.
+abstract interface class FalconRepairRouteRepository {
+  Future<FalconRepairStatus> status(String hostId);
+
+  /// Starts a route. Throws the server's own words when it refuses (no CrowdStrike block, a route already open, Falcon not set up).
+  Future<FalconRepairRoute> start(String hostId);
+
+  Future<FalconRepairScopes> scopes();
 }
 
 /// One device's report and its collected logs — reads and writes `/api/admin/device-report`.
