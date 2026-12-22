@@ -751,13 +751,41 @@ decision (1 Dec 2026).
   (`Test-InVendorFolder`: `drivers\CrowdStrike\CSBoot.sys`) is copied; one directly in `drivers` is `skipped` ("in the drivers
   folder itself, which setup carries or leaves out on purpose"), and so is one signed by exactly `Microsoft Windows` (signer
   common name, `Test-WindowsComponent`: Windows' own components, such as Defender's `drivers\wd`; a vendor's ELAM driver carries a
-  different Microsoft publisher name and is still copied). Setup excludes WESP (`wesp.sys`, `wesp_elam.sys`, "a system
+  different Microsoft publisher name and is still copied). **Defender's own `drivers\wd\` is the exception** (IP-1334,
+  `Test-DefenderDriver`): a Start 0 driver there is copied although Microsoft-signed, with the same validly-signed, SHA-256 and
+  never-overwrite rules and the same "never stop the run" handling, because one PC's rollback was fixed only by copying Defender's
+  `wd` drivers into NewOS by hand (IP-1273 item 2). Everything else stays: other Microsoft-signed drivers skipped, and drivers directly
+  in `drivers\` (WinSetupMon, wesp, wespelam, HpPair) skipped. Setup excludes WESP (`wesp.sys`, `wesp_elam.sys`, "a system
   object") deliberately: a run that copied them as well rolled back (two PCs), and with only CSBoot.sys copied the repair
   completed. **A CSBoot rollback is retried once by this agent** (`State::give_back_csboot_rollback`, run in `State::load`
   beside the unexplained give-back): when `tried_because` names `CSBoot.sys`, the last medium comes off `tried`, the note says
   it is tried again with the same ISO, and `boot_driver_rule_retry` stays true, so a second CSBoot rollback is final. Never for
   a medium setup refused, nor when the last run was an upgrade (`purpose`: its medium never touches `tried_because`). The Falcon skip on the ISO upgrade is unchanged: lifting it waits for a real PC completing with this
   rule and for the fleet results (IP-1133).
+- **A rollback with a setup code and no driver named is tried once more after 24 hours** (IP-1334,
+  `State::give_back_setup_code_once`, `SETUP_CODE_RETRY_SECS`, run in `State::load` beside the other two give-backs). When
+  `tried_because` has "setup result 0x" and none of CSBoot.sys, "could not copy" or "missing from the new Windows"
+  (`is_setup_code_rollback`), the last medium comes off `tried` after a day, the note says it is tried again with the same ISO,
+  and `State::setup_code_retry` stays true, so a second such rollback is final: its note says it rolled back twice and the PC
+  needs a person (replace or reimage) (`rollback_note`). Evidence: four PCs rolled back with 0xC1900101-0x20017 and no driver
+  named, and every second try with the same media worked (IP-1273 T2, 3). Before this, `has_named_cause` counted a setup code
+  as a named cause, so neither the CSBoot give-back nor the 7-day one ever retried it. A CSBoot rollback keeps its own rule, an
+  unexplained one its 7 days, and a refusal or an upgrade is never given back here.
+- **The PC stays awake from the start of `prepare_and_run` until setup has staged or failed** (IP-1334): the `KeepAwake` guard
+  (`keep_awake.rs`) is held across the ISO download and `SETUP_BUDGET`, and dropped on every return. Evidence: a Surface that
+  slept between short wakes for a day only progressed while awake (IP-1273 T7). Setup starts only on mains power, so the guard's
+  own refusal to hold a request on battery never applies.
+- **Not beside a setup somebody else started** (IP-1334, `other_setup_running`): before setup starts, a running `SetupHost.exe`
+  or `setupprep.exe` (any folder, by file name) that is not one of this agent's own children makes it wait, `Outcome::Waiting`
+  "Windows setup is already running on this PC". A process listing that fails waits too. Nothing of this agent's is running at that
+  point (a setup it started earlier is `Stage::Running`, which `tick` handles), so the list of its own pids is empty there.
+- **After a REPAIRED, the pending Windows updates install at once** (IP-1334): `repair_install::tick` returns true on the tick
+  whose restart recorded the repair as having taken (an upgrade does not count), and `service::tick_repair_install` then
+  searches and runs the silent pass's own entry point, `install_windows_updates_without_restart`, under the pass's own hold
+  (`install_straight_after_repair`: no identity, a server or a waiting self-update stands it down). No card is shown, as the
+  silent pass shows none. That entry installs only updates Windows says never restart, so a cumulative update that restarts is
+  still the tray cycle's or the nobody-logged-on pass's, in the same hour when nobody is logged on (IP-1273 items 1 and 11 pressed
+  Patch now by hand for it).
 - **What waits.** Windows update installs (`blocks_updates`) and self-update (`busy`) wait while setup runs or is
   staged. A service restart would lose setup's result, and an update would fight it.
 - **How it ends.** After the restart, `InstallDate` decides: an in-place install resets it. Unchanged means Windows
@@ -1857,6 +1885,27 @@ The `REPAIR_BLOCKED` text says "It runs on the metered connection once it has wa
 **The two files go in checkpoint first, and "not applicable" is success.** The catalog returns a 24H2-and-later update's two files in no stable order, so `in_install_order` sorts them by the KB number in the file name (the checkpoint is the lower one, Microsoft's own order). `wusa` answers a checkpoint that the installed cumulative update has superseded with 0x80240017 ("not applicable", exit 2149842967), on almost every PC this ladder runs on; `msu_result` counts it as done for that file, like 2359302 ("already installed"), and the main package goes on. Only the first install after it, which runs the real check, can fail the step.
 
 **A restart that wusa asked for is not lost with a later failure.** wusa's 3010 means installed, restart wanted. If the install after it then fails, the `NEEDS_REPAIR` text carries `os_update::REBOOT_REQUIRED_MARKER` (and so does a failure of the second `.msu` after the first one's 3010, through `install_all`), which `os_update::failure_needs_restart` reads, so a forced run still restarts the host; the registry's own pending-restart keys report it to the server either way.
+
+**A second 0x80240034 for one update clears the download cache and tries again at once** (IP-1334,
+`os_update::retry_after_repeated_download_failure`, `DownloadFailures`). `download-failures.json` keeps, per update title (the install
+script prints no id for a failed download), the last download failure's code and time. A `download result code N, 0x80240034: <title>`
+line whose previous failure, within three days, had the same code runs `run_clear_download_cache` and the install once more, for the
+ordinary install (`install_and_repair`, after `repair_for` finds nothing) and for a feature upgrade (`install_feature_upgrade`, inside
+its running mark). The first one is retried the ordinary way; once cleared, the same run of failures does not clear again, and a gap of
+three days makes the next a first. 0x80240034 is not in `DOWNLOAD_CACHE_CODES` on purpose: only the repeat clears. Evidence: a feature
+upgrade failed to download twice with it on a healthy PC and clearing `SoftwareDistribution\Download` fixed it (IP-1273 items 24, 11).
+
+**An update that rolled back at restart says which step** (IP-1334, `os_update::settle_pending_after_restart`). When an install
+says a restart is required, `run_install` saves `pending-after-restart.json` (`restarting_updates_in`: the ids and KBs of the updates that
+restart, from `installed update <id> restart=<n> kb=<KBs>` lines the install script now prints; the build; the time; never a Defender
+definitions update, which keeps its id and is offered every day). At the first check-in after a later boot, if the search (which now
+prints `ID=` for every update it offers) lists any of those ids again and the build has not moved, it rolled back: the newest
+`CbsPersist_*.log` and the last 4 MB of `CBS.log` are read as plain files (`cbs_failure_in`: the last `Failed execution of queue item
+Installer: <name> (` and the first HRESULT in its line or the next) and "<KB> rolled back at restart: Windows' '<installer>' step failed
+(<HRESULT>)." is filed under `OS_FAILURE_APPLICATION_NAME` (or "...; the CBS log names no failing step."). `rolled-back-updates.json`
+counts rollbacks per KB, so the second ends "It has rolled back twice."; an install that took forgets the count. The file is deleted once read
+and the next install retries as usual. Evidence: Kintsugi showed only "InProgress 0x80242014" while CBS named the failing advanced
+installer and 0x800F0922 (IP-1273 T1). Not testable off Windows: the CBS files themselves (the parser has tests on synthetic excerpts).
 
 **Hand-over to the in-place repair install (`repair_install.rs`, #176).** `NEEDS_REPAIR` is the cue, and nothing here starts the repair install: `repair_install::note_failure` is told every failed install's text and schedules one only after the same servicing breakage in two different boots, which this ladder's repeated `NEEDS_REPAIR` (also while backed off) satisfies. While setup runs or is staged `os_update::install` returns before the ladder starts. The other way round, `repair_install::tick` does not start a wanted repair install while `os_update::install_running()` is true (the ladder included, and also after a caller such as the tray has given up waiting); the stage stays Wanted and the next tick tries again. After a repair install the next install that works clears the give-up.
 

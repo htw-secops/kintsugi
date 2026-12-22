@@ -703,6 +703,13 @@ impl Agent {
         if crate::update_notice::awaiting_check(crate::update_notice::Kind::FeatureUpgrade) {
             crate::update_notice::settle_feature_upgrade();
         }
+        // IP-1334: an update installed before a restart and offered again after it rolled back; CBS's log says which step failed.
+        if let Some(status) = os_update_status.as_ref().filter(|_| self.identity.is_some()) {
+            let offered: Vec<String> = status.offered_ids.iter().chain(status.upgrades.iter().map(|(id, _)| id)).cloned().collect();
+            if let Some(text) = os_update::settle_pending_after_restart(&offered) {
+                os_update::report_failed(&self.client, &self.config, &self.serial_number, &anyhow::anyhow!("{text}"));
+            }
+        }
         self.no_restart_updates = os_update_status.as_ref().map(|status| status.no_restart.clone());
         self.os_update_waiting = os_update_status.as_ref().map(|status| status.available);
         self.offered_upgrades = os_update_status.as_ref().map(|status| status.upgrades.clone()).unwrap_or_default();
@@ -906,7 +913,17 @@ impl Agent {
             in_maintenance: self.in_maintenance,
             is_server: system_info::is_server(),
         };
-        crate::repair_install::tick(&self.config, self.identity.as_ref(), gate);
+        let repaired = crate::repair_install::tick(&self.config, self.identity.as_ref(), gate);
+        // IP-1334: a repair just recorded as REPAIRED has the pending updates installed now, as the silent pass does, rather than
+        // at a later hourly pass. Same hold as the pass (no identity, a server, a self-update waiting), nothing shown.
+        let hold = silent_pass_hold(self.identity.is_some(), system_info::is_server(), || config::self_update_restart_marker_path().exists());
+        if install_straight_after_repair(repaired, &hold) {
+            logging::info("the repair install took; installing the pending Windows updates that need no restart now");
+            match os_update::check() {
+                Ok(status) => install_windows_updates_without_restart(&status.no_restart),
+                Err(err) => logging::warn(&format!("could not check for Windows updates after the repair install: {err:#}")),
+            }
+        }
         // After a restart: whether a maker BIOS the hardware check staged took, and BitLocker back on. No network.
         crate::maker_bios::tick();
     }
@@ -1462,6 +1479,12 @@ impl crate::server_patch::Steps for WindowsServerRun<'_> {
             }
         }
     }
+}
+
+/// Whether the tick that recorded a repair install as REPAIRED installs the pending Windows updates at once (IP-1334): yes
+/// whenever the silent pass itself would run, so nothing it holds back (a server, a self-update waiting) is installed here.
+fn install_straight_after_repair(repaired: bool, hold: &SilentPassHold) -> bool {
+    repaired && matches!(hold, SilentPassHold::Run)
 }
 
 /// The silent pass's Windows updates: those Windows says never restart, each tried once per
@@ -2364,6 +2387,16 @@ mod tests {
         assert_eq!(silent_pass_hold(true, false, || false), SilentPassHold::Run);
         assert_eq!(silent_pass_hold(false, false, || false), SilentPassHold::Quiet);
         assert!(matches!(silent_pass_hold(true, false, || true), SilentPassHold::Skip(_)));
+    }
+
+    /// IP-1334: REPAIRED recorded on this tick means the pending Windows updates are installed now, wherever the silent pass would
+    /// run; nothing else does, and nothing the pass holds back does.
+    #[test]
+    fn a_repair_recorded_as_repaired_installs_the_updates_now() {
+        assert!(install_straight_after_repair(true, &SilentPassHold::Run));
+        assert!(!install_straight_after_repair(false, &SilentPassHold::Run), "no repair settled this tick");
+        assert!(!install_straight_after_repair(true, &SilentPassHold::Quiet), "no identity");
+        assert!(!install_straight_after_repair(true, &SilentPassHold::Skip("a server")), "held like the pass");
     }
 
     fn empty_pc_with_an_update() -> UnattendedOsInputs {
