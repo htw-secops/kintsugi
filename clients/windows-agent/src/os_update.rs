@@ -2,7 +2,7 @@ use std::path::Path;
 use std::process::Command;
 
 use anyhow::{Context, Result};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
 
@@ -26,6 +26,9 @@ pub struct OsUpdateStatus {
     /// `(UpdateID, Title)` of each feature upgrade Windows Update offers this PC ("Windows 11, version 26H2"). Not counted
     /// in `available`: only `feature_update` installs one, and only up to the release an administrator named.
     pub upgrades: Vec<(String, String)>,
+    /// `UpdateID` of every pending update the search lists (feature upgrades excluded, they are in `upgrades`): what
+    /// [`settle_pending_after_restart`] looks for, to tell an update that rolled back at restart from one that installed.
+    pub offered_ids: Vec<String>,
 }
 
 impl OsUpdateStatus {
@@ -85,6 +88,9 @@ Write-Output ("RESULT=" + [int]$result.ResultCode)
 foreach ($update in $updates) {
     if ($update.InstallationBehavior.RebootBehavior -ne 0) { Write-Output ("TITLE=" + $update.Title) }
 }
+# Every pending update's id, for `settle_pending_after_restart`: an update installed before a restart that is offered again
+# after it rolled back.
+foreach ($update in $updates) { Write-Output ("ID=" + $update.Identity.UpdateID) }
 foreach ($update in $updates) {
     if ($update.InstallationBehavior.RebootBehavior -eq 0) {
         Write-Output ("TITLE=" + $update.Title)
@@ -122,6 +128,11 @@ function Write-UpdateResults($phase, $updates, $results) {
         $r = $results.GetUpdateResult($i)
         Write-Output ("{0} result code {1}, 0x{2:X8}: {3}" -f $phase, $r.ResultCode, $r.HResult, $updates.Item($i).Title)
         if ($r.ResultCode -ne 2 -and $r.ResultCode -ne 3) { $script:failed++ }
+        # For `os_update::restarting_updates_in`: which updates went in, whether each restarts, and their KB numbers.
+        elseif ($phase -eq 'install') {
+            $u = $updates.Item($i)
+            Write-Output ("installed update {0} restart={1} kb={2}" -f $u.Identity.UpdateID, $u.InstallationBehavior.RebootBehavior, ((@($u.KBArticleIDs) | ForEach-Object { 'KB' + $_ }) -join ','))
+        }
     }
 }
 $session = New-Object -ComObject Microsoft.Update.Session
@@ -460,8 +471,11 @@ fn parse_search_output(stdout: &str) -> OsUpdateStatus {
         .map(|(id, title)| (id.to_string(), title.trim().to_string()))
         .collect();
 
+    let offered_ids: Vec<String> =
+        stdout.lines().filter_map(|line| line.trim().strip_prefix("ID=")).map(str::trim).filter(|id| is_update_id(id)).map(str::to_string).collect();
+
     if count == 0 {
-        return OsUpdateStatus { scan, result_code, updates_found: reported, upgrades, ..OsUpdateStatus::default() };
+        return OsUpdateStatus { scan, result_code, updates_found: reported, upgrades, offered_ids, ..OsUpdateStatus::default() };
     }
 
     // The first title is the most significant update in the search result. There's no single
@@ -483,7 +497,7 @@ fn parse_search_output(stdout: &str) -> OsUpdateStatus {
         .map(|(id, revision)| (id.to_string(), revision.to_string()))
         .collect();
 
-    OsUpdateStatus { available: true, latest_version, no_restart, scan, result_code, updates_found: reported, upgrades }
+    OsUpdateStatus { available: true, latest_version, no_restart, scan, result_code, updates_found: reported, upgrades, offered_ids }
 }
 
 /// What the server shows as the update waiting: the first title, and how many more are queued behind it. The title is
@@ -665,7 +679,10 @@ pub fn install_feature_upgrade(id: &str) -> Result<InstallOutcome> {
         return Err(NotStarted(reason.to_string()).into());
     }
     crate::logging::info(&format!("installing the Windows feature upgrade {id}"));
-    install_marked(&feature_upgrade_script(id), FEATURE_UPGRADE_BUDGET, run_install)
+    // The retry runs inside the running mark, so setup.exe does not start between the clear and the second go.
+    install_marked(&feature_upgrade_script(id), FEATURE_UPGRADE_BUDGET, |script, budget| {
+        run_install(script, budget).or_else(|failure| retry_after_repeated_download_failure(script, budget, failure))
+    })
 }
 
 /// Another install of Windows running now, which a feature upgrade waits for: the repair install, an update install, or a
@@ -834,7 +851,8 @@ fn install_and_repair() -> Result<InstallOutcome> {
         return Ok(outcome);
     }
     let Some(repair) = repair_for(&text) else {
-        return Err(failure);
+        // Not a failure with a repair of its own: a second 0x80240034 for one update is the one case that gets the cache cleared.
+        return retry_after_repeated_download_failure(&install_script(None), None, failure);
     };
     crate::logging::warn(&format!("the Windows update install failed; trying to {} and installing once more", repair.attempt));
     let repaired = if *repair == CLEAR_DOWNLOAD_CACHE { run_clear_download_cache() } else { run_repair(repair) };
@@ -843,6 +861,99 @@ fn install_and_repair() -> Result<InstallOutcome> {
         return Err(failure.context(format!("tried to {}, which failed ({err:#})", repair.attempt)));
     }
     run_install(&install_script(None), None).map_err(|retry| retry.context(format!("{}, still failed", repair.done)))
+}
+
+/// The code whose second failure for the same update within three days clears the download cache (IP-1334): a download that
+/// failed with it twice on a healthy PC and went through once `SoftwareDistribution\Download` was cleared (IP-1273 items 24 and 11).
+const REPEATED_DOWNLOAD_CODE: &str = "0x80240034";
+
+/// How long a download failure is remembered: a second 0x80240034 for the same update within three days is "repeated".
+const REPEATED_DOWNLOAD_WINDOW_SECS: u64 = 3 * 24 * 60 * 60;
+
+/// The last download failure of each update, by title (the install script prints no id for a failed download), kept in
+/// `download-failures.json` so the next install can tell a repeat from a first.
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct DownloadFailures {
+    #[serde(default)]
+    updates: std::collections::BTreeMap<String, DownloadFailure>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct DownloadFailure {
+    /// The code, lower case.
+    code: String,
+    /// When it last failed, epoch seconds.
+    at: u64,
+    /// Whether the cache was already cleared for this run of failures: once only, so a download that still fails after the
+    /// clear does not clear it again every hour.
+    #[serde(default)]
+    cleared: bool,
+}
+
+impl DownloadFailures {
+    fn load() -> Self {
+        std::fs::read_to_string(crate::config::download_failures_path()).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+    }
+
+    fn save(&self) {
+        let written = serde_json::to_string(self).map_err(anyhow::Error::from).and_then(|text| std::fs::write(crate::config::download_failures_path(), text).map_err(Into::into));
+        if let Err(err) = written {
+            crate::logging::warn(&format!("could not save the download failures: {err:#}"));
+        }
+    }
+
+    /// Records this install's download failures (`(code, title)`, [`download_failures_in`]) and says whether one is a repeated
+    /// 0x80240034: the same update's previous failure within three days had the same code, and the cache was not cleared for
+    /// it already. Entries older than the window are dropped.
+    fn note(&mut self, failures: &[(String, String)], now: u64) -> bool {
+        self.updates.retain(|_, known| now.saturating_sub(known.at) < REPEATED_DOWNLOAD_WINDOW_SECS);
+        let mut repeated = false;
+        for (code, title) in failures {
+            let before = self.updates.get(title).filter(|known| known.code == *code);
+            let repeat = code == REPEATED_DOWNLOAD_CODE && before.is_some_and(|known| !known.cleared);
+            let cleared = repeat || before.is_some_and(|known| known.cleared);
+            self.updates.insert(title.clone(), DownloadFailure { code: code.clone(), at: now, cleared });
+            repeated |= repeat;
+        }
+        repeated
+    }
+}
+
+/// The download failures in an install's output: one `(code, title)` per "download result code 4, 0x80240034: <title>" line,
+/// the code lower case. The first such line may carry the failure's own prefix, so the text is searched, not anchored.
+fn download_failures_in(text: &str) -> Vec<(String, String)> {
+    const MARK: &str = "download result code ";
+    text.lines()
+        .filter_map(|line| {
+            let rest = &line[line.find(MARK)? + MARK.len()..];
+            let hex = rest.find("0x")?;
+            let code = rest.get(hex..hex + 10).filter(|code| code[2..].bytes().all(|b| b.is_ascii_hexdigit()))?;
+            let title = rest[hex + 10..].strip_prefix(':')?.trim();
+            (!title.is_empty()).then(|| (code.to_ascii_lowercase(), title.to_string()))
+        })
+        .collect()
+}
+
+/// A failed install whose download of one update failed with 0x80240034 for the second time within three days
+/// (IP-1334): clears Windows Update's download cache ([`run_clear_download_cache`]) and runs `script` once more at once.
+/// The first 0x80240034 is retried the ordinary way (the next install), and a failure of any other kind comes back as it is.
+/// Evidence: IP-1273 items 24 and 11 (a feature upgrade that failed to download twice with it).
+fn retry_after_repeated_download_failure(script: &str, budget: Option<std::time::Duration>, failure: anyhow::Error) -> Result<InstallOutcome> {
+    let failures = download_failures_in(&format!("{failure:#}"));
+    if failures.is_empty() {
+        return Err(failure);
+    }
+    let mut known = DownloadFailures::load();
+    let repeated = known.note(&failures, crate::schedule::now_epoch());
+    known.save();
+    if !repeated {
+        return Err(failure);
+    }
+    crate::logging::warn(&format!("a download failed with {REPEATED_DOWNLOAD_CODE} for the second time in three days; clearing Windows Update's download cache and installing once more"));
+    if let Err(err) = run_clear_download_cache() {
+        return Err(failure.context(format!("tried to {}, which failed ({err:#})", CLEAR_DOWNLOAD_CACHE.attempt)));
+    }
+    run_install(script, budget).map_err(|retry| retry.context(format!("{} after a repeated {REPEATED_DOWNLOAD_CODE}, still failed", CLEAR_DOWNLOAD_CACHE.done)))
 }
 
 /// One repair [`install`] may make before its second try.
@@ -1157,7 +1268,214 @@ pub(crate) fn run_install(script: &str, budget: Option<std::time::Duration>) -> 
         anyhow::bail!("the Windows Update install exited with {}: {}", output.status, combined.trim());
     }
 
-    Ok(InstallOutcome { reboot_required: combined.contains(REBOOT_REQUIRED_MARKER) })
+    let reboot_required = combined.contains(REBOOT_REQUIRED_MARKER);
+    if reboot_required {
+        save_pending_after_restart(&combined);
+    }
+    Ok(InstallOutcome { reboot_required })
+}
+
+/// The updates an install put in that need a restart to finish, saved when it said a restart is required, until the first
+/// check-in after a later boot says whether any rolled back (IP-1334). Kintsugi used to show only "InProgress 0x80242014" for an
+/// ordinary update that rolled back at restart, while CBS named the failing advanced installer and its HRESULT (IP-1273 T1).
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct PendingAfterRestart {
+    /// `UpdateID` of each update that restarts.
+    #[serde(default)]
+    ids: Vec<String>,
+    /// Their KB numbers ("KB5135566").
+    #[serde(default)]
+    kbs: Vec<String>,
+    /// The Windows build when they installed: a build that moved means a feature upgrade went in, not a rollback.
+    #[serde(default)]
+    build: u32,
+    /// When the install finished, epoch seconds: a boot after it is "a later boot".
+    #[serde(default)]
+    at: u64,
+}
+
+/// How many times each KB has rolled back at restart, so the second says so. Dropped once the KB stops being offered.
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct RollbackCounts {
+    #[serde(default)]
+    kbs: std::collections::BTreeMap<String, u32>,
+}
+
+/// The updates in an install's output that restart: `installed update <id> restart=<n> kb=<KB1,KB2>` lines
+/// ([`INSTALL_SCRIPT`]), where `n` is Windows' `RebootBehavior` (0 never, 1 always, 2 may). Never-restarting updates are left
+/// out: a Defender definitions update keeps its id and is offered again each day, which would read as a rollback.
+fn restarting_updates_in(output: &str) -> (Vec<String>, Vec<String>) {
+    let (mut ids, mut kbs) = (Vec::new(), Vec::new());
+    for line in output.lines() {
+        let Some(rest) = line.trim().strip_prefix("installed update ") else { continue };
+        let mut words = rest.split_whitespace();
+        let (Some(id), Some(restart), kb) = (words.next(), words.next().and_then(|w| w.strip_prefix("restart=")), words.next()) else { continue };
+        if !is_update_id(id) || restart == "0" || !restart.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        ids.push(id.to_string());
+        for kb in kb.and_then(|w| w.strip_prefix("kb=")).unwrap_or("").split(',') {
+            let digits = kb.strip_prefix("KB").unwrap_or("");
+            if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) && !kbs.contains(&kb.to_string()) {
+                kbs.push(kb.to_string());
+            }
+        }
+    }
+    (ids, kbs)
+}
+
+/// Saves `pending-after-restart.json` from an install's output that said a restart is required. Two installs before one restart
+/// add to the same file. Nothing is saved when no update in the output restarts, or the build cannot be read; failing to save is
+/// logged and never fails the install.
+fn save_pending_after_restart(output: &str) {
+    let (ids, kbs) = restarting_updates_in(output);
+    if ids.is_empty() {
+        return;
+    }
+    let Ok(build) = crate::repair_install::current_build() else { return };
+    let path = crate::config::pending_after_restart_path();
+    let mut pending: PendingAfterRestart = std::fs::read_to_string(&path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+    for id in ids {
+        if !pending.ids.contains(&id) {
+            pending.ids.push(id);
+        }
+    }
+    for kb in kbs {
+        if !pending.kbs.contains(&kb) {
+            pending.kbs.push(kb);
+        }
+    }
+    pending.build = build;
+    pending.at = crate::schedule::now_epoch();
+    let written = serde_json::to_string(&pending).map_err(anyhow::Error::from).and_then(|text| std::fs::write(&path, text).map_err(Into::into));
+    if let Err(err) = written {
+        crate::logging::warn(&format!("could not save the updates that wait for a restart: {err:#}"));
+    }
+}
+
+/// How much of the end of `CBS.log` (and of the newest `CbsPersist_*.log`) is read for a failing installer. CBS.log runs to
+/// hundreds of megabytes on a PC that has serviced for months, and the failure is at its end.
+const CBS_TAIL_BYTES: u64 = 4 << 20;
+
+/// The last installer CBS reports failing, and the first HRESULT after it: the last `Failed execution of queue item
+/// Installer: <name> (` in `log`, then the first `HRESULT_FROM_WIN32(<n>)` or `0x<8 hex digits>` after that. The HRESULT is
+/// printed as CBS writes it (`HRESULT_FROM_WIN32(15010)`), or `0x800F0922` in upper case. None when nothing in `log` failed.
+fn cbs_failure_in(log: &str) -> Option<(String, Option<String>)> {
+    const MARK: &str = "Failed execution of queue item Installer: ";
+    let after = &log[log.rfind(MARK)? + MARK.len()..];
+    let name = after[..after.find(" (")?].trim();
+    if name.is_empty() || name.contains('\n') {
+        return None;
+    }
+    // This log line and the next only, cut on a character boundary (a log can hold anything): a later line's code is not this one's.
+    let two_lines = after[name.len()..].splitn(3, '\n').take(2).collect::<Vec<_>>().join("\n");
+    let rest = &truncate_to_char_boundary(&two_lines, 2_000);
+    let win32 = rest.find("HRESULT_FROM_WIN32(").and_then(|at| {
+        let digits: String = rest[at + "HRESULT_FROM_WIN32(".len()..].chars().take_while(char::is_ascii_digit).collect();
+        (!digits.is_empty()).then(|| (at, format!("HRESULT_FROM_WIN32({digits})")))
+    });
+    let hex = rest.match_indices("0x").find_map(|(at, _)| {
+        let digits = rest.get(at + 2..at + 10)?;
+        digits.bytes().all(|b| b.is_ascii_hexdigit()).then(|| (at, format!("0x{}", digits.to_ascii_uppercase())))
+    });
+    let code = match (win32, hex) {
+        (Some(a), Some(b)) => Some(if a.0 <= b.0 { a.1 } else { b.1 }),
+        (a, b) => a.or(b).map(|(_, code)| code),
+    };
+    Some((name.to_string(), code))
+}
+
+/// What to file for the updates that rolled back at restart: "<KB> rolled back at restart: Windows' '<installer>' step failed
+/// (<HRESULT>)." with the log's cause, or "<KB> rolled back at restart; the CBS log names no failing step." without. The second
+/// rollback of one KB ends "It has rolled back twice."
+fn rollback_text(kbs: &[String], cause: Option<(String, Option<String>)>, twice: bool) -> String {
+    let which = if kbs.is_empty() { "an update".to_string() } else { kbs.join(", ") };
+    let mut text = match cause {
+        Some((installer, Some(code))) => format!("{which} rolled back at restart: Windows' '{installer}' step failed ({code})."),
+        Some((installer, None)) => format!("{which} rolled back at restart: Windows' '{installer}' step failed."),
+        None => format!("{which} rolled back at restart; the CBS log names no failing step."),
+    };
+    if twice {
+        text.push_str(" It has rolled back twice.");
+    }
+    text
+}
+
+/// The last `max` bytes of a file as text (invalid UTF-8 replaced). A plain read, no PowerShell.
+fn read_tail(path: &Path, max: u64) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path).ok()?;
+    let length = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(length.saturating_sub(max))).ok()?;
+    let mut bytes = Vec::new();
+    file.take(max).read_to_end(&mut bytes).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// The newest `CbsPersist_*.log` in `logs` by modified time.
+fn newest_cbs_persist(logs: &Path) -> Option<std::path::PathBuf> {
+    std::fs::read_dir(logs)
+        .ok()?
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| {
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            name.starts_with("cbspersist_") && name.ends_with(".log")
+        })
+        .filter_map(|entry| Some((entry.metadata().ok()?.modified().ok()?, entry.path())))
+        .max()
+        .map(|(_, path)| path)
+}
+
+/// What CBS says failed: the newest `CbsPersist_*.log` and then the tail of `CBS.log` in `logs`, read as one text so the last
+/// failure in it is the newest.
+fn cbs_failure_on_disk(logs: &Path) -> Option<(String, Option<String>)> {
+    let mut text = newest_cbs_persist(logs).and_then(|path| read_tail(&path, CBS_TAIL_BYTES)).unwrap_or_default();
+    text.push('\n');
+    text.push_str(&read_tail(&logs.join("CBS.log"), CBS_TAIL_BYTES).unwrap_or_default());
+    cbs_failure_in(&text)
+}
+
+/// Run on the check-in's search (`Agent::check_in`, with its `offered` ids): the first one after a boot that follows an install
+/// that asked for a restart says whether any of those updates rolled back (IP-1334). It did when the search offers one of their
+/// ids again and the build has not moved. Returns the failure to file under [`OS_FAILURE_APPLICATION_NAME`], from CBS's own log;
+/// the file is deleted once read, a boot or not. The next install retries the update as usual.
+pub fn settle_pending_after_restart(offered: &[String]) -> Option<String> {
+    let path = crate::config::pending_after_restart_path();
+    let text = std::fs::read_to_string(&path).ok()?;
+    let Ok(pending) = serde_json::from_str::<PendingAfterRestart>(&text) else {
+        let _ = std::fs::remove_file(&path);
+        return None;
+    };
+    if crate::repair_install::boot_epoch() <= pending.at {
+        return None;
+    }
+    let _ = std::fs::remove_file(&path);
+    let counts_path = crate::config::rolled_back_updates_path();
+    let mut counts: RollbackCounts = std::fs::read_to_string(&counts_path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+    let rolled_back = pending.ids.iter().any(|id| offered.contains(id)) && crate::repair_install::current_build().ok() == Some(pending.build);
+    if !rolled_back {
+        // They took: a KB that rolled back before and installed now starts from none.
+        if counts.kbs.keys().any(|kb| pending.kbs.contains(kb)) {
+            counts.kbs.retain(|kb, _| !pending.kbs.contains(kb));
+            save_json(&counts_path, &counts);
+        }
+        return None;
+    }
+    for kb in &pending.kbs {
+        *counts.kbs.entry(kb.clone()).or_insert(0) += 1;
+    }
+    let twice = pending.kbs.iter().any(|kb| counts.kbs.get(kb).copied().unwrap_or(0) >= 2);
+    save_json(&counts_path, &counts);
+    let text = rollback_text(&pending.kbs, cbs_failure_on_disk(&crate::config::windows_logs_dir().join("CBS")), twice);
+    crate::logging::warn(&text);
+    Some(text)
+}
+
+fn save_json<T: Serialize>(path: &Path, value: &T) {
+    let written = serde_json::to_string(value).map_err(anyhow::Error::from).and_then(|text| std::fs::write(path, text).map_err(Into::into));
+    if let Err(err) = written {
+        crate::logging::warn(&format!("could not save {}: {err:#}", path.display()));
+    }
 }
 
 /// Whether a failed install still left a restart to make: one update in the batch failed and another installed and asked
@@ -1391,6 +1709,109 @@ mod tests {
     }
 
     use super::*;
+
+    const ID_A: &str = "7a3c0d6e-1f2b-4c5d-8e9f-0a1b2c3d4e5f";
+    const ID_B: &str = "11111111-2222-3333-4444-555555555555";
+    const ID_C: &str = "99999999-8888-7777-6666-555555555555";
+
+    /// IP-1334: only updates that restart are kept (a Defender definitions update never does and is offered again every day).
+    #[test]
+    fn the_updates_that_restart_are_read_from_the_install_output() {
+        let output = format!(
+            "install result code 2, 0x00000000: 2026-12 Cumulative Update (KB5135566)\ninstalled update {ID_A} restart=2 kb=KB5135566\ninstall result code 2, 0x00000000: Defender definitions\ninstalled update {ID_B} restart=0 kb=KB2267602\ninstalled update {ID_C} restart=1 kb=\ninstalled update not-an-id restart=1 kb=KB1\ninstalled update {ID_A} restart=x kb=KB9\na reboot is required to finish\n"
+        );
+        let (ids, kbs) = restarting_updates_in(&output);
+        assert_eq!(ids, vec![ID_A.to_string(), ID_C.to_string()]);
+        assert_eq!(kbs, vec!["KB5135566".to_string()]);
+        assert_eq!(restarting_updates_in("nothing to install"), (vec![], vec![]));
+    }
+
+    /// A short synthetic excerpt in CBS's wording, not a real PC's log.
+    const CBS_EXCERPT: &str = "2026-12-20 10:00:01, Info CBS Exec: Processing complete\n\
+2026-12-20 10:00:02, Error CBS Failed execution of queue item Installer: Earlier Installer ({00000000-0000-0000-0000-000000000000}) with HRESULT HRESULT_FROM_WIN32(1603). Failure will not be ignored.\n\
+2026-12-20 10:05:11, Info CBS Exec: Processing started\n\
+2026-12-20 10:05:12, Error CBS Failed execution of queue item Installer: CSI Advanced Installer ({11111111-2222-3333-4444-555555555555}) with HRESULT HRESULT_FROM_WIN32(15010). Failure will not be ignored: A requisite component failed. [HRESULT = 0x800F0922 - CBS_E_INSTALLERS_FAILED]\n\
+2026-12-20 10:05:13, Info CBS Done\n";
+
+    #[test]
+    fn the_last_failing_installer_and_its_first_hresult_are_read_from_cbs() {
+        assert_eq!(cbs_failure_in(CBS_EXCERPT), Some(("CSI Advanced Installer".to_string(), Some("HRESULT_FROM_WIN32(15010)".to_string()))));
+        let hex = "Error CBS Failed execution of queue item Installer: Windows Servicing Installer (x) with HRESULT 0x800f0922. Failure will not be ignored";
+        assert_eq!(cbs_failure_in(hex), Some(("Windows Servicing Installer".to_string(), Some("0x800F0922".to_string()))));
+        let no_code = "Failed execution of queue item Installer: Plain Installer ({x}) and nothing else";
+        assert_eq!(cbs_failure_in(no_code), Some(("Plain Installer".to_string(), None)));
+        assert_eq!(cbs_failure_in("2026-12-20 Info CBS Exec: Processing complete"), None);
+        assert_eq!(cbs_failure_in(""), None);
+    }
+
+    #[test]
+    fn a_rollback_is_filed_with_the_step_that_failed_or_says_the_log_names_none() {
+        let kbs = vec!["KB5135566".to_string()];
+        let cause = cbs_failure_in(CBS_EXCERPT);
+        assert_eq!(
+            rollback_text(&kbs, cause.clone(), false),
+            "KB5135566 rolled back at restart: Windows' 'CSI Advanced Installer' step failed (HRESULT_FROM_WIN32(15010))."
+        );
+        assert_eq!(
+            rollback_text(&kbs, cause, true),
+            "KB5135566 rolled back at restart: Windows' 'CSI Advanced Installer' step failed (HRESULT_FROM_WIN32(15010)). It has rolled back twice."
+        );
+        assert_eq!(rollback_text(&kbs, None, false), "KB5135566 rolled back at restart; the CBS log names no failing step.");
+        assert_eq!(rollback_text(&kbs, None, true), "KB5135566 rolled back at restart; the CBS log names no failing step. It has rolled back twice.");
+        assert_eq!(rollback_text(&[], None, false), "an update rolled back at restart; the CBS log names no failing step.");
+    }
+
+    #[test]
+    fn the_search_lists_the_ids_it_offers() {
+        let status = parse_search_output(&format!("COUNT=2\nRESULT=2\nTITLE=Cumulative (KB1)\nID={ID_A}\nID={ID_B}\nID=junk\nUPGRADE={ID_C} Windows 11\n"));
+        assert_eq!(status.offered_ids, vec![ID_A.to_string(), ID_B.to_string()]);
+        assert!(parse_search_output("COUNT=0\nRESULT=2\n").offered_ids.is_empty());
+    }
+
+    const DOWNLOAD_FAILED: &str = "the Windows Update install exited with exit code: 1: download result code 4, 0x80240034: Windows 11, version 26H2\nfailed 1 of 1 update(s)";
+    const T0: u64 = 1_800_000_000;
+    const THREE_DAYS: u64 = REPEATED_DOWNLOAD_WINDOW_SECS;
+
+    #[test]
+    fn download_failures_are_read_from_the_install_output() {
+        assert_eq!(download_failures_in(DOWNLOAD_FAILED), vec![("0x80240034".to_string(), "Windows 11, version 26H2".to_string())]);
+        let two = "download result code 4, 0x8024200D: Update A (KB1)\nskipped feature upgrade: x\ndownload result code 0, 0x80240034: Update B\ninstall result code 4, 0x80240034: Update C";
+        assert_eq!(
+            download_failures_in(two),
+            vec![("0x8024200d".to_string(), "Update A (KB1)".to_string()), ("0x80240034".to_string(), "Update B".to_string())],
+            "install lines are not download failures"
+        );
+        assert!(download_failures_in("download result code 4, 0x8024: no code\ndownload result code 4, 0x80240034:").is_empty());
+    }
+
+    /// IP-1334: the first 0x80240034 clears nothing; the second for the same update within three days does; after three days it is a first.
+    #[test]
+    fn a_second_0x80240034_for_one_update_within_three_days_clears_the_cache() {
+        let failure = vec![("0x80240034".to_string(), "Windows 11, version 26H2".to_string())];
+        let mut known = DownloadFailures::default();
+        assert!(!known.note(&failure, T0), "the first is retried the ordinary way");
+        assert!(known.note(&failure, T0 + 3600), "the second within three days clears and retries");
+        assert!(!known.note(&failure, T0 + 7200), "once only: it still fails after the clear, and the cache is not cleared every hour");
+        assert!(!known.updates["Windows 11, version 26H2"].code.is_empty());
+
+        let mut late = DownloadFailures::default();
+        assert!(!late.note(&failure, T0));
+        assert!(!late.note(&failure, T0 + THREE_DAYS), "after three days it is a first again");
+        assert!(late.note(&failure, T0 + THREE_DAYS + 60));
+    }
+
+    #[test]
+    fn the_repeat_must_be_the_same_update_and_the_same_code() {
+        let mut known = DownloadFailures::default();
+        assert!(!known.note(&[("0x80240034".into(), "Update A".into())], T0));
+        assert!(!known.note(&[("0x80240034".into(), "Update B".into())], T0 + 60), "another update's first");
+        assert!(!known.note(&[("0x8024200d".into(), "Update A".into())], T0 + 120), "a different code is no repeat of 0x80240034");
+        assert!(!known.note(&[("0x8024200d".into(), "Update A".into())], T0 + 180), "and only 0x80240034 clears on a repeat");
+        assert!(known.note(&[("0x80240034".into(), "Update B".into())], T0 + 240));
+        let text = serde_json::to_string(&known).unwrap();
+        assert_eq!(serde_json::from_str::<DownloadFailures>(&text).unwrap(), known);
+    }
+
 
     #[test]
     fn the_install_script_prints_the_line_install_reads_back() {
