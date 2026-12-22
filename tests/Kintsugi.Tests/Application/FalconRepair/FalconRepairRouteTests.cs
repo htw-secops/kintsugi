@@ -427,6 +427,70 @@ public class FalconRepairRouteTests
         Assert.Single(_db.SecurityAgentInstallJobs);
     }
 
+    // ---- the fourth review's lows ----------------------------------------------------------------------------
+
+    [Fact]
+    public async Task AnOkCheckTheServerReceivedBeforeTheClaimPlusTheGraceNeverClosesAFailedRouteWhateverTheClockOnThePcSaid()
+    {
+        var route = await FailedAfterALostClaimedRequest();
+        var claimed = route.UninstallClaimedUtc!.Value;
+        var row = await _db.HostSecurityAgents.SingleAsync();
+
+        // A PC whose clock is fast dates an old Ok check 40 minutes after the claim; the server received it before the claim plus the grace.
+        row.Report(SecurityAgentStatus.Ok, null, "7.18.17106.0", Device, true, claimed.AddMinutes(40), null, claimed.AddMinutes(5));
+        await _db.SaveChangesAsync();
+        await Pass();
+        Assert.True((await Only()).IsOpen, "the server's receipt time says it is not newer");
+
+        // Genuinely after both: closes.
+        row.Report(SecurityAgentStatus.Ok, null, "7.18.17106.0", Device, true, claimed.AddMinutes(40), null, claimed.AddMinutes(45));
+        await _db.SaveChangesAsync();
+        await Pass();
+        Assert.False((await Only()).IsOpen);
+    }
+
+    [Fact]
+    public async Task ARequestThatIsClaimedBetweenTheReadAndTheWithdrawalIsTreatedAsClaimedAndTheRouteStaysOpen()
+    {
+        var route = await RouteIn(FalconRepairRouteState.ProtectionOff);
+        var collection = LogCollection.Request(_host.Id, "admin@example.com", 7, LogCollectionDetail.WarningsAndErrors, _clock.Now, actions: [LogCollection.FalconUninstallAction]);
+        route.RecordUninstallCollection(collection.Id);
+        route.Fail("Cancelled by test.", _clock.Now);
+        await _db.SaveChangesAsync();
+
+        // The read sees it unclaimed; by the time of the delete a PC has claimed it.
+        var claimedAt = _clock.Now.AddSeconds(-1);
+        var collections = new Mock<ILogCollectionRepository>();
+        collections.Setup(c => c.GetByIdAsync(collection.Id, It.IsAny<CancellationToken>())).ReturnsAsync(collection);
+        collections.Setup(c => c.WithdrawIfUnclaimedAsync(collection, It.IsAny<CancellationToken>())).Returns(() =>
+        {
+            collection.MarkClaimed(claimedAt);
+            return Task.FromResult(false);
+        });
+        var handler = new AdvanceFalconRepairRoutesCommandHandler(
+            Routes, _falcon.Object, new HostRepository(_db), collections.Object, new SecurityAgentInstallRepository(_db),
+            new HostEventRecorder(new HostEventRepository(_db)), _investigation.Object, _chat.Object, _db, _clock, new SecurityAgentRepository(_db));
+        await handler.Handle(new AdvanceFalconRepairRoutesCommand(), CancellationToken.None);
+
+        route = await Only();
+        Assert.Equal(claimedAt, route.UninstallClaimedUtc);
+        Assert.False(route.CleanupDone, "a PC is running the uninstall: the policy stays until it ends");
+        Assert.True(route.IsOpen);
+        _falcon.Verify(f => f.DeletePolicyAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task AnIdIsSavedByTheConditionalSaveAndOnlyFillsAnEmptyColumn()
+    {
+        await Click();
+        var route = await Only();
+        var routes = Routes;
+        Assert.True(await routes.SaveGroupIdAsync(route, "group-9", CancellationToken.None));
+        Assert.False(await routes.SaveGroupIdAsync(route, "group-10", CancellationToken.None));
+        Assert.True(await routes.SavePolicyIdAsync(route, "policy-9", CancellationToken.None));
+        Assert.Equal(("group-9", "policy-9"), (route.GroupId, route.PolicyId));
+    }
+
     // ---- the third review: a claimed request is never forgotten ------------------------------------------------
 
     /// <summary>The first request was claimed and its answer was lost (it timed out collecting), the route asked again, and then it failed with

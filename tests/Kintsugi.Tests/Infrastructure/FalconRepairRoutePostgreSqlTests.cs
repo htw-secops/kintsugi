@@ -193,4 +193,115 @@ public class FalconRepairRoutePostgreSqlTests
         var stored = await check.FalconRepairRoutes.SingleAsync(r => r.Id == route.Id);
         Assert.Equal(("group-1", "policy-1"), (stored.GroupId, stored.PolicyId)); // committed, not rolled back with the pass
     }
+
+    [PostgreSqlFact]
+    public async Task AnIdSavedAfterACreateCannotBeLostToACancelThatLandedFirst()
+    {
+        var cs = await Migrated();
+        var (_, route) = await OneRoute(cs);
+        await using var pass = Context(cs);
+        await using var admin = Context(cs);
+        var seenByPass = await pass.FalconRepairRoutes.SingleAsync(r => r.Id == route.Id);
+        var seenByAdmin = await admin.FalconRepairRoutes.SingleAsync(r => r.Id == route.Id);
+        seenByAdmin.Fail("Cancelled by an administrator.", DateTimeOffset.UtcNow);
+        await admin.SaveChangesAsync(); // xmin has moved on under the pass
+
+        var stored = await new FalconRepairRouteRepository(pass).SaveGroupIdAsync(seenByPass, "group-1", CancellationToken.None);
+        Assert.True(stored, "the tracked save would have failed on the stale token and lost this id");
+        Assert.Equal(("group-1", FalconRepairRouteState.Failed), (seenByPass.GroupId, seenByPass.State)); // reloaded: the pass sees the cancel too
+
+        await using var check = Context(cs);
+        var row = await check.FalconRepairRoutes.SingleAsync(r => r.Id == route.Id);
+        Assert.Equal(("group-1", FalconRepairRouteState.Failed), (row.GroupId, row.State));
+    }
+
+    [PostgreSqlFact]
+    public async Task AnIdOnlyFillsAnEmptyColumnAndNeverOverwritesOne()
+    {
+        var cs = await Migrated();
+        var (_, route) = await OneRoute(cs);
+        await using var db = Context(cs);
+        var repo = new FalconRepairRouteRepository(db);
+        var loaded = await db.FalconRepairRoutes.SingleAsync(r => r.Id == route.Id);
+        Assert.True(await repo.SavePolicyIdAsync(loaded, "policy-1", CancellationToken.None));
+        Assert.False(await repo.SavePolicyIdAsync(loaded, "policy-2", CancellationToken.None));
+        Assert.Equal("policy-1", loaded.PolicyId);
+        Assert.Null(loaded.GroupId);
+        // The reloaded row carries the new xmin, so an ordinary save afterwards works.
+        loaded.NoteProblem("later");
+        await db.SaveChangesAsync();
+    }
+
+    [PostgreSqlFact]
+    public async Task ACancelBetweenACreateAndTheSaveOfItsIdStillGetsTheObjectDeleted()
+    {
+        var cs = await Migrated();
+        var (host, route) = await OneRoute(cs);
+        await using (var seed = Context(cs))
+        {
+            var agent = HostSecurityAgent.Create(host.Id, "crowdstrike_falcon", DateTimeOffset.UtcNow);
+            agent.Report(SecurityAgentStatus.Ok, null, "7.18.17106.0", "0123456789abcdef0123456789abcdef", true, DateTimeOffset.UtcNow, null, DateTimeOffset.UtcNow);
+            seed.HostSecurityAgents.Add(agent);
+            await seed.SaveChangesAsync();
+        }
+
+        var falcon = new Mock<IFalconRepairRouteClient>();
+        // The cancel is saved while the group is being created, so the pass's read of the route is stale when it comes to save the group's id.
+        falcon.Setup(f => f.CreateStaticHostGroupAsync(It.IsAny<string>(), It.IsAny<CancellationToken>())).Returns(async () =>
+        {
+            await using var admin = Context(cs);
+            var open = await admin.FalconRepairRoutes.SingleAsync(r => r.Id == route.Id);
+            open.Fail("Cancelled by sara@example.com.", DateTimeOffset.UtcNow);
+            await admin.SaveChangesAsync();
+            return "group-1";
+        });
+
+        await using var db = Context(cs);
+        var handler = new AdvanceFalconRepairRoutesCommandHandler(
+            new FalconRepairRouteRepository(db), falcon.Object, new HostRepository(db), new LogCollectionRepository(db), new SecurityAgentInstallRepository(db),
+            new HostEventRecorder(new HostEventRepository(db)), Mock.Of<IDeviceInvestigationRepository>(), Mock.Of<IChatWebhookClient>(), db, TimeProvider.System,
+            new SecurityAgentRepository(db));
+        await handler.Handle(new AdvanceFalconRepairRoutesCommand(), CancellationToken.None);
+        await handler.Handle(new AdvanceFalconRepairRoutesCommand(), CancellationToken.None);
+
+        await using var check = Context(cs);
+        var stored = await check.FalconRepairRoutes.SingleAsync(r => r.Id == route.Id);
+        Assert.Equal("group-1", stored.GroupId);
+        Assert.True(stored.CleanupDone);
+        falcon.Verify(f => f.DeleteHostGroupAsync("group-1", It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
+        falcon.Verify(f => f.AddHostToGroupAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never); // the cancelled route went no further in Falcon
+    }
+
+    [PostgreSqlFact]
+    public async Task ARequestIsWithdrawnOnlyWhileItIsStillUnclaimed()
+    {
+        var cs = await Migrated();
+        var (host, _) = await OneRoute(cs);
+        await using (var seed = Context(cs))
+        {
+            seed.LogCollections.Add(LogCollection.Request(host.Id, "admin@example.com", 7, LogCollectionDetail.WarningsAndErrors, DateTimeOffset.UtcNow, actions: [LogCollection.FalconUninstallAction]));
+            seed.LogCollections.Add(LogCollection.Request(host.Id, "admin@example.com", 7, LogCollectionDetail.WarningsAndErrors, DateTimeOffset.UtcNow, actions: [LogCollection.FalconUninstallAction]));
+            await seed.SaveChangesAsync();
+        }
+
+        await using var db = Context(cs);
+        await using var agent = Context(cs);
+        var both = await db.LogCollections.ToListAsync();
+        var unclaimed = both[0];
+        var racing = both[1];
+
+        // A PC claims the second between the route's read and its delete.
+        var theirs = await agent.LogCollections.SingleAsync(c => c.Id == racing.Id);
+        theirs.MarkClaimed(DateTimeOffset.UtcNow);
+        await agent.SaveChangesAsync();
+
+        var repo = new LogCollectionRepository(db);
+        Assert.True(await repo.WithdrawIfUnclaimedAsync(unclaimed, CancellationToken.None));
+        Assert.False(await repo.WithdrawIfUnclaimedAsync(racing, CancellationToken.None), "claimed: not deleted");
+        Assert.Equal(LogCollectionStatus.Collecting, racing.Status); // reloaded, so the caller sees the claim
+        Assert.NotNull(racing.ClaimedUtc);
+
+        await using var check = Context(cs);
+        Assert.Equal([racing.Id], await check.LogCollections.Select(c => c.Id).ToListAsync());
+    }
 }
