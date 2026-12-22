@@ -27,3 +27,12 @@ class GetFalconRepairScopes {
 
   Future<FalconRepairScopes> call() => _repository.scopes();
 }
+
+/// An administrator stops the route on one PC. Whatever it had taken off is put back by the server.
+class CancelFalconRepairRoute {
+  const CancelFalconRepairRoute(this._repository);
+
+  final FalconRepairRouteRepository _repository;
+
+  Future<FalconRepairRoute> call(String hostId) => _repository.cancel(hostId);
+}

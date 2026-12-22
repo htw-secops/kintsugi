@@ -263,6 +263,7 @@ void _registerUseCases() {
     ..registerSingleton(RequestLogCollection(deviceReport))
     ..registerSingleton(GetFalconRepairStatus(falconRepair))
     ..registerSingleton(StartFalconRepairRoute(falconRepair))
+    ..registerSingleton(CancelFalconRepairRoute(falconRepair))
     ..registerSingleton(GetFalconRepairScopes(falconRepair))
     ..registerSingleton(DeleteLogCollection(deviceReport))
     ..registerSingleton(GetLogEntries(deviceReport))

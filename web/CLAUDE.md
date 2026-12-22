@@ -424,6 +424,8 @@ open fleet-wide, Falcon not set up) is shown as the server wrote it.
   `FalconRepairRoute` (`host_activity_mapper.dart`, appended to `_kindNames`).
 - **The Falcon settings screen** shows `FalconRepairScopeNote`: the two scopes the API client needs for a route (**Host groups: Write** and **Sensor update
   policies: Write**), and, in red, the last time Falcon answered 403 to a route and which scope it named. It is an extra: a failed read leaves it out.
+- **Cancel route** (`CancelFalconRepairRoute`, `POST .../falcon-repair-route/cancel`) is offered for any open route that has not already stopped, through its own confirm dialog
+  (`falconRepairCancelText`). The server cleans up and puts CrowdStrike back if it had been removed.
 - **Autonomy** lists a PC with an open route under the cause `falcon-repair` (server side: `AutonomyCauseAnalyzer.FalconRepair`). Patch now cannot reach it.
 - A test that pumps `DeviceReportScreen` or `FalconSettingsScreen` registers `GetFalconRepairStatus` / `GetFalconRepairScopes`, or the panel's
   `locator` lookup throws.

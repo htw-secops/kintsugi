@@ -24,7 +24,9 @@ public interface IFalconRepairRouteClient
     /// <summary>Enables the policy and assigns the group to it.</summary>
     Task AssignGroupToPolicyAsync(string policyId, string groupId, CancellationToken cancellationToken);
 
-    /// <summary>Puts the policy first in Windows sensor update precedence, leaving every other policy in the order it was in.</summary>
+    /// <summary>Puts the policy first in Windows sensor update precedence, leaving every other policy (the platform default, which cannot be
+    /// ordered, excepted) in the order Falcon lists it. Checks that order is really precedence order before it changes anything, and reads it
+    /// back afterwards; either mismatch throws <c>FalconPrecedenceException</c>.</summary>
     Task SetPolicyFirstInPrecedenceAsync(string policyId, CancellationToken cancellationToken);
 
     Task<FalconDevicePolicy?> GetDevicePolicyAsync(string deviceId, CancellationToken cancellationToken);
@@ -48,6 +50,20 @@ public interface IFalconRepairRouteRepository
     /// <summary>The newest route for the host, open or not.</summary>
     Task<FalconRepairRoute?> GetLatestForHostAsync(Guid hostId, CancellationToken cancellationToken);
 
+    /// <summary>Whether this host has an open route: what stops its removal, and the hostname merge, while one is.</summary>
+    Task<bool> HasOpenForHostAsync(Guid hostId, CancellationToken cancellationToken);
+
+    /// <summary>Takes the one lock that serialises starting a route and the background pass, across server replicas too. With
+    /// <paramref name="wait"/> false it returns null when somebody else holds it. Dispose commits (or, on failure, rolls back).</summary>
+    Task<IFalconRepairRouteLock?> LockAsync(bool wait, CancellationToken cancellationToken);
+
     /// <summary>The newest failure on any route whose text says a Falcon scope is missing; what the Falcon settings screen shows.</summary>
     Task<FalconRepairRoute?> GetLatestScopeFailureAsync(CancellationToken cancellationToken);
+}
+
+/// <summary>The lock <see cref="IFalconRepairRouteRepository.LockAsync"/> takes. It holds a database transaction: everything saved while it is
+/// held is committed by <see cref="CommitAsync"/>, and dropped if it is disposed without one.</summary>
+public interface IFalconRepairRouteLock : IAsyncDisposable
+{
+    Task CommitAsync(CancellationToken cancellationToken);
 }

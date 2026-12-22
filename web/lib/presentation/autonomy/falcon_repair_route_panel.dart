@@ -16,6 +16,9 @@ import '../../domain/usecases/falcon_repair_route_usecases.dart';
 const falconRepairConfirmText = 'This PC will be without CrowdStrike until Windows has reinstalled, usually 2–4 hours. '
     'Kintsugi puts it back automatically.';
 
+/// What the cancel dialog says. Pinned by a test.
+const falconRepairCancelText = 'The route stops and cleans up in Falcon. If CrowdStrike has already been removed from this PC, Kintsugi puts it back.';
+
 /// How often a route that is still open is read again.
 const falconRepairRefresh = Duration(seconds: 30);
 
@@ -78,6 +81,23 @@ class _FalconRepairRoutePanelState extends State<FalconRepairRoutePanel> {
     }
   }
 
+  Future<void> _cancel() async {
+    final confirmed = await showDialog<bool>(context: context, builder: (_) => const _CancelDialog());
+    if (confirmed != true || !mounted) return;
+    setState(() {
+      _starting = true;
+      _error = null;
+    });
+    try {
+      await locator<CancelFalconRepairRoute>()(widget.hostId);
+      await _load();
+    } on ApiException catch (error) {
+      if (mounted) setState(() => _error = error.message);
+    } finally {
+      if (mounted) setState(() => _starting = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final status = _status;
@@ -110,6 +130,11 @@ class _FalconRepairRoutePanelState extends State<FalconRepairRoutePanel> {
               ],
             ],
             if (_error != null) ...[const SizedBox(height: 8), AlertBox.error(_error!)],
+            // Any open route that has not already stopped can be cancelled; one that has is finishing by itself.
+            if (route != null && route.open && route.state != FalconRepairRouteState.failed) ...[
+              const SizedBox(height: 10),
+              SecondaryButton(label: 'Cancel route', busy: _starting, onPressed: _cancel),
+            ],
             if (status.canStart) ...[
               const SizedBox(height: 10),
               PrimaryButton(label: 'Remove CrowdStrike for the repair', busy: _starting, onPressed: _start),
@@ -138,6 +163,25 @@ class _ConfirmDialog extends StatelessWidget {
       actions: [
         SecondaryButton(label: 'Cancel', onPressed: () => Navigator.of(context).pop(false)),
         PrimaryButton(label: 'Remove CrowdStrike', onPressed: () => Navigator.of(context).pop(true)),
+      ],
+    );
+  }
+}
+
+class _CancelDialog extends StatelessWidget {
+  const _CancelDialog();
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    return AlertDialog(
+      backgroundColor: palette.surface,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6), side: BorderSide(color: palette.border)),
+      title: Text('Cancel the CrowdStrike repair route?', style: Theme.of(context).textTheme.titleLarge),
+      content: const SizedBox(width: 460, child: Text(falconRepairCancelText)),
+      actions: [
+        SecondaryButton(label: 'Keep going', onPressed: () => Navigator.of(context).pop(false)),
+        PrimaryButton(label: 'Cancel route', onPressed: () => Navigator.of(context).pop(true)),
       ],
     );
   }

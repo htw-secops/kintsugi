@@ -19,7 +19,12 @@ public class FalconRepairRouteConfiguration : IEntityTypeConfiguration<FalconRep
         builder.Property(r => r.RequestedBy).HasMaxLength(FalconRepairRoute.MaxRequestedByLength).IsRequired();
         builder.Property(r => r.LastError).HasMaxLength(FalconRepairRoute.MaxErrorLength);
         builder.HasIndex(r => new { r.HostId, r.RequestedAtUtc });
-        // The route is the record of what was done to a PC's Falcon, so it goes with its host and with nothing else.
-        builder.HasOne<Host>().WithMany().HasForeignKey(r => r.HostId).OnDelete(DeleteBehavior.Cascade);
+        // One open route per host, enforced by the database (IP-1342 review): two clicks at once, or a second server replica, cannot make
+        // two. Open is FalconRepairRoute.OpenExpression, written out for Postgres.
+        builder.HasIndex(r => r.HostId).IsUnique().HasDatabaseName("ux_falcon_repair_routes_one_open_per_host")
+            .HasFilter("\"State\" <> 'CleanedUp' AND NOT (\"State\" = 'Failed' AND \"CleanupDone\" AND \"ReinstallDone\")");
+        // The route is the only record of the Falcon objects it made and of a PC it took CrowdStrike off, so a host delete must not take it
+        // with it: Restrict. ConfirmHostRemoval, the hostname merge and RequestHostRemoval refuse while a route is open.
+        builder.HasOne<Host>().WithMany().HasForeignKey(r => r.HostId).OnDelete(DeleteBehavior.Restrict);
     }
 }

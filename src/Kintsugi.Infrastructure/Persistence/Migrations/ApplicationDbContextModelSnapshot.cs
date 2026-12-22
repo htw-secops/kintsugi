@@ -1290,8 +1290,17 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.Property<DateTimeOffset?>("ProtectionOffUtc")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<DateTimeOffset?>("ReinstallAlertedUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("ReinstallDone")
+                        .HasColumnType("boolean");
+
                     b.Property<Guid?>("ReinstallJobId")
                         .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("ReinstallQueuedUtc")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<DateTimeOffset>("RequestedAtUtc")
                         .HasColumnType("timestamp with time zone");
@@ -1323,6 +1332,11 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasColumnType("timestamp with time zone");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("HostId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_falcon_repair_routes_one_open_per_host")
+                        .HasFilter("\"State\" <> 'CleanedUp' AND NOT (\"State\" = 'Failed' AND \"CleanupDone\" AND \"ReinstallDone\")");
 
                     b.HasIndex("HostId", "RequestedAtUtc");
 
@@ -4795,7 +4809,7 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.HasOne("Kintsugi.Domain.Entities.Host", null)
                         .WithMany()
                         .HasForeignKey("HostId")
-                        .OnDelete(DeleteBehavior.Cascade)
+                        .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });
 

@@ -68,9 +68,12 @@ public class FalconRepairRoute : BaseEntity
     /// <summary>How long the repair install may take, counted from the uninstall.</summary>
     public static readonly TimeSpan RepairWithin = TimeSpan.FromDays(3);
 
-    /// <summary>The least time a repair install is given before a PC restart counts as having settled it: a restart before the
-    /// install has even started (it waits for mains power) must not bring Falcon back under it.</summary>
-    public static readonly TimeSpan RepairMinimum = TimeSpan.FromHours(1);
+    /// <summary>How long a route may sit in <see cref="FalconRepairRouteState.Requested"/> while Falcon calls fail for a passing reason. Past it the
+    /// route fails and cleans up: the temporary policy may already be live (IP-1342 review).</summary>
+    public static readonly TimeSpan RequestedWithin = TimeSpan.FromMinutes(30);
+
+    /// <summary>How often a PC still without CrowdStrike after a failed route is alerted about.</summary>
+    public static readonly TimeSpan ReinstallAlertEvery = TimeSpan.FromHours(24);
 
     public Guid HostId { get; private set; }
     public FalconRepairRouteState State { get; private set; }
@@ -101,6 +104,17 @@ public class FalconRepairRoute : BaseEntity
     /// <summary>True once the Falcon objects this route made are deleted (or it made none).</summary>
     public bool CleanupDone { get; private set; }
 
+    /// <summary>True once nothing is left to put back: Falcon was never taken off, or the reinstall job is Verified, or Falcon reported
+    /// ok again after the uninstall. A failed route stays open until this and <see cref="CleanupDone"/> are both true, so a PC without
+    /// CrowdStrike is never lost track of (IP-1342 review).</summary>
+    public bool ReinstallDone { get; private set; }
+
+    /// <summary>When the reinstall job was queued; its time limit counts from here.</summary>
+    public DateTimeOffset? ReinstallQueuedUtc { get; private set; }
+
+    /// <summary>When the people were last told that Falcon is still not back.</summary>
+    public DateTimeOffset? ReinstallAlertedUtc { get; private set; }
+
     private FalconRepairRoute()
     {
     }
@@ -128,8 +142,14 @@ public class FalconRepairRoute : BaseEntity
         };
     }
 
-    /// <summary>Open means it still holds, or may still hold, something in Falcon or on the PC.</summary>
-    public bool IsOpen => State != FalconRepairRouteState.CleanedUp && !(State == FalconRepairRouteState.Failed && CleanupDone);
+    /// <summary>Open means it still holds, or may still hold, something in Falcon or on the PC. The same rule is
+    /// <see cref="OpenExpression"/>, which the database runs and the unique index on the host is filtered by.</summary>
+    public bool IsOpen => State != FalconRepairRouteState.CleanedUp && !(State == FalconRepairRouteState.Failed && CleanupDone && ReinstallDone);
+
+    /// <summary><see cref="IsOpen"/> as something EF can translate. Keep it in step with the filter of the unique index in
+    /// <c>FalconRepairRouteConfiguration</c>.</summary>
+    public static readonly System.Linq.Expressions.Expression<Func<FalconRepairRoute, bool>> OpenExpression =
+        r => r.State != FalconRepairRouteState.CleanedUp && !(r.State == FalconRepairRouteState.Failed && r.CleanupDone && r.ReinstallDone);
 
     /// <summary>Whether the route has taken Falcon off the PC without it being put back and verified.</summary>
     public bool FalconIsOff => UninstalledUtc is not null && State is not (FalconRepairRouteState.Verified or FalconRepairRouteState.CleanedUp);
@@ -188,7 +208,10 @@ public class FalconRepairRoute : BaseEntity
     /// <summary>A problem to show and retry; the state does not change.</summary>
     public void NoteProblem(string error)
     {
-        LastError = Cut(error);
+        // A failed route's first sentence is why it failed; a later problem (a clean-up Falcon refuses) is added after it, never over it.
+        LastError = State == FalconRepairRouteState.Failed && LastError is { } why
+            ? Cut($"{why.Split(" | ")[0]} | {error}")
+            : Cut(error);
         MarkUpdated();
     }
 
@@ -214,6 +237,31 @@ public class FalconRepairRoute : BaseEntity
     public void MarkCleanupDone()
     {
         CleanupDone = true;
+        MarkUpdated();
+    }
+
+    public void MarkReinstallDone()
+    {
+        ReinstallDone = true;
+        MarkUpdated();
+    }
+
+    public void RecordReinstallQueued(DateTimeOffset now)
+    {
+        ReinstallQueuedUtc = now;
+        MarkUpdated();
+    }
+
+    public void NoteReinstallAlert(DateTimeOffset now)
+    {
+        ReinstallAlertedUtc = now;
+        MarkUpdated();
+    }
+
+    /// <summary>The agent turned out to have run the uninstall after the route had already failed: Falcon is off, and must go back.</summary>
+    public void RecordUninstalledAfterFailure(DateTimeOffset now)
+    {
+        UninstalledUtc ??= now;
         MarkUpdated();
     }
 
