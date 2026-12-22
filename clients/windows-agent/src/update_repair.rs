@@ -843,6 +843,7 @@ pub(crate) fn clear_gave_up() {
     }
     // An install that went through no longer needs the room the repair was short of.
     let _ = std::fs::remove_file(config::repair_short_of_space_marker_path());
+    crate::reserved_storage::clear_request();
     // ...and no longer needs a metered line's wait counted either.
     let _ = std::fs::remove_file(config::repair_metered_since_path());
 }
@@ -856,6 +857,7 @@ pub(crate) fn clear_gave_up() {
 /// off"): `hiberfil.sys` is about 40% of the RAM and nothing else Kintsugi may delete is that big. The 10 GB pre-check and
 /// a failed install pass none, and the file is left empty: `disk_cleanup` then aims for its own threshold.
 pub(crate) fn mark_short_of_space(needed: Option<u64>) {
+    crate::reserved_storage::request_for_repair();
     let path = config::repair_short_of_space_marker_path();
     let text = needed.map(|bytes| bytes.to_string()).unwrap_or_default();
     if let Err(err) = std::fs::write(&path, text) {
