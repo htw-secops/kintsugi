@@ -3871,14 +3871,26 @@ temporary. **Nothing starts a route but that click**: no setting, no background 
   (`ReinstallDone`: Falcon was never removed, or the reinstall job is Verified, or Falcon reported ok again after the uninstall). A PC without CrowdStrike is
   never lost track of (IP-1342 review). At most one open route per host (**a unique partial index on `HostId` for open routes**, plus the lock below) and
   `MaxOpenFleetWide` (3) across the fleet. `FalconRepairRouteBackgroundService` runs `AdvanceFalconRepairRoutesCommand` every two minutes.
-- **One click or pass at a time.** Both the start and the pass take `IFalconRepairRouteRepository.LockAsync`: a Postgres transaction holding
-  `pg_advisory_xact_lock` (the pass uses the try form and skips when another replica has it). Other providers (the tests' InMemory) have none.
+- **One click or pass at a time, by a session lock, not a transaction.** Both the start and the pass take `IFalconRepairRouteRepository.LockAsync`: a Postgres
+  **session** advisory lock (`pg_try_advisory_lock`, or the waiting form for a click) on a connection of its own that is not pooled, released with `pg_advisory_unlock` in a
+  `finally` and, failing that, by closing the connection. It is deliberately not `pg_advisory_xact_lock`: that made a pass one transaction, so a late failure (the Falcon
+  client's 60 s timeout, a pod shutdown, a `DbUpdateException`) rolled back the Falcon ids saved straight after each create, and the objects they named could never be deleted
+  (IP-1342 re-review). Now **every `SaveChanges` commits as it happens**. The pass handles each route on its own, read afresh by id: an unexpected failure on one is noted, its unsaved
+  changes dropped (`DiscardUnsavedChanges`), and the others carry on. The client turns `HttpClient`'s own timeout into an `ExternalServiceException`. Other providers (the tests'
+  InMemory) have no lock; **the Postgres lock itself is not exercised by any test**, so check it on the first real run.
 - **Cancel.** `POST /api/admin/hosts/{id}/falcon-repair-route/cancel` (`CancelFalconRepairRouteCommand`) fails the open route with "Cancelled by <who>", and the
   ordinary clean-up does the rest, putting CrowdStrike back if it had been removed. A route stuck in `Requested` fails by itself after 30 minutes (`RequestedWithin`):
   the temporary policy may already be live, so Falcon calls are never retried for ever.
 - **The uninstall request cannot outlive the route.** Its `ExpiresUtc` is capped at `ProtectionOffUtc + 24 h` (`LogCollection.Request(notAfter)`). When a route fails
   with one outstanding (`SettleUninstallRequestAsync`): one no PC has taken is **deleted**; one a PC is running (`Collecting`) is **waited for**, with the policy still in place, then
   settled; one that finished with `done` is recorded (`RecordUninstalledAfterFailure`) so the reinstall is queued and the people told. Only then is the clean-up done.
+- **A lost uninstall answer is not a lost Falcon.** Removing the sensor can drop the network, so the agent's `done` may never arrive. Asked again, the agent answers `done` if its flag
+  is the route's, stamped `uninstalled=` and `CSAgent` is gone, and the server also counts a `skipped` "not installed" answer after a request was sent as removed (`FalconUninstallAnswers`):
+  recorded, the reinstall queued, the people told, on the normal path and on the failed one. On the failed path with no answer at all, a PC whose own security-agent report says Falcon
+  is missing, reported after the request, is treated the same.
+- **Close.** A failed route whose clean-up is done but whose CrowdStrike never comes back (the PC is retired or gone) would hold a fleet slot and block the host's removal for good. An
+  administrator closes it (`POST /api/admin/hosts/{id}/falcon-repair-route/close`, `CloseFalconRepairRouteCommand`): it sets `ReinstallDone` and records `ClosedBy` and `ClosedAtUtc`, and a
+  host event says the PC may still be without CrowdStrike. Only a Failed route with `CleanupDone` (`CanBeClosedByAdmin`); anything else is a conflict.
 - **A host with an open route is not removed**: `HostRepository.DeleteAsync` (ConfirmHostRemoval and the hostname merge) and `RequestHostRemoval` refuse with a conflict, and the
   route's foreign key is `Restrict`, so a delete could never take the record of the Falcon objects with it. A finished route is deleted with its host.
 - **Kintsugi changes only the Falcon objects it made.** The group and policy are named `Kintsugi repair <route id> temporary`

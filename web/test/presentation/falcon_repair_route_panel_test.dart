@@ -16,6 +16,7 @@ class _Routes implements FalconRepairRouteRepository {
   FalconRepairStatus current;
   final started = <String>[];
   final cancelled = <String>[];
+  final closed = <String>[];
   ApiException? refuse;
 
   @override
@@ -35,6 +36,14 @@ class _Routes implements FalconRepairRouteRepository {
     cancelled.add(hostId);
     final route = falconRepairRouteFromJson(_routeJson('Failed', open: true));
     current = FalconRepairStatus(blocked: true, canStart: false, route: route);
+    return route;
+  }
+
+  @override
+  Future<FalconRepairRoute> close(String hostId) async {
+    closed.add(hostId);
+    final route = falconRepairRouteFromJson({..._routeJson('Failed', open: false), 'closedBy': 'sara@example.com', 'closedAtUtc': '2026-12-23T00:00:00+00:00'});
+    current = FalconRepairStatus(blocked: false, canStart: false, route: route);
     return route;
   }
 
@@ -63,6 +72,7 @@ void main() {
       ..registerSingleton(GetFalconRepairStatus(routes))
       ..registerSingleton(StartFalconRepairRoute(routes))
       ..registerSingleton(CancelFalconRepairRoute(routes))
+      ..registerSingleton(CloseFalconRepairRoute(routes))
       ..registerSingleton(GetFalconRepairScopes(routes));
     tester.view.physicalSize = const Size(1200, 1600);
     tester.view.devicePixelRatio = 1;
@@ -146,6 +156,34 @@ void main() {
     await tester.pumpAndSettle();
     expect(routes.cancelled, ['h1']);
     expect(find.text('Cancel route'), findsNothing, reason: 'it has stopped and is finishing by itself');
+  });
+
+  testWidgets('a failed route that can never finish is closed by hand, through a dialog that says CrowdStrike may still be missing', (tester) async {
+    final failed = falconRepairRouteFromJson({..._routeJson('Failed', error: 'CrowdStrike\'s reinstall failed.'), 'canClose': true});
+    await pump(tester, FalconRepairStatus(blocked: true, canStart: false, route: failed));
+    expect(find.text('Cancel route'), findsNothing, reason: 'it has already stopped');
+
+    await tester.tap(find.text('Close route'));
+    await tester.pumpAndSettle();
+    expect(find.text(falconRepairCloseText), findsOneWidget);
+    expect(falconRepairCloseText, contains('CrowdStrike may still be missing from that PC'));
+    await tester.tap(find.text('Keep it open'));
+    await tester.pumpAndSettle();
+    expect(routes.closed, isEmpty);
+
+    await tester.tap(find.text('Close route'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.descendant(of: find.byType(AlertDialog), matching: find.text('Close route')));
+    await tester.pumpAndSettle();
+    expect(routes.closed, ['h1']);
+    expect(find.textContaining('Closed by sara@example.com'), findsOneWidget);
+    expect(find.text('Close route'), findsNothing);
+  });
+
+  testWidgets('a route that cannot be closed yet offers no close button', (tester) async {
+    final failed = falconRepairRouteFromJson(_routeJson('Failed'));
+    await pump(tester, FalconRepairStatus(blocked: true, canStart: false, route: failed));
+    expect(find.text('Close route'), findsNothing);
   });
 
   testWidgets('the Falcon settings note names both scopes', (tester) async {

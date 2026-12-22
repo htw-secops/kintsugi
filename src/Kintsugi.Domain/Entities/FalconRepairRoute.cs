@@ -112,6 +112,11 @@ public class FalconRepairRoute : BaseEntity
     /// <summary>When the reinstall job was queued; its time limit counts from here.</summary>
     public DateTimeOffset? ReinstallQueuedUtc { get; private set; }
 
+    /// <summary>Who closed the route by hand while CrowdStrike was still not verified back (<see cref="CloseByAdmin"/>), and when. Null for every route that ended by itself.</summary>
+    public string? ClosedBy { get; private set; }
+
+    public DateTimeOffset? ClosedAtUtc { get; private set; }
+
     /// <summary>When the people were last told that Falcon is still not back.</summary>
     public DateTimeOffset? ReinstallAlertedUtc { get; private set; }
 
@@ -237,6 +242,24 @@ public class FalconRepairRoute : BaseEntity
     public void MarkCleanupDone()
     {
         CleanupDone = true;
+        MarkUpdated();
+    }
+
+    /// <summary>A failed route whose clean-up is done but whose PC will not get CrowdStrike back (retired, stolen, gone for good) cannot close by itself.
+    /// An administrator closes it: it stops holding a fleet slot and stops blocking the host's removal. Recorded, so the PC that may still be
+    /// without CrowdStrike is not forgotten (IP-1342 re-review).</summary>
+    public bool CanBeClosedByAdmin => State == FalconRepairRouteState.Failed && CleanupDone && !ReinstallDone;
+
+    public void CloseByAdmin(string who, DateTimeOffset now)
+    {
+        if (!CanBeClosedByAdmin)
+        {
+            throw new DomainException("Only a failed route whose clean-up is finished, and whose CrowdStrike is not yet back, can be closed by hand.");
+        }
+
+        ClosedBy = who.Length > MaxRequestedByLength ? who[..MaxRequestedByLength] : who;
+        ClosedAtUtc = now;
+        ReinstallDone = true;
         MarkUpdated();
     }
 

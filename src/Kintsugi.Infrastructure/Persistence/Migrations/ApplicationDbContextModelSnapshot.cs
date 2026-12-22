@@ -1261,6 +1261,13 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.Property<bool>("CleanupDone")
                         .HasColumnType("boolean");
 
+                    b.Property<DateTimeOffset?>("ClosedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ClosedBy")
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)");
+
                     b.Property<DateTimeOffset>("CreatedAtUtc")
                         .HasColumnType("timestamp with time zone");
 

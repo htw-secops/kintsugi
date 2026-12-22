@@ -14,6 +14,9 @@ FalconRepairRoute falconRepairRouteFromJson(Map<String, dynamic> json) => Falcon
       stateChangedAtUtc: dateTimeRequiredFromJson(json['stateChangedAtUtc']),
       requestedBy: json['requestedBy'] as String? ?? '',
       lastError: json['lastError'] as String?,
+      canClose: json['canClose'] as bool? ?? false,
+      closedBy: json['closedBy'] as String?,
+      closedAtUtc: json['closedAtUtc'] == null ? null : dateTimeRequiredFromJson(json['closedAtUtc']),
     );
 
 /// Reads a `FalconRepairRouteStatusDto`.
