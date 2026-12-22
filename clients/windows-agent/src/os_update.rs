@@ -372,11 +372,8 @@ pub(crate) fn run_within(mut command: Command, budget: std::time::Duration) -> R
     use std::process::Stdio;
     use std::time::Instant;
 
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
+    // In a job object (IP-1336), so the timeout below ends everything the script started and not only PowerShell.
+    let (mut child, job) = crate::job::spawn_in_job(command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()))
         .context("failed to run powershell")?;
     let mut stdout = child.stdout.take().context("no stdout pipe")?;
     let mut stderr = child.stderr.take().context("no stderr pipe")?;
@@ -397,6 +394,7 @@ pub(crate) fn run_within(mut command: Command, budget: std::time::Duration) -> R
             break status;
         }
         if Instant::now() >= deadline {
+            crate::job::kill_job(&job);
             let _ = child.kill();
             let _ = child.wait();
             // The pipes close with the process, so the readers end.
@@ -407,6 +405,8 @@ pub(crate) fn run_within(mut command: Command, budget: std::time::Duration) -> R
         std::thread::sleep(std::time::Duration::from_millis(50));
     };
 
+    // Before the readers are joined: anything the script left holding a pipe would otherwise keep them waiting.
+    drop(job);
     Ok(std::process::Output { status, stdout: out.join().unwrap_or_default(), stderr: err.join().unwrap_or_default() })
 }
 
