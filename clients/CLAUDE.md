@@ -999,6 +999,13 @@ what its platform forced.
   8443, so a fleet on 8443 could not reach the server from them. It also covers the opposite case, a network that
   inspects TLS on 443 and so breaks the client certificate, which is why 8443 stays open as the fallback. The rewrite
   is line-based, so the enrollment token and the comments survive it.
+  **A fresh install has no stored fallback** (it has never had a check-in answer to learn one from), so on a network
+  that blocks 8443 it never enrolled or checked in until a Ninja script rewrote `api_base_url` (IP-1337).
+  `api_address::fallback_for` therefore derives one when none is stored: the same address with its port swapped between
+  8443 and 443 (https only; any other port derives nothing; `PATCHING_AGENT_API_BASE_URL` set derives nothing). It is
+  used wherever a stored one is, and for enrolment too (`identity::enroll` through `api_address::enrol_send`): a connect
+  failure or timeout is retried once at the fallback, a TLS or HTTP error answer is not, since the server answered. When
+  the fallback answers, both addresses are stored as after a check-in.
 
 ## Operating-system facts for the vulnerability assessment
 
