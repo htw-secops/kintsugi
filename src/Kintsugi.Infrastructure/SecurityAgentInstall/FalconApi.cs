@@ -23,7 +23,9 @@ internal static class FalconApi
             throw new ExternalServiceException("Falcon is not set up: save the API client ID and secret first.");
         }
 
-        var baseUrl = settings.ApiBaseUrl ?? FalconSettings.DefaultApiBaseUrl;
+        // No default: a blank address used to mean US-1, and a tenant on another cloud region then got a redirect nothing explained.
+        var baseUrl = settings.ApiBaseUrl
+            ?? throw new ExternalServiceException("No Falcon API address is set, so nothing was sent. On Settings > CrowdStrike, enter the API address for your cloud region (US-1, US-2, EU-1 or US-GOV-1).");
         if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var root) || root.Scheme != Uri.UriSchemeHttps)
         {
             throw new ExternalServiceException("The Falcon API base URL is not an absolute https:// URL, so nothing was sent.");
@@ -49,21 +51,70 @@ internal static class FalconApi
             using var response = await http.SendAsync(request, cancellationToken);
             if (!response.IsSuccessStatusCode)
             {
-                throw new ExternalServiceException(Describe(response.StatusCode, "Falcon refused the API client: check the client ID and secret"));
+                throw await FailureAsync(settingsRepository, response, "Falcon refused the API client: check the client ID and secret", cancellationToken);
             }
 
             using var doc = JsonDocument.Parse(await ReadBodyAsync(response, cancellationToken));
             var token = doc.RootElement.TryGetProperty("access_token", out var t) ? t.GetString() : null;
-            return string.IsNullOrEmpty(token) ? throw new ExternalServiceException("Falcon returned no access token.") : token;
+            if (string.IsNullOrEmpty(token))
+            {
+                throw await RecordedAsync(settingsRepository, new ExternalServiceException("Falcon returned no access token."), cancellationToken);
+            }
+
+            await ConnectedAsync(settingsRepository, cancellationToken);
+            return token;
         }
         catch (HttpRequestException ex)
         {
-            throw new ExternalServiceException($"Falcon could not be reached ({ex.HttpRequestError}).");
+            throw await UnreachableAsync(settingsRepository, ex, cancellationToken);
         }
         catch (JsonException)
         {
-            throw new ExternalServiceException("Falcon answered with something that is not the expected JSON.");
+            throw await NotJsonAsync(settingsRepository, cancellationToken);
         }
+    }
+
+    /// <summary>
+    /// The error for a Falcon answer that was not a success. A 301, 302, 307 or 308 is never followed (the token request carries the
+    /// secret): it means the tenant is on another cloud region, and the message says which address to use when the Location header
+    /// names a CrowdStrike API host. The error is also kept on the settings, to be saved with the caller's next save.
+    /// </summary>
+    public static async Task<ExternalServiceException> FailureAsync(
+        IFalconSettingsRepository settingsRepository, HttpResponseMessage response, string hint, CancellationToken cancellationToken)
+    {
+        var message = response.StatusCode is HttpStatusCode.MovedPermanently or HttpStatusCode.Found or HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect
+            ? RedirectMessage(response.Headers.Location)
+            : Describe(response.StatusCode, hint);
+        return await RecordedAsync(settingsRepository, new ExternalServiceException(message), cancellationToken);
+    }
+
+    public const string RegionList = "US-1, US-2, EU-1, US-GOV-1";
+
+    internal static string RedirectMessage(Uri? location)
+    {
+        // Only a CrowdStrike API host is suggested: a redirect elsewhere must not become an address someone is told to type.
+        if (location is { IsAbsoluteUri: true } && Uri.TryCreate($"https://{location.IdnHost}", UriKind.Absolute, out var root) && FalconSettings.IsCrowdStrikeApi(root))
+        {
+            return $"CrowdStrike answered from another cloud region ({root.IdnHost}). Set the API address on Settings > CrowdStrike to https://{root.IdnHost}.";
+        }
+
+        return $"CrowdStrike redirected the request: the API address is probably for the wrong cloud region ({RegionList}).";
+    }
+
+    public static async Task<ExternalServiceException> UnreachableAsync(IFalconSettingsRepository settingsRepository, HttpRequestException ex, CancellationToken cancellationToken) =>
+        await RecordedAsync(settingsRepository, new ExternalServiceException($"Falcon could not be reached ({ex.HttpRequestError})."), cancellationToken);
+
+    public static async Task<ExternalServiceException> NotJsonAsync(IFalconSettingsRepository settingsRepository, CancellationToken cancellationToken) =>
+        await RecordedAsync(settingsRepository, new ExternalServiceException("Falcon answered with something that is not the expected JSON."), cancellationToken);
+
+    /// <summary>Any Falcon call that worked: the stored error is stale. Changes the tracked settings row; the caller's save keeps it.</summary>
+    public static async Task ConnectedAsync(IFalconSettingsRepository settingsRepository, CancellationToken cancellationToken) =>
+        (await settingsRepository.GetAsync(cancellationToken))?.RecordConnected(DateTimeOffset.UtcNow);
+
+    private static async Task<ExternalServiceException> RecordedAsync(IFalconSettingsRepository settingsRepository, ExternalServiceException ex, CancellationToken cancellationToken)
+    {
+        (await settingsRepository.GetAsync(cancellationToken))?.RecordConnectionError(ex.Message, DateTimeOffset.UtcNow);
+        return ex;
     }
 
     public static string Describe(HttpStatusCode status, string hint) =>

@@ -14,7 +14,7 @@ public class FalconInstallProviderTests
 
     private sealed class Settings : IFalconSettingsRepository
     {
-        public FalconSettings? Row { get; set; } = FalconSettings.Create(false, "client-id", Secret, null, null);
+        public FalconSettings? Row { get; set; } = FalconSettings.Create(false, "client-id", Secret, "https://api.crowdstrike.com", null);
         public Task<FalconSettings?> GetAsync(CancellationToken ct) => Task.FromResult(Row);
         public Task AddAsync(FalconSettings settings, CancellationToken ct) { Row = settings; return Task.CompletedTask; }
     }
@@ -146,7 +146,7 @@ public class FalconInstallProviderTests
     [InlineData("https://user:pw@api.crowdstrike.com")]
     public async Task ABaseUrlThatIsNotCrowdStrikes_EvenWrittenBehindTheDomainRules_SendsNothing(string url)
     {
-        var row = FalconSettings.Create(false, "client-id", Secret, null, null);
+        var row = FalconSettings.Create(false, "client-id", Secret, "https://api.crowdstrike.com", null);
         typeof(FalconSettings).GetProperty(nameof(FalconSettings.ApiBaseUrl))!.SetValue(row, url);
         var http = new FakeHttp(r => Route(r, "{\"resources\":[]}"));
 
@@ -178,5 +178,108 @@ public class FalconInstallProviderTests
 
         Assert.Contains($"GET /sensors/entities/download-installer/v2?id={Sha}", ok.Requests);
         await Assert.ThrowsAsync<ExternalServiceException>(() => Provider(ok).OpenInstallerAsync("not-a-hash", default));
+    }
+
+    // ---- a redirect is a wrong cloud region (IP-1338) ----------------------------------------------------------
+
+    private static HttpResponseMessage Redirect(HttpStatusCode code, string? location)
+    {
+        var response = new HttpResponseMessage(code);
+        if (location is not null)
+        {
+            response.Headers.Location = new Uri(location, UriKind.RelativeOrAbsolute);
+        }
+
+        return response;
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.MovedPermanently)]
+    [InlineData(HttpStatusCode.Found)]
+    [InlineData(HttpStatusCode.TemporaryRedirect)]
+    [InlineData(HttpStatusCode.PermanentRedirect)]
+    public async Task ARedirectWithALocation_NamesTheOtherRegion_AndTheAddressToSet(HttpStatusCode code)
+    {
+        var http = new FakeHttp(_ => Redirect(code, "https://api.eu-1.crowdstrike.com/oauth2/token"));
+        var settings = new Settings();
+
+        var ex = await Assert.ThrowsAsync<ExternalServiceException>(() => Provider(http, settings).GetCustomerIdAsync(default));
+
+        Assert.Equal(
+            "CrowdStrike answered from another cloud region (api.eu-1.crowdstrike.com). Set the API address on Settings > CrowdStrike to https://api.eu-1.crowdstrike.com.",
+            ex.Message);
+        Assert.Equal(ex.Message, settings.Row!.LastError); // kept where the settings screen shows it
+        Assert.Single(http.Requests); // not followed: the token request carries the secret
+    }
+
+    [Fact]
+    public async Task ARedirectWithNoLocation_SaysTheAddressIsProbablyForTheWrongRegion()
+    {
+        var http = new FakeHttp(_ => Redirect(HttpStatusCode.PermanentRedirect, null));
+
+        var ex = await Assert.ThrowsAsync<ExternalServiceException>(() => Provider(http).GetCustomerIdAsync(default));
+
+        Assert.Equal("CrowdStrike redirected the request: the API address is probably for the wrong cloud region (US-1, US-2, EU-1, US-GOV-1).", ex.Message);
+    }
+
+    [Fact]
+    public async Task ARedirectToAHostThatIsNotCrowdStrikes_IsNeverSuggestedAsTheAddress()
+    {
+        var http = new FakeHttp(_ => Redirect(HttpStatusCode.Found, "https://evil.example.com/oauth2/token"));
+
+        var ex = await Assert.ThrowsAsync<ExternalServiceException>(() => Provider(http).GetCustomerIdAsync(default));
+
+        Assert.DoesNotContain("evil.example.com", ex.Message);
+        Assert.Contains("wrong cloud region", ex.Message);
+    }
+
+    [Fact]
+    public async Task AnOrdinaryAnswer_IsUnchanged()
+    {
+        var http = new FakeHttp(r => Route(r, "{\"resources\":[\"0123456789ABCDEF0123456789ABCDEF-AB\"]}"));
+
+        Assert.Equal("0123456789ABCDEF0123456789ABCDEF-AB", await Provider(http).GetCustomerIdAsync(default));
+    }
+
+    [Fact]
+    public async Task ABlankApiAddress_IsAnErrorThatSaysSo_NotASilentUs1()
+    {
+        var row = FalconSettings.Create(false, "client-id", null, null, null); // not configured yet, so the domain lets it be blank
+        typeof(FalconSettings).GetProperty(nameof(FalconSettings.ClientSecret))!.SetValue(row, Secret);
+        var http = new FakeHttp(r => Route(r, "{}"));
+
+        var ex = await Assert.ThrowsAsync<ExternalServiceException>(() => Provider(http, new Settings { Row = row }).GetCustomerIdAsync(default));
+
+        Assert.Contains("No Falcon API address is set", ex.Message);
+        Assert.Empty(http.Requests);
+    }
+
+    // ---- a stale error clears on any success -------------------------------------------------------------------
+
+    [Fact]
+    public async Task AnySuccessfulCall_ClearsAStaleError_AndRecordsWhenItWorked()
+    {
+        var settings = new Settings();
+        settings.Row!.RecordConnectionError("an old failure", DateTimeOffset.UtcNow.AddHours(-3));
+        var http = new FakeHttp(r => Route(r, "{\"resources\":[]}"));
+
+        Assert.False(await Provider(http, settings).DeviceExistsAsync("abc123", default));
+
+        Assert.Null(settings.Row.LastError);
+        Assert.Null(settings.Row.LastErrorUtc);
+        Assert.NotNull(settings.Row.LastConnectedUtc);
+    }
+
+    [Fact]
+    public async Task AFailingCall_RecordsTheErrorWithItsTime_WithoutTheSecret()
+    {
+        var settings = new Settings();
+        var http = new FakeHttp(_ => Json("{}", HttpStatusCode.Unauthorized));
+
+        await Assert.ThrowsAsync<ExternalServiceException>(() => Provider(http, settings).GetCustomerIdAsync(default));
+
+        Assert.Contains("HTTP 401", settings.Row!.LastError);
+        Assert.DoesNotContain(Secret, settings.Row.LastError);
+        Assert.NotNull(settings.Row.LastErrorUtc);
     }
 }

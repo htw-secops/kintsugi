@@ -9,14 +9,16 @@ import '../../core/widgets/page_scaffold.dart';
 import '../../core/widgets/text_bits.dart';
 import '../../domain/entities/settings.dart';
 import '../../domain/usecases/settings_usecases.dart';
+import '../hosts/hosts_format.dart' show hostRelativeAgo;
 import 'falcon_bloc.dart';
 import 'settings_state.dart';
 
 /// The CrowdStrike Falcon API client Kintsugi uses to tag hosts and download the sensor installer, and which browsers it may update.
 ///
-/// The findings sync only reads (the "Vulnerabilities: Read" and "Hosts: Read" scopes), but the same API client also
-/// tags hosts (`FalconHostTagger`, "Hosts: Write") and downloads the sensor installer ("Sensor Download: Read"), so the
-/// hint below lists every scope. The server syncs on its own timer, so there is no Sync now button here.
+/// Kintsugi stopped reading CrowdStrike's vulnerability findings on 16 Dec, so "Vulnerabilities: Read" is no longer a
+/// scope. The API client checks hosts ("Hosts: Read"), tags them (`FalconHostTagger`, "Hosts: Write") and downloads the
+/// sensor installer ("Sensor Download: Read"); the hint below lists those. The cloud region is always chosen: a blank
+/// address no longer means US-1. The last connection problem and the last time it worked are shown under Connection.
 class FalconSettingsScreen extends StatelessWidget {
   const FalconSettingsScreen({super.key});
 
@@ -90,16 +92,15 @@ class _FalconFormState extends State<_FalconForm> {
       return;
     }
 
+    // Always sent, never blank: the server refuses an empty address and says to choose the region.
     final address = _apiBaseUrl.text.trim();
-    // An untouched default is sent as empty so it stays "the default" rather than becoming a stored copy of it.
-    final keepsDefault = current != null && current.isApiBaseUrlDefault && address == current.apiBaseUrl;
 
     context.read<FalconSettingsBloc>().add(FalconSettingsSaveRequested(
           enabled: _enabled,
           clientId: _clientId.text.trim(),
           clientSecret: _clientSecret.text.isEmpty ? null : _clientSecret.text,
           clearClientSecret: _clearClientSecret,
-          apiBaseUrl: keepsDefault ? '' : address,
+          apiBaseUrl: address,
           graceHours: grace,
           browserUpdateApps: _browserApps.toList()..sort(),
         ));
@@ -127,13 +128,17 @@ class _FalconFormState extends State<_FalconForm> {
                   children: [
                     const SubHeadingTight('Connection'),
                     const SizedBox(height: 16),
+                    if (settings != null && settings.lastError != null)
+                      AlertBox.error('${settings.lastError!}'
+                          '${settings.lastErrorUtc == null ? '' : ' (${hostRelativeAgo(settings.lastErrorUtc)})'}'),
+                    if (settings != null && settings.lastError == null && settings.lastConnectedUtc != null)
+                      AlertBox.success('Connected ${hostRelativeAgo(settings.lastConnectedUtc)}.'),
                     LabelledField(
                       label: 'API client ID',
                       hints: const [
                         HintText('From Falcon: Support and resources > API clients and keys. Always needed: '
-                            '"Vulnerabilities: Read" and "Hosts: Read". Also needed if used: "Hosts: Write" to tag '
-                            'hosts, and "Sensor Download: Read" to install the sensor. This one client is shared by '
-                            'all of them.'),
+                            '"Hosts: Read". Also needed if used: "Hosts: Write" to tag hosts, and '
+                            '"Sensor Download: Read" to install the sensor. This one client is shared by all of them.'),
                       ],
                       child: KintsugiTextField(
                         controller: _clientId,
@@ -166,14 +171,16 @@ class _FalconFormState extends State<_FalconForm> {
                     LabelledField(
                       label: 'Falcon API address',
                       hints: [
-                        HintText('Use the cloud your tenant is on, for example https://api.us-2.crowdstrike.com. '
+                        HintText('Required: the cloud region your tenant is on. US-1 is https://api.crowdstrike.com, '
+                            'US-2 https://api.us-2.crowdstrike.com, EU-1 https://api.eu-1.crowdstrike.com, '
+                            'US-GOV-1 https://api.laggar.gcw.crowdstrike.com. '
                             'Only CrowdStrike\'s own api.* addresses are accepted. Changing the address removes the '
                             'stored secret, so enter it again with the new address.'
-                            '${settings?.isApiBaseUrlDefault == true ? ' Currently using the default.' : ''}'),
+                            '${settings?.isApiBaseUrlDefault == true ? ' No region has been chosen yet.' : ''}'),
                       ],
                       child: KintsugiTextField(
                         controller: _apiBaseUrl,
-                        hintText: 'https://api.crowdstrike.com',
+                        hintText: 'Required, for example https://api.eu-1.crowdstrike.com',
                         errorText: state.errorFor('ApiBaseUrl'),
                         onChanged: (_) => _edited(),
                       ),

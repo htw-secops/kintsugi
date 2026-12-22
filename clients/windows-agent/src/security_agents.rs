@@ -486,11 +486,19 @@ struct ReportRequest<'a> {
     #[serde(rename = "serialNumber")]
     serial_number: &'a str,
     security_agents: &'a [Entry],
+    /// Whether the `security-agent-install-enabled` file exists on this device (`config::security_install_flag_path`), so the
+    /// server can show whether CrowdStrike may be installed here. Read when the report is sent, not from the hourly cache. An
+    /// older agent leaves it out, which the server stores as "unknown".
+    security_agent_install_enabled: bool,
 }
 
 /// Tells the server the whole current list, which is how it knows a provider is no longer checked.
 fn report(client: &reqwest::blocking::Client, config: &Config, serial_number: &str, entries: &[Entry]) -> Result<()> {
-    let body = ReportRequest { serial_number, security_agents: &entries[..entries.len().min(MAX_ENTRIES)] };
+    let body = ReportRequest {
+        serial_number,
+        security_agents: &entries[..entries.len().min(MAX_ENTRIES)],
+        security_agent_install_enabled: crate::security_install::enabled(),
+    };
     let response = client.post(config.security_agents_url()).json(&body).send().context("the report could not be sent")?;
     anyhow::ensure!(response.status().is_success(), "the server rejected the report (HTTP {})", response.status());
     Ok(())
@@ -677,6 +685,15 @@ mod tests {
     fn access_denied_is_unknown_with_a_reason_and_never_missing() {
         let entry = judge("p", &Observation { problem: Some(Reason::AccessDenied), ..Default::default() }, NOW);
         assert_eq!((entry.status, entry.status_reason), (Status::Unknown, Some(Reason::AccessDenied)));
+    }
+
+    #[test]
+    fn the_report_carries_the_install_switch_as_a_plain_boolean() {
+        let body = ReportRequest { serial_number: "SN1", security_agents: &[], security_agent_install_enabled: true };
+        let json = serde_json::to_value(&body).unwrap();
+        assert_eq!(json["serialNumber"], "SN1");
+        assert_eq!(json["security_agent_install_enabled"], true);
+        assert!(json["security_agents"].as_array().unwrap().is_empty());
     }
 
     #[test]

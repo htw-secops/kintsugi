@@ -1,0 +1,16 @@
+{
+  "changes": [
+    {
+      "kind": "improved",
+      "text": "CrowdStrike connection problems now say what is wrong (for example, the API address is for the wrong cloud region and which address to use), show on Settings > CrowdStrike with the time, raise one alert after three failed checks in a row, and clear once the connection works again."
+    },
+    {
+      "kind": "improved",
+      "text": "The CrowdStrike API address must now be chosen: a blank address no longer means the US-1 cloud."
+    },
+    {
+      "kind": "new",
+      "text": "The device page shows whether CrowdStrike may be installed on that device (the per-device install switch is on or off)."
+    }
+  ]
+}

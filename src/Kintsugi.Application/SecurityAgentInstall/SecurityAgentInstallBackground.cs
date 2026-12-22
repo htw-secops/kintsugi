@@ -33,11 +33,18 @@ public class RunSecurityAgentInstallMaintenanceCommandHandler : IRequestHandler<
     private readonly IAgentPackageStorage _storage;
     private readonly IUnitOfWork _unitOfWork;
     private readonly TimeProvider _time;
+    private readonly IFalconSettingsRepository _falconSettings;
+    private readonly IDeviceInvestigationRepository _alertSettings;
+    private readonly IChatWebhookClient _chat;
 
     public RunSecurityAgentInstallMaintenanceCommandHandler(
         ISecurityAgentInstallRepository repository, ISecurityAgentRepository agents, IEnumerable<ISecurityAgentInstallProvider> providers,
-        IAgentPackageStorage storage, IUnitOfWork unitOfWork, TimeProvider time)
+        IAgentPackageStorage storage, IUnitOfWork unitOfWork, TimeProvider time,
+        IFalconSettingsRepository falconSettings, IDeviceInvestigationRepository alertSettings, IChatWebhookClient chat)
     {
+        _falconSettings = falconSettings;
+        _alertSettings = alertSettings;
+        _chat = chat;
         _repository = repository;
         _agents = agents;
         _providers = providers;
@@ -49,12 +56,76 @@ public class RunSecurityAgentInstallMaintenanceCommandHandler : IRequestHandler<
     public async Task<InstallMaintenanceResult> Handle(RunSecurityAgentInstallMaintenanceCommand request, CancellationToken cancellationToken)
     {
         var problems = new List<string>();
-        var (cached, rejected) = await CacheInstallersAsync(problems, cancellationToken);
-        var (verified, timedOut) = await SettleJobsAsync(problems, cancellationToken);
+        var pass = new FalconPass();
+        var (cached, rejected) = await CacheInstallersAsync(problems, pass, cancellationToken);
+        var (verified, timedOut) = await SettleJobsAsync(problems, pass, cancellationToken);
+        await ReportConnectionAsync(pass, problems, cancellationToken);
         return new InstallMaintenanceResult(cached, rejected, verified, timedOut, problems);
     }
 
-    private async Task<(int Cached, int Rejected)> CacheInstallersAsync(List<string> problems, CancellationToken cancellationToken)
+    /// <summary>What this pass learned about the Falcon connection: a call that worked, and the last failure's words.</summary>
+    private sealed class FalconPass
+    {
+        public bool Worked { get; set; }
+        public string? Failure { get; set; }
+    }
+
+    /// <summary>
+    /// Counts the pass as one that reached Falcon or one that did not, and raises the alert once when three in a row did not. A pass
+    /// that made no Falcon call changes nothing, except while a failure is open: then it asks Falcon for the customer id (never
+    /// stored or logged), so a connection that came back is noticed and clears the error even with no install waiting.
+    /// </summary>
+    private async Task ReportConnectionAsync(FalconPass pass, List<string> problems, CancellationToken cancellationToken)
+    {
+        var settings = await _falconSettings.GetAsync(cancellationToken);
+        if (settings is null || !settings.IsConfigured)
+        {
+            return;
+        }
+
+        if (!pass.Worked && pass.Failure is null && (settings.LastError is not null || settings.FailedPasses > 0) && _providers.FirstOrDefault() is { } probe)
+        {
+            try
+            {
+                await probe.GetCustomerIdAsync(cancellationToken);
+                pass.Worked = true;
+            }
+            catch (ExternalServiceException ex)
+            {
+                pass.Failure = InstallHandlerSupport.Scrub(ex.Message) ?? "Falcon could not be reached.";
+            }
+        }
+
+        if (pass.Failure is not null)
+        {
+            if (settings.RecordFailedPass())
+            {
+                var alerts = await _alertSettings.GetSettingsAsync(cancellationToken);
+                if ((alerts?.CveAlertWebhookUrl ?? alerts?.SlackWebhookUrl) is { } webhook)
+                {
+                    var sentence = pass.Failure.TrimEnd();
+                    sentence = sentence.EndsWith('.') ? sentence : sentence + ".";
+                    try
+                    {
+                        await _chat.PostAsync(webhook, $"Kintsugi cannot reach CrowdStrike: {sentence} Security agent installs and Falcon tagging are paused until it works.", cancellationToken);
+                        settings.MarkConnectionAlertSent();
+                    }
+                    catch (Exception ex) when (ex is ExternalServiceException or HttpRequestException)
+                    {
+                        problems.Add("The CrowdStrike connection alert could not be posted; it is tried again on the next pass.");
+                    }
+                }
+            }
+        }
+        else if (pass.Worked)
+        {
+            settings.RecordGoodPass();
+        }
+
+        await _unitOfWork.SaveChangesAsync(cancellationToken);
+    }
+
+    private async Task<(int Cached, int Rejected)> CacheInstallersAsync(List<string> problems, FalconPass pass, CancellationToken cancellationToken)
     {
         int cached = 0, rejected = 0;
         foreach (var installer in await _repository.GetInstallersToCacheAsync(cancellationToken))
@@ -66,6 +137,7 @@ public class RunSecurityAgentInstallMaintenanceCommandHandler : IRequestHandler<
                 var provider = InstallHandlerSupport.ProviderFor(_providers, installer.Provider);
                 await using var source = await provider.OpenInstallerAsync(installer.Sha256, cancellationToken);
                 var (size, sha) = await _storage.SaveAsync(SecurityInstallerStorage.Directory, name, source, cancellationToken);
+                pass.Worked = true;
                 if (sha.Equals(installer.Sha256, StringComparison.OrdinalIgnoreCase) && size == installer.SizeBytes)
                 {
                     installer.MarkCached(_time.GetUtcNow());
@@ -83,6 +155,10 @@ public class RunSecurityAgentInstallMaintenanceCommandHandler : IRequestHandler<
             {
                 _storage.Delete(SecurityInstallerStorage.Directory, name);
                 problems.Add($"{label} could not be fetched: {ex.Message}");
+                if (ex is ExternalServiceException)
+                {
+                    pass.Failure = InstallHandlerSupport.Scrub(ex.Message) ?? "Falcon could not be reached.";
+                }
             }
 
             await _unitOfWork.SaveChangesAsync(cancellationToken);
@@ -91,7 +167,7 @@ public class RunSecurityAgentInstallMaintenanceCommandHandler : IRequestHandler<
         return (cached, rejected);
     }
 
-    private async Task<(int Verified, int TimedOut)> SettleJobsAsync(List<string> problems, CancellationToken cancellationToken)
+    private async Task<(int Verified, int TimedOut)> SettleJobsAsync(List<string> problems, FalconPass pass, CancellationToken cancellationToken)
     {
         int verified = 0, timedOut = 0;
         var now = _time.GetUtcNow();
@@ -115,7 +191,9 @@ public class RunSecurityAgentInstallMaintenanceCommandHandler : IRequestHandler<
             {
                 try
                 {
-                    if (await InstallHandlerSupport.ProviderFor(_providers, job.Provider).DeviceExistsAsync(deviceId, cancellationToken))
+                    var exists = await InstallHandlerSupport.ProviderFor(_providers, job.Provider).DeviceExistsAsync(deviceId, cancellationToken);
+                    pass.Worked = true;
+                    if (exists)
                     {
                         job.Verify(now);
                         verified++;
@@ -125,6 +203,7 @@ public class RunSecurityAgentInstallMaintenanceCommandHandler : IRequestHandler<
                 catch (ExternalServiceException ex)
                 {
                     problems.Add($"Could not ask {job.Provider} whether a device is there: {ex.Message}");
+                    pass.Failure = InstallHandlerSupport.Scrub(ex.Message) ?? "Falcon could not be reached.";
                 }
             }
 
