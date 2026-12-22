@@ -24,6 +24,7 @@ public class ChaseBehindWindowsHostsTests
     private readonly List<ForcedPatchRun> _added = [];
     private readonly List<LogCollection> _requested = [];
     private ForcedPatchRun? _latestCollected;
+    private LogCollection? _open;
     private bool _repairInstallRecently;
     private Host _pc = default!;
     private DateTimeOffset _effective = Now.AddDays(-5);
@@ -43,6 +44,7 @@ public class ChaseBehindWindowsHostsTests
             .Callback<ForcedPatchRun, CancellationToken>((run, _) => _added.Add(run));
         _collections.Setup(c => c.HasRepairInstallSinceAsync(It.IsAny<Guid>(), It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(() => _repairInstallRecently);
+        _collections.Setup(c => c.GetOpenForHostAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>())).ReturnsAsync(() => _open);
         _collections.Setup(c => c.AddAsync(It.IsAny<LogCollection>(), It.IsAny<CancellationToken>()))
             .Callback<LogCollection, CancellationToken>((c, _) => _requested.Add(c));
     }
@@ -314,6 +316,26 @@ public class ChaseBehindWindowsHostsTests
         Mismatch();
         _settings = DeviceInvestigationSettings.Create(true, null, null, reinstallWindows: false);
         await AssertNoRepair();
+    }
+
+    [Fact]
+    public async Task WithDeviceInvestigationOff_NoRepair()
+    {
+        Mismatch();
+        _settings = DeviceInvestigationSettings.Create(false, null, null, reinstallWindows: true);
+        await AssertNoRepair();
+    }
+
+    [Fact]
+    public async Task WhileACollectionIsOpen_NoRepair_AndTheNextPassAsksOnceItIsDone()
+    {
+        Mismatch();
+        _open = LogCollection.Request(_pc.Id, "someone", 7, LogCollectionDetail.WarningsAndErrors, Now.AddMinutes(-5));
+        await AssertNoRepair();
+
+        _open = null;
+        Assert.Equal(1, await Run());
+        Assert.Single(_requested);
     }
 
     [Fact]
