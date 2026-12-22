@@ -33,6 +33,22 @@ public record CauseEntry(
     public int PatchNowOffline => Devices.Count(d => d.PatchNowEligible && !d.Connected);
 }
 
+/// <summary>What the four "why is it behind" causes are read from, besides the hosts: loaded by the caller, so the
+/// analyzer stays pure (IP-1333).</summary>
+/// <param name="BlockedDownloads">Stored update-download rows the agent says it did not try (<c>BLOCKED</c>): the reason
+/// is in <see cref="HostUpdateDownload.Detail"/> (<c>low_battery</c>, <c>low_disk</c>).</param>
+/// <param name="BehindBaseline">Host ids whose Windows build is below its baseline minimum, with the sentence that says so
+/// (<see cref="Kintsugi.Application.Hosts.WindowsPatchCompliance.Behind"/>), judged without the stale check.</param>
+/// <param name="UncollectedRuns">Forced runs not expired, whichever host and whether or not collected; the analyzer keeps the
+/// uncollected ones.</param>
+public record AutonomyHolds(
+    IReadOnlyList<HostUpdateDownload> BlockedDownloads,
+    IReadOnlyDictionary<Guid, string> BehindBaseline,
+    IReadOnlyList<ForcedPatchRun> UncollectedRuns)
+{
+    public static readonly AutonomyHolds None = new([], new Dictionary<Guid, string>(), []);
+}
+
 /// <summary>
 /// Works out what is holding patching up and which devices are in each cause. Pure, so the page, the
 /// KPI snapshots and Patch now by cause all read the same answer.
@@ -43,29 +59,46 @@ public static class AutonomyCauseAnalyzer
     public const string Restart = "restart";
     public const string Maintenance = "maintenance";
     public const string FeatureUpgradeRetry = "feature-upgrade-retry";
+    public const string HeldBattery = "held-battery";
+    public const string HeldDisk = "held-disk";
+    public const string PatchNowUnclaimed = "patch-now-unclaimed";
     public const string FailurePrefix = "failure:";
+
+    /// <summary>The agent's fixed phrase (<c>feature_update::host_blocks</c>) for a feature upgrade held by battery.</summary>
+    public const string OnBatteryPhrase = "this PC is on battery";
+
+    /// <summary>A Patch now that was requested this long ago and not collected, by a PC that has checked in since, is not being picked up.</summary>
+    public static readonly TimeSpan UnclaimedAfter = TimeSpan.FromHours(2);
 
     public static IReadOnlyList<CauseEntry> Analyze(
         IReadOnlyList<Host> hosts,
         IReadOnlyList<PatchFailureDto> openFailures,
         IReadOnlyDictionary<Guid, int> appUpdates,
-        DateTimeOffset now)
+        DateTimeOffset now,
+        AutonomyHolds? holds = null)
     {
+        holds ??= AutonomyHolds.None;
         var byId = hosts.ToDictionary(h => h.Id);
         bool Windows(Host h) => h.OperatingSystem?.Contains("Windows", StringComparison.OrdinalIgnoreCase) ?? false;
 
         var disconnected = hosts
             .Where(h => h.StatusAt(now) == HostStatus.Offline)
-            .Select(h => (Host: h, Waiting: (h.OperatingSystemUpdateAvailable == true ? 1 : 0) + appUpdates.GetValueOrDefault(h.Id)))
-            .Where(x => x.Waiting > 0)
+            .Select(h => (
+                Host: h,
+                Waiting: (h.OperatingSystemUpdateAvailable == true ? 1 : 0) + appUpdates.GetValueOrDefault(h.Id),
+                // Off before the update shipped, so it reported nothing waiting: its build says it is behind (IP-1333).
+                Behind: Windows(h) && holds.BehindBaseline.TryGetValue(h.Id, out var behind) ? behind : null))
+            .Where(x => x.Waiting > 0 || x.Behind is not null)
             .Select(x => new CauseDevice(
                 x.Host.Id,
                 x.Host.Hostname,
                 Connected: false,
-                // It will take the request when it checks in, which is what "offline" patchable means.
-                PatchNowEligible: !x.Host.IsInMaintenance(now) && Windows(x.Host) && x.Host.OperatingSystemUpdateAvailable == true,
+                // It will take the request when it checks in (a request waits 24 hours for it), which is what "offline" patchable means.
+                PatchNowEligible: !x.Host.IsInMaintenance(now) && Windows(x.Host) && (x.Host.OperatingSystemUpdateAvailable == true || x.Behind is not null),
                 Days: DaysSince(x.Host.LastSeenUtc, now),
-                Detail: $"offline {Ago(x.Host.LastSeenUtc, now) ?? "since it was registered"} · {x.Waiting} update{(x.Waiting == 1 ? "" : "s")} waiting"))
+                Detail: x.Waiting > 0
+                    ? $"offline {Ago(x.Host.LastSeenUtc, now) ?? "since it was registered"} · {x.Waiting} update{(x.Waiting == 1 ? "" : "s")} waiting"
+                    : $"offline {Ago(x.Host.LastSeenUtc, now) ?? "since it was registered"} · {x.Behind}"))
             .OrderByDescending(d => d.Days)
             .ToList();
 
@@ -112,6 +145,60 @@ public static class AutonomyCauseAnalyzer
             .OrderByDescending(d => d.Days)
             .ToList();
 
+        // Held by the PC itself (IP-1333). A stored download row says BLOCKED with why; a feature upgrade says it in its note.
+        var blocked = holds.BlockedDownloads
+            .Where(d => d.State == UpdateDownloadState.Blocked && byId.TryGetValue(d.HostId, out var h) && Windows(h))
+            .ToLookup(d => d.Detail ?? string.Empty);
+
+        CauseDevice HeldDevice(Host h, int waiting, DateTimeOffset? since, string what) => new(
+            h.Id,
+            h.Hostname,
+            Connected: h.StatusAt(now) == HostStatus.Online,
+            PatchNowEligible: false,
+            Days: DaysSince(since, now),
+            Detail: $"{what} · {waiting} update{(waiting == 1 ? "" : "s")} waiting"
+                + (since is null ? "" : $" since {Ago(since, now)} ago"));
+
+        var onBattery = hosts
+            .Where(Windows)
+            .Select(h => (
+                Host: h,
+                Rows: blocked["low_battery"].Where(d => d.HostId == h.Id).ToList(),
+                Upgrade: GetHostActivityQueryHandler.FeatureUpgradeRow(h) is { } row
+                    && row.Note?.Contains(OnBatteryPhrase, StringComparison.OrdinalIgnoreCase) == true))
+            .Where(x => x.Rows.Count > 0 || x.Upgrade)
+            .Select(x => HeldDevice(
+                x.Host,
+                x.Rows.Count + (x.Upgrade ? 1 : 0),
+                x.Rows.Count == 0 ? null : x.Rows.Min(d => d.LastChangedUtc),
+                "on battery"))
+            .OrderByDescending(d => d.Days)
+            .ToList();
+
+        var lowDisk = hosts
+            .Where(Windows)
+            .Select(h => (Host: h, Rows: blocked["low_disk"].Where(d => d.HostId == h.Id).ToList()))
+            .Where(x => x.Rows.Count > 0)
+            .Select(x => HeldDevice(x.Host, x.Rows.Count, x.Rows.Min(d => d.LastChangedUtc), "low on disk space"))
+            .OrderByDescending(d => d.Days)
+            .ToList();
+
+        // A Patch now the PC never took although it has checked in since: its work poll is stuck.
+        var unclaimed = holds.UncollectedRuns
+            .Where(r => r.CollectedUtc is null && now - r.RequestedUtc > UnclaimedAfter && byId.ContainsKey(r.HostId))
+            .GroupBy(r => r.HostId)
+            .Select(g => (Host: byId[g.Key], Run: g.OrderBy(r => r.RequestedUtc).First()))
+            .Where(x => x.Host.LastSeenUtc is { } seen && seen - x.Run.RequestedUtc > UnclaimedAfter)
+            .Select(x => new CauseDevice(
+                x.Host.Id,
+                x.Host.Hostname,
+                Connected: x.Host.StatusAt(now) == HostStatus.Online,
+                PatchNowEligible: false,
+                Days: DaysSince(x.Run.RequestedUtc, now),
+                Detail: $"Patch now for {x.Run.ApplicationName} requested {Ago(x.Run.RequestedUtc, now)} ago; last check-in {Ago(x.Host.LastSeenUtc, now)} ago"))
+            .OrderByDescending(d => d.Days)
+            .ToList();
+
         var causes = new List<CauseEntry>
         {
             new(Disconnected, "Disconnected: has not checked in", CauseCategory.Disconnected, true,
@@ -120,7 +207,7 @@ public static class AutonomyCauseAnalyzer
                 disconnected),
             new(Restart, "Updated, restart pending", CauseCategory.Restart, true,
                 "The updates are installed but the device has not restarted, usually because the person keeps postponing it.",
-                "Ask the person to restart. A shorter delay budget in the Patching Policy forces a postponed restart sooner.",
+                "Kintsugi restarts it by itself at the Restart Policy's deadline (at once, with a one-minute notice, when the deadline is 0). A PC that stays here is on a department rule, exempt, or was switched off.",
                 restart),
             new(Maintenance, "In maintenance mode", CauseCategory.Maintenance, true,
                 "An administrator put the device in maintenance mode, usually to fix something. Kintsugi gives it no patch work and refuses Patch now until it ends. The device stays on and keeps checking in. Operating-system updates, baselines and agent updates still run.",
@@ -137,6 +224,30 @@ public static class AutonomyCauseAnalyzer
                 "Patch now lifts the wait: each device tries the upgrade again straight away, after its ordinary Windows updates, "
                     + "on mains power and with no restart pending. If it fails again, read the Windows row on Failed Updates.",
                 featureUpgradeRetry));
+        }
+
+        if (onBattery.Count > 0)
+        {
+            causes.Add(new(HeldBattery, "Waiting for mains power", CauseCategory.Failure, true,
+                "The agent installs Windows updates, feature upgrades and repairs only on mains power, so a laptop that is never plugged in is never updated.",
+                "Kintsugi tells the person on screen to plug in. If it stays on battery for days, ask them to leave it plugged in and switched on.",
+                onBattery));
+        }
+
+        if (lowDisk.Count > 0)
+        {
+            causes.Add(new(HeldDisk, "Not enough disk space", CauseCategory.Failure, true,
+                "Windows needs room on the system drive to download and install an update, so the agent does not try while there is too little.",
+                "Kintsugi's disk clean-up frees Windows' own leftovers by itself when it is switched on (Patching Policy); otherwise free space on the PC. The update is retried as soon as there is room.",
+                lowDisk));
+        }
+
+        if (unclaimed.Count > 0)
+        {
+            causes.Add(new(PatchNowUnclaimed, "Patch now not picked up", CauseCategory.Failure, true,
+                "The PC checks in, but it did not take the Patch now request: the agent's work poll is stuck.",
+                "Restart the Kintsugi service on the PC (Terminal: Restart-Service KintsugiAgent); if the shell does not answer, reinstall the agent.",
+                unclaimed));
         }
 
         var failureCauses = openFailures

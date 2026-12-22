@@ -3068,6 +3068,22 @@ every host: it reads `IHostRepository` itself.
 nginx's agent regex) builds the page from `host_events`, the hosts, the open failures and the daily KPI
 snapshots. It reads what the server already records, so it covers macOS, Linux and Windows hosts alike.
 
+**Why a PC is behind (IP-1333).** Nothing holds a Windows update silently. `AutonomyHolds` carries what the analyzer needs
+beyond the hosts, loaded by `AutonomyInputs.LoadAsync` (the analyzer stays pure): the stored `BLOCKED` download rows
+(`IHostUpdateDownloadRepository.GetBlockedAsync`), the hosts below their baseline (`WindowsPatchCompliance.Behind`, judged
+*without* the stale check, so a PC off for weeks still counts) and the unexpired forced runs. Four additions, the first three
+listed only while a PC is in them, like `feature-upgrade-retry`:
+`held-battery` ("Waiting for mains power": a `low_battery` row, or a feature-upgrade note saying "this PC is on battery"; the
+agent installs only on mains, so a never-plugged-in laptop is never updated, and the Windows agent now tells the person to plug
+in), `held-disk` ("Not enough disk space": a `low_disk` row; the free space is not stored on the host, so the detail gives how
+long the update has waited, not the figure), `patch-now-unclaimed` (a forced run requested over 2 hours ago, never collected,
+by a PC whose last check-in is over 2 hours after the request: its work poll is stuck), and the widened `disconnected` (an
+offline PC below its baseline counts even with nothing reported waiting, because it was off before the update shipped; its
+Patch now stays eligible). None of the three new ones offers Patch now: it cannot charge a battery, free a disk or unstick a
+poll. Battery is checked before metered on the agent, so a battery hold used to hide a metered one. **The widened
+`disconnected` also feeds the KPI `reachability.unreachable_with_updates`**, which now counts such a PC (it is behind, so it has
+an update waiting in effect). The `restart` fix now says Kintsugi restarts the PC itself at the Restart Policy's deadline.
+
 **Causes, not device lists.** `AutonomyCauseAnalyzer` (pure) decides what is holding patching up: devices
 that have not checked in with an update waiting (`disconnected`), installed-but-not-restarted
 (`restart`), `maintenance` (returned with `Measured = false`: there is no such mode, and an empty row must

@@ -1,0 +1,16 @@
+{
+  "changes": [
+    {
+      "kind": "improved",
+      "text": "The Autonomy page now says when a PC is waiting for mains power or for disk space, so a laptop held on battery or a full disk is no longer silent."
+    },
+    {
+      "kind": "improved",
+      "text": "PCs that are behind on updates and switched off now appear under Disconnected, even when they reported nothing waiting."
+    },
+    {
+      "kind": "new",
+      "text": "A PC that checks in but is not picking up a Patch now request is now listed as \"Patch now not picked up\", with what to do about it."
+    }
+  ]
+}

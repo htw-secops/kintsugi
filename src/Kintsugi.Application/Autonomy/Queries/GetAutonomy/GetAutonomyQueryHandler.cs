@@ -23,6 +23,9 @@ public class GetAutonomyQueryHandler : IRequestHandler<GetAutonomyQuery, Autonom
     private readonly IHostEventRepository _events;
     private readonly IPatchFailureRepository _failures;
     private readonly IUpgradePathRepository _upgradePaths;
+    private readonly IHostUpdateDownloadRepository _downloads;
+    private readonly IForcedPatchRunRepository _forcedRuns;
+    private readonly IWindowsPatchBaselineRepository _baselines;
     private readonly IKpiSnapshotRepository _snapshots;
     private readonly IAiUsageRepository _aiUsage;
 
@@ -31,6 +34,9 @@ public class GetAutonomyQueryHandler : IRequestHandler<GetAutonomyQuery, Autonom
         IHostEventRepository events,
         IPatchFailureRepository failures,
         IUpgradePathRepository upgradePaths,
+        IHostUpdateDownloadRepository downloads,
+        IForcedPatchRunRepository forcedRuns,
+        IWindowsPatchBaselineRepository baselines,
         IKpiSnapshotRepository snapshots,
         IAiUsageRepository aiUsage)
     {
@@ -38,6 +44,9 @@ public class GetAutonomyQueryHandler : IRequestHandler<GetAutonomyQuery, Autonom
         _events = events;
         _failures = failures;
         _upgradePaths = upgradePaths;
+        _downloads = downloads;
+        _forcedRuns = forcedRuns;
+        _baselines = baselines;
         _snapshots = snapshots;
         _aiUsage = aiUsage;
     }
@@ -47,7 +56,7 @@ public class GetAutonomyQueryHandler : IRequestHandler<GetAutonomyQuery, Autonom
         var now = DateTimeOffset.UtcNow;
         var (from, to, month) = Window(request, now);
 
-        var inputs = await AutonomyInputs.LoadAsync(_hosts, _failures, _upgradePaths, cancellationToken, _events);
+        var inputs = await AutonomyInputs.LoadAsync(_hosts, _failures, _upgradePaths, _downloads, _forcedRuns, _baselines, cancellationToken, _events);
         var names = inputs.Hosts.ToDictionary(h => h.Id, h => h.Hostname);
 
         // One lean read for the whole chart range, plus a day before it so a pickup just ahead of the first
