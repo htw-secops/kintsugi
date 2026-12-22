@@ -1,8 +1,0 @@
-{
-  "changes": [
-    {
-      "kind": "improved",
-      "text": "On Settings > CrowdStrike, the API address is now only required while the integration is switched on, so a blank connection can still be switched off or saved. Any problem reaching CrowdStrike, including a missing address, now shows in the error box on that page."
-    }
-  ]
-}

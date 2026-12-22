@@ -6,7 +6,7 @@
     },
     {
       "kind": "improved",
-      "text": "The CrowdStrike API address must now be chosen: a blank address no longer means the US-1 cloud."
+      "text": "The CrowdStrike API address must now be chosen while the integration is on: a blank address no longer means the US-1 cloud. A blank connection can still be switched off or saved."
     },
     {
       "kind": "new",
