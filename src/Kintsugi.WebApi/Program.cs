@@ -154,6 +154,8 @@ builder.Services.AddHostedService<VulnerabilityAssessmentBackgroundService>();
 // Installers for the install queue, and settling installs: inert until installs are switched on.
 builder.Services.AddHostedService<Kintsugi.WebApi.SecurityAgentInstall.SecurityAgentInstallBackgroundService>();
 builder.Services.AddHostedService<Kintsugi.WebApi.FalconTagging.FalconTagBackgroundService>();
+// The CrowdStrike repair route: does nothing unless an administrator started one (IP-1342).
+builder.Services.AddHostedService<Kintsugi.WebApi.FalconRepair.FalconRepairRouteBackgroundService>();
 
 // Remote control's live half: which hosts are reachable right now, and the relay that joins an
 // administrator's browser socket to an agent's. Registered the same two ways as the coordinators

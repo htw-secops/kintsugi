@@ -1,0 +1,53 @@
+using Kintsugi.Domain.Entities;
+
+namespace Kintsugi.Application.Common.Interfaces;
+
+/// <summary>What Falcon says is applied to one device's sensor update: the policy id, whether it has been applied, and the
+/// uninstall protection in force (<c>ENABLED</c>, <c>DISABLED</c>, <c>MAINTENANCE_MODE</c>, or null when it does not say).</summary>
+public record FalconDevicePolicy(string? PolicyId, bool Applied, string? UninstallProtection);
+
+/// <summary>
+/// The Falcon calls of the CrowdStrike repair route (IP-1342), and nothing else. Each one touches either the one device it is
+/// given or an object the route made: the delete calls take the name the route gave the object and refuse to delete anything
+/// Falcon says is called something else, so a stored id that was ever wrong cannot remove somebody's own policy or group.
+/// Failures are <c>ExternalServiceException</c>; a 403 is a <c>FalconScopeMissingException</c> that names the scope in words.
+/// </summary>
+public interface IFalconRepairRouteClient
+{
+    Task<string> CreateStaticHostGroupAsync(string name, CancellationToken cancellationToken);
+
+    Task AddHostToGroupAsync(string groupId, string deviceId, CancellationToken cancellationToken);
+
+    /// <summary>A Windows sensor update policy with uninstall protection DISABLED and the given sensor version, not yet applied to anything.</summary>
+    Task<string> CreateUninstallProtectionOffPolicyAsync(string name, string sensorVersion, CancellationToken cancellationToken);
+
+    /// <summary>Enables the policy and assigns the group to it.</summary>
+    Task AssignGroupToPolicyAsync(string policyId, string groupId, CancellationToken cancellationToken);
+
+    /// <summary>Puts the policy first in Windows sensor update precedence, leaving every other policy in the order it was in.</summary>
+    Task SetPolicyFirstInPrecedenceAsync(string policyId, CancellationToken cancellationToken);
+
+    Task<FalconDevicePolicy?> GetDevicePolicyAsync(string deviceId, CancellationToken cancellationToken);
+
+    /// <summary>Disables, then deletes, the policy, but only if Falcon says it is called <paramref name="expectedName"/>. A policy already gone is not an error.</summary>
+    Task DeletePolicyAsync(string policyId, string expectedName, CancellationToken cancellationToken);
+
+    /// <summary>Deletes the group, but only if Falcon says it is called <paramref name="expectedName"/>. A group already gone is not an error.</summary>
+    Task DeleteHostGroupAsync(string groupId, string expectedName, CancellationToken cancellationToken);
+}
+
+public interface IFalconRepairRouteRepository
+{
+    Task AddAsync(FalconRepairRoute route, CancellationToken cancellationToken);
+
+    Task<FalconRepairRoute?> GetByIdAsync(Guid id, CancellationToken cancellationToken);
+
+    /// <summary>Every route that is still open, tracked, oldest first.</summary>
+    Task<IReadOnlyList<FalconRepairRoute>> GetOpenAsync(CancellationToken cancellationToken);
+
+    /// <summary>The newest route for the host, open or not.</summary>
+    Task<FalconRepairRoute?> GetLatestForHostAsync(Guid hostId, CancellationToken cancellationToken);
+
+    /// <summary>The newest failure on any route whose text says a Falcon scope is missing; what the Falcon settings screen shows.</summary>
+    Task<FalconRepairRoute?> GetLatestScopeFailureAsync(CancellationToken cancellationToken);
+}

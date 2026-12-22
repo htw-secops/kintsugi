@@ -1,0 +1,12 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "When a Windows repair install rolls back because of a CrowdStrike driver, Kintsugi can now take CrowdStrike off that one PC, run the repair again and put CrowdStrike back, all from one click by an administrator. Nothing ever starts it by itself. The button arrives on the device page in a later update; each step already shows on the device's Activity timeline."
+    },
+    {
+      "kind": "improved",
+      "text": "The CrowdStrike API client needs two more permissions for this, Host groups: Write and Sensor update policies: Write. If one is missing, the route stops before it changes anything and says which."
+    }
+  ]
+}
