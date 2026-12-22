@@ -96,6 +96,11 @@ public record HostDto(
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public DateTimeOffset? LastBootUtc { get; init; }
 
+    /// <summary>The kernel a Linux host is running (IP-1340), `uname -r`. Null leaves it out of the JSON, and the check-in answer
+    /// always drops it (ForAgent). Not shown by the admin UI yet.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RunningKernel { get; init; }
+
     /// <summary>
     /// Whether Kintsugi holds a current BitLocker recovery key for this host (IP-1158): <c>escrowed</c> or <c>missing</c>,
     /// and null (left out) where the question does not arise, a host that is not Windows or whose BitLocker is not on or
@@ -219,6 +224,7 @@ public record HostDto(
             PatchRunPending = host.PatchRunPending,
             LastServerRunFinishedUtc = host.LastServerRunFinishedUtc,
             LastBootUtc = host.LastBootUtc,
+            RunningKernel = host.RunningKernel,
         };
     }
 }

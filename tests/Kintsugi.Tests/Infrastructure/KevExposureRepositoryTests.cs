@@ -676,6 +676,29 @@ public partial class KevExposureRepositoryTests
         if (expected) Assert.Equal(v.CveId, Assert.Single(inventory!.Matches).Cve);
     }
 
+    // IP-1340: a kernel package of another ABI than the running kernel is installed, not running, and is not an open KEV.
+    [Theory]
+    [InlineData("linux", "6.8.0-138.150", "6.8.0-138-generic", true)]
+    [InlineData("linux", "6.8.0-100.100", "6.8.0-138-generic", false)]
+    [InlineData("linux-hwe-6.8", "6.8.0-100.100~22.04.1", "6.8.0-138-generic", false)]
+    [InlineData("linux-image-6.8.0-100-generic", "6.8.0-100.100", "6.8.0-138-generic", false)]
+    [InlineData("linux", "6.8.0-100.100", null, true)]
+    [InlineData("linux", "6.8.0-100.100", "not-a-kernel", true)]
+    [InlineData("openssl", "6.8.0-100.100", "6.8.0-138-generic", true)]
+    public async Task AKernelPackageThatIsNotTheRunningKernelIsNotCounted(string name, string version, string? running, bool expected)
+    {
+        await using var db = Context();
+        var (host, v) = Seed(db);
+        host.RecordRunningKernel(running);
+        var a = PackageAssessment.Queue("Debian:12", name, version);
+        a.RecordAssessment(1, 1);
+        db.AddRange(a, new InstalledPackage(host.Id, name, version, "dpkg"), PackageVulnerabilityMatch.Create(a.Id, v.Id));
+        await db.SaveChangesAsync();
+        var inventory = await Repo(db).LoadInventoryAsync(new Clock().Now, Ct);
+        Assert.NotNull(inventory);
+        Assert.Equal(expected, inventory.Matches.Count > 0);
+    }
+
     [Theory]
     [InlineData(1, "Deployed")]
     [InlineData(25, null)]

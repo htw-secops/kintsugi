@@ -321,6 +321,12 @@ pub fn install() -> Result<String> {
 
     clear_package_cache(manager, &path);
 
+    // Kernels left behind by earlier updates stop showing as open KEVs once they are gone (IP-1340, `kernel_cleanup`): after a
+    // successful run, on an apt desktop with no restart pending. Best-effort.
+    if manager == PackageManager::Apt {
+        crate::kernel_cleanup::after_install();
+    }
+
     Ok(combined)
 }
 

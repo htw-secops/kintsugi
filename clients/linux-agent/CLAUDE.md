@@ -280,6 +280,25 @@ agent repairs these itself, from a signed list.
 - **Pinning**: a vendor that rotates its key makes the download fail the check, which is reported, until a pull request
   updates the pinned fingerprint. That is the intent. HashiCorp's current key was created in Sep 2026.
 
+## Old kernels (`kernel_cleanup.rs`, IP-1340)
+
+Six devices booting a fixed kernel still showed three kernel KEVs each, from older kernels left installed. Two halves, both on
+Shane's "both" (22 Dec):
+
+- **The server counts only the running kernel.** The check-in sends `runningKernel` (`system_info::running_kernel`, the text of
+  `/proc/sys/kernel/osrelease`, which is `uname -r`; omitted when unreadable, which keeps the stored one). The server stores it on
+  `Host.RunningKernel` and `KernelPackages.IsInstalledNotRunning` drops a kernel package (source `linux`, `linux-hwe-*`,
+  `linux-oem-*`, `linux-signed*`, `linux-meta*`; binary `linux-image-*`, `linux-modules-*`, `linux-headers-*`) from the KEV
+  inventory when its version's ABI (`6.8.0-138` from `6.8.0-138.150~22.04.1`, or `6.8.0.138.150` for a meta package) differs from
+  the running ABI. An unknown running kernel, or a version it cannot read, counts as before.
+- **The device removes the rest.** After a successful `os_update::install` on an apt host, **only with no restart pending and never
+  on a server**, `kernel_cleanup::after_install` keeps three ABIs, whatever the flavour: the running one, the newest installed, and
+  the newest below the running one (the fallback); every other `linux-image-`, `linux-image-unsigned-`, `linux-modules-`,
+  `linux-modules-extra-` and `linux-headers-` package is a candidate. **Simulate first**: `apt-get -s purge <candidates>`, and only if
+  its `Remv`/`Purg` lines name nothing outside the candidates does `apt-get -y purge` run. A running kernel whose ABI cannot be
+  read keeps everything. A package with no `N.N.N-N` ABI in its name (`linux-image-generic`, a Raspberry Pi kernel) is never a
+  candidate. This is the one place the agent removes packages: `autoremove` is still never run.
+
 ## Wi-Fi (`wifi.rs`, 0.34)
 
 Networks from the admin UI's Wi-Fi screen (IP-1266, this half IP-1270), replacing the NinjaOne Linux Wi-Fi
