@@ -41,12 +41,24 @@ class _PatchNowDialogState extends State<_PatchNowDialog> {
       _error = null;
     });
     try {
-      final result = await locator<RequestForcedPatchRuns>()(
-        applicationName: windowsPatchNowName,
-        platform: windowsPatchNowPlatform,
-        hostNames: [for (final item in widget.items) item.hostname],
-      );
-      if (mounted) Navigator.of(context).pop(result);
+      // One instruction per operating system, because the name it travels under is the system's own.
+      final names = <String, List<String>>{};
+      for (final item in widget.items) {
+        final name = patchNowNameFor(item.operatingSystem);
+        if (name != null) names.putIfAbsent(name, () => []).add(item.hostname);
+      }
+      var requested = 0;
+      final notRequested = <String>[];
+      for (final entry in names.entries) {
+        final result = await locator<RequestForcedPatchRuns>()(
+          applicationName: entry.key,
+          platform: entry.key,
+          hostNames: entry.value,
+        );
+        requested += result.requested;
+        notRequested.addAll(result.notRequested);
+      }
+      if (mounted) Navigator.of(context).pop(ForcedPatchRunResult(requested: requested, notRequested: notRequested));
     } on ApiException catch (error) {
       if (mounted) {
         setState(() {
@@ -62,6 +74,8 @@ class _PatchNowDialogState extends State<_PatchNowDialog> {
     final palette = context.palette;
     final count = widget.items.length;
     final anyOffline = widget.items.any((i) => i.kind == HealthKind.offline);
+    final anyWindows = widget.items.any((i) => patchNowNameFor(i.operatingSystem) == windowsPatchNowName);
+    final anyLinux = widget.items.any((i) => patchNowNameFor(i.operatingSystem) == linuxPatchNowName);
 
     return AlertDialog(
       backgroundColor: palette.surface,
@@ -80,16 +94,25 @@ class _PatchNowDialogState extends State<_PatchNowDialog> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const AlertBox.info(
-                'Each host installs its pending Windows updates, and restarts only if Windows says it '
-                'needs to. If somebody is working at it, they first get a 5-minute "save your work" '
-                'warning that cannot be delayed; behind a locked screen the install starts right away. '
-                'A restart gets Windows\' own 5-minute countdown, and is skipped while anybody signed in '
-                'is locked or disconnected: the update then finishes at the next restart. A host nobody '
-                'is signed in to starts within a minute with no warning, and restarts a minute after '
-                'the install if Windows needs it. A feature upgrade waiting three days after a failed try '
-                'is tried again once the Windows updates are in, on mains power.',
-              ),
+              if (anyWindows)
+                const AlertBox.info(
+                  'Each Windows host installs its pending Windows updates, and restarts only if Windows says it '
+                  'needs to. If somebody is working at it, they first get a 5-minute "save your work" '
+                  'warning that cannot be delayed; behind a locked screen the install starts right away. '
+                  'A restart gets Windows\' own 5-minute countdown, and is skipped while anybody signed in '
+                  'is locked or disconnected: the update then finishes at the next restart. A host nobody '
+                  'is signed in to starts within a minute with no warning, and restarts a minute after '
+                  'the install if Windows needs it. A feature upgrade waiting three days after a failed try '
+                  'is tried again once the Windows updates are in, on mains power.',
+                ),
+              if (anyWindows && anyLinux) const SizedBox(height: 10),
+              if (anyLinux)
+                const AlertBox.info(
+                  'Each Linux host installs every waiting package update, new kernels included. It never '
+                  'restarts the device: a desktop only reports that a restart is needed. A snap that is open '
+                  'is updated anyway, and the open app keeps its old version until it is closed. If somebody is '
+                  'working at it they first get the 5-minute "save your work" warning.',
+                ),
               if (anyOffline) ...[
                 const SizedBox(height: 10),
                 const HintText(
@@ -109,7 +132,7 @@ class _PatchNowDialogState extends State<_PatchNowDialog> {
                 ),
               const SizedBox(height: 10),
               const HintText(
-                'Only the fixed Windows Update install runs. Nothing typed here is sent to the host.',
+                'Only the fixed operating-system update install runs. Nothing typed here is sent to the host.',
               ),
               if (_error != null) ...[
                 const SizedBox(height: 10),
