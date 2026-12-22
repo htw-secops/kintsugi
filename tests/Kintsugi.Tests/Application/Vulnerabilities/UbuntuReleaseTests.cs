@@ -94,7 +94,7 @@ public class UbuntuReleaseTests
     [Fact]
     public void UpgradeThatClears_DoesNotFire_WhenAnyPackageOnTheLaterReleaseIsIgnoredDeferredOrNeeded()
     {
-        foreach (var blocker in new[] { "ignored", "deferred", "needed" })
+        foreach (var blocker in new[] { "ignored", "deferred", "needed", "needs-triage", "pending" })
             Assert.Null(UbuntuRelease.UpgradeThatClears(
                 "jammy", [Row("jammy", "ignored"), Row("noble", "released", "foo"), Row("noble", blocker, "mozjs115")]));
     }

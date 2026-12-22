@@ -81,7 +81,7 @@ public static class UbuntuRelease
         foreach (var later in LaterLts(hostCodename))
         {
             var there = statusesForCve.Where(s => s.Release == later.Codename).ToList();
-            if (there.Any(s => s.Status is "ignored" or "deferred" or "needed")) continue;
+            if (there.Any(s => s.Status is "ignored" or "deferred" or "needed" or "needs-triage" or "pending")) continue;
             var cleared = there.FirstOrDefault(s => s.Status is "released" or "not-affected" && !alreadyClearHere.Contains(s.SourcePackage));
             if (cleared is not null) return (later.Version, later.Codename, cleared.Status);
         }
