@@ -39,13 +39,19 @@ function calls and cannot tell a check runs before the install. Two limits to kn
 for the Script path only), and a repair that goes wrong keeps the original valid script with the finding in its
 notes rather than discarding it. `ScriptDownloadCheckReviewTests` holds the scripts that once slipped through.
 
-**A script that hides its code in a packed blob cannot be signed here.** `ScriptPackedPayloadCheck` sits beside the
-download check, in the same three places (a person's Sign, the server-written scripts' signing, and the AI's repair
-pass), and refuses a script that has `FromBase64String` together with `GZipStream`, `DeflateStream` or
-`IO.Compression`, or runs PowerShell with `-EncodedCommand`/`-enc`/`-ec`/`-e` and a base64 word of 100 characters or
-more. Why: on 19 Dec 2026 antivirus (an AMSI verdict, "ScriptContainedMaliciousContent") blocked a repair script whose
-new lines were a gzip blob decoded at run time, before a line of it ran. Comments are removed with the download
-check's own reader first, so a packed word in a comment is not code; base64 alone (a certificate) passes.
+**A script that hides its code in a packed blob cannot be signed here.** `ScriptPackedPayloadCheck` refuses a script that has
+`FromBase64String` (or `FromBase64CharArray`) together with `GZipStream`, `DeflateStream`, `ZLibStream` or `BrotliStream`, or,
+for a PowerShell script, passes `-EncodedCommand` (any prefix of it, or `-ec`; introduced by `-`, `/`, an en dash or an em dash;
+a backtick line continuation may come before the word) a base64 word of 100 characters or more. Bash is never read for the
+encoded-command form (`grep -e <hash>`, `[ -e path ]`). `IO.Compression.ZipFile` alone, or base64 alone (a certificate), passes.
+It runs on every path that signs script text: a person's Sign, the server-written signing, the AI repair pass,
+`AdoptApprovedScript` and `ImportApprovedScriptsFromSource` (signing has no single shared point, so each calls it; a new
+script-signing path must too). The software-title and security-agent-install paths sign metadata and an installer hash, not
+script text, so there is nothing for it to read there. Why: on 19 Dec 2026 antivirus (an AMSI verdict,
+"ScriptContainedMaliciousContent") blocked a repair script whose new lines were a gzip blob decoded at run time, before a line
+of it ran. Comments are removed with the download check's own reader first. It only has to catch a script packed by accident:
+signers are trusted and AMSI stays the real control, so a blob split by concatenation or built in a variable is not chased.
+A check that errors is refused with its own reason, not the packed one.
 
 **A script that stops mid-statement cannot be signed, saved, adopted or blessed.** `ScriptSyntaxCheck` runs at
 each of those and on every AI draft (in `ValidateScriptAsync`, so the repair pass is told). For PowerShell it is an
