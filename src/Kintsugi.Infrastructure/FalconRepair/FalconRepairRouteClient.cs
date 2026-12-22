@@ -224,10 +224,10 @@ public class FalconRepairRouteClient : IFalconRepairRouteClient
 
     private async Task<JsonDocument?> SendAsync(HttpMethod method, string path, object? body, string scope, CancellationToken ct, bool allowNotFound)
     {
-        _root ??= await FalconApi.RootAsync(_settings, ct);
-        _token ??= await FalconApi.TokenAsync(_http, _settings, _root, ct);
         try
         {
+            _root ??= await FalconApi.RootAsync(_settings, ct);
+            _token ??= await FalconApi.TokenAsync(_http, _settings, _root, ct);
             using var request = new HttpRequestMessage(method, new Uri(_root, path));
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _token);
             if (body is not null)
@@ -256,6 +256,12 @@ public class FalconRepairRouteClient : IFalconRepairRouteClient
         catch (HttpRequestException ex)
         {
             throw new ExternalServiceException($"Falcon could not be reached ({ex.HttpRequestError}).");
+        }
+        catch (TaskCanceledException) when (!ct.IsCancellationRequested)
+        {
+            // HttpClient's own timeout, not a shutdown: an ordinary Falcon failure, which the route retries. Left as it was it was neither an
+            // ExternalServiceException nor the caller's cancellation, and escaped every handler (IP-1342 re-review).
+            throw new ExternalServiceException("Falcon did not answer in time.");
         }
         catch (JsonException)
         {

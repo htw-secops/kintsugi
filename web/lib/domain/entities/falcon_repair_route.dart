@@ -27,6 +27,9 @@ class FalconRepairRoute extends Equatable {
     required this.stateChangedAtUtc,
     required this.requestedBy,
     this.lastError,
+    this.canClose = false,
+    this.closedBy,
+    this.closedAtUtc,
   });
 
   final String id;
@@ -37,8 +40,15 @@ class FalconRepairRoute extends Equatable {
   final String requestedBy;
   final String? lastError;
 
+  /// An administrator can close it by hand: it failed, its clean-up is done, and CrowdStrike is not verified back.
+  final bool canClose;
+
+  /// Who closed it by hand, and when, while CrowdStrike was still not back. Null for a route that ended by itself.
+  final String? closedBy;
+  final DateTime? closedAtUtc;
+
   @override
-  List<Object?> get props => [id, state, open, requestedAtUtc, stateChangedAtUtc, requestedBy, lastError];
+  List<Object?> get props => [id, state, open, requestedAtUtc, stateChangedAtUtc, requestedBy, lastError, canClose, closedBy, closedAtUtc];
 }
 
 /// What the device page shows. Mirrors `FalconRepairRouteStatusDto`.

@@ -9,7 +9,10 @@ using Kintsugi.Domain.Exceptions;
 
 namespace Kintsugi.Application.FalconRepair;
 
-public record FalconRepairRouteDto(Guid Id, string State, string? LastError, DateTimeOffset RequestedAtUtc, DateTimeOffset StateChangedAtUtc, bool Open, string RequestedBy);
+/// <param name="CanClose">An administrator can close it by hand: it failed, its clean-up is done, and CrowdStrike is not verified back.</param>
+public record FalconRepairRouteDto(
+    Guid Id, string State, string? LastError, DateTimeOffset RequestedAtUtc, DateTimeOffset StateChangedAtUtc, bool Open, string RequestedBy,
+    bool CanClose = false, string? ClosedBy = null, DateTimeOffset? ClosedAtUtc = null);
 
 /// <param name="Blocked">A Windows failure on this host names a CrowdStrike driver and 0xC1900101: the host shows "Repair blocked by CrowdStrike".</param>
 /// <param name="CanStart">The button is offered: blocked, no route open for the host, and room fleet-wide.</param>
@@ -17,6 +20,10 @@ public record FalconRepairRouteDto(Guid Id, string State, string? LastError, Dat
 public record FalconRepairRouteStatusDto(bool Blocked, bool CanStart, string? WhyNot, FalconRepairRouteDto? Route);
 
 public record GetFalconRepairRouteQuery(Guid HostId) : IRequest<FalconRepairRouteStatusDto>;
+
+/// <summary>An administrator closes a failed route that can never finish: its clean-up is done, but CrowdStrike will not come back (the PC is retired or gone). It
+/// records who and when. **CrowdStrike may still be missing from that PC**; closing only stops Kintsugi waiting for it.</summary>
+public record CloseFalconRepairRouteCommand(Guid HostId, string Actor) : IRequest<FalconRepairRouteDto>;
 
 /// <summary>An administrator stops the route on this PC. It fails the route, and the ordinary clean-up does the rest: the temporary Falcon objects
 /// are deleted, an uninstall request no PC has taken is withdrawn, and CrowdStrike is put back if it had been removed.</summary>
@@ -33,7 +40,7 @@ public record GetFalconRepairScopesQuery : IRequest<FalconRepairScopesDto>;
 public static class FalconRepairRouteMapping
 {
     public static FalconRepairRouteDto ToDto(FalconRepairRoute r) =>
-        new(r.Id, r.State.ToString(), r.LastError, r.RequestedAtUtc, r.StateChangedAtUtc, r.IsOpen, r.RequestedBy);
+        new(r.Id, r.State.ToString(), r.LastError, r.RequestedAtUtc, r.StateChangedAtUtc, r.IsOpen, r.RequestedBy, r.CanBeClosedByAdmin, r.ClosedBy, r.ClosedAtUtc);
 
     public static readonly IReadOnlyList<string> Scopes = ["Host groups: Write", "Sensor update policies: Write"];
 }
@@ -152,7 +159,6 @@ public class RequestFalconRepairRouteCommandHandler : IRequestHandler<RequestFal
         await _routes.AddAsync(route, cancellationToken);
         await _events.FalconRepairRouteAsync(host.Id, request.RequestedBy, "Requested: CrowdStrike will be removed for the repair install and put back afterwards.", now, cancellationToken);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
-        await gate!.CommitAsync(cancellationToken);
         return FalconRepairRouteMapping.ToDto(route);
     }
 }
@@ -187,7 +193,39 @@ public class CancelFalconRepairRouteCommandHandler : IRequestHandler<CancelFalco
         route.Fail($"Cancelled by {request.Actor}.", now);
         await _events.FalconRepairRouteAsync(route.HostId, request.Actor, $"Cancelled: the route stops and cleans up.{putBack}", now, cancellationToken);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
-        await gate!.CommitAsync(cancellationToken);
+        return FalconRepairRouteMapping.ToDto(route);
+    }
+}
+
+public class CloseFalconRepairRouteCommandHandler : IRequestHandler<CloseFalconRepairRouteCommand, FalconRepairRouteDto>
+{
+    private readonly IFalconRepairRouteRepository _routes;
+    private readonly IHostEventRecorder _events;
+    private readonly IUnitOfWork _unitOfWork;
+    private readonly TimeProvider _time;
+
+    public CloseFalconRepairRouteCommandHandler(IFalconRepairRouteRepository routes, IHostEventRecorder events, IUnitOfWork unitOfWork, TimeProvider time)
+    {
+        _routes = routes;
+        _events = events;
+        _unitOfWork = unitOfWork;
+        _time = time;
+    }
+
+    public async Task<FalconRepairRouteDto> Handle(CloseFalconRepairRouteCommand request, CancellationToken cancellationToken)
+    {
+        await using var gate = await _routes.LockAsync(wait: true, cancellationToken);
+        var route = (await _routes.GetOpenAsync(cancellationToken)).FirstOrDefault(r => r.HostId == request.HostId)
+            ?? throw new NotFoundException("No CrowdStrike repair route is open for this PC.");
+        if (!route.CanBeClosedByAdmin)
+        {
+            throw new ConflictException("This route is not ready to close by hand: it can be closed once it has failed and finished cleaning up in Falcon.");
+        }
+
+        var now = _time.GetUtcNow();
+        route.CloseByAdmin(request.Actor, now);
+        await _events.FalconRepairRouteAsync(route.HostId, request.Actor, "Closed by hand while CrowdStrike was not verified back: this PC may still be without CrowdStrike.", now, cancellationToken);
+        await _unitOfWork.SaveChangesAsync(cancellationToken);
         return FalconRepairRouteMapping.ToDto(route);
     }
 }

@@ -17,6 +17,7 @@ public class FalconRepairRouteConfiguration : IEntityTypeConfiguration<FalconRep
         builder.Property(r => r.FalconDeviceIdBefore).HasMaxLength(128);
         builder.Property(r => r.SensorVersionBefore).HasMaxLength(64);
         builder.Property(r => r.RequestedBy).HasMaxLength(FalconRepairRoute.MaxRequestedByLength).IsRequired();
+        builder.Property(r => r.ClosedBy).HasMaxLength(FalconRepairRoute.MaxRequestedByLength);
         builder.Property(r => r.LastError).HasMaxLength(FalconRepairRoute.MaxErrorLength);
         builder.HasIndex(r => new { r.HostId, r.RequestedAtUtc });
         // One open route per host, enforced by the database (IP-1342 review): two clicks at once, or a second server replica, cannot make

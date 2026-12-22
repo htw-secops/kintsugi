@@ -426,6 +426,8 @@ open fleet-wide, Falcon not set up) is shown as the server wrote it.
   policies: Write**), and, in red, the last time Falcon answered 403 to a route and which scope it named. It is an extra: a failed read leaves it out.
 - **Cancel route** (`CancelFalconRepairRoute`, `POST .../falcon-repair-route/cancel`) is offered for any open route that has not already stopped, through its own confirm dialog
   (`falconRepairCancelText`). The server cleans up and puts CrowdStrike back if it had been removed.
+- **Close route** (`CloseFalconRepairRoute`, `POST .../falcon-repair-route/close`) is offered only when the server says `canClose`: a failed route whose clean-up is done and whose CrowdStrike never came
+  back. Its confirm dialog (`falconRepairCloseText`) says CrowdStrike may still be missing from that PC, and the panel keeps saying who closed it.
 - **Autonomy** lists a PC with an open route under the cause `falcon-repair` (server side: `AutonomyCauseAnalyzer.FalconRepair`). Patch now cannot reach it.
 - A test that pumps `DeviceReportScreen` or `FalconSettingsScreen` registers `GetFalconRepairStatus` / `GetFalconRepairScopes`, or the panel's
   `locator` lookup throws.

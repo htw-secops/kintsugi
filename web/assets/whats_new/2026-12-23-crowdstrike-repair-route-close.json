@@ -1,0 +1,12 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "A failed CrowdStrike repair route on a PC that will never come back (retired, lost) can be closed from its device page (Close route). The dialog says CrowdStrike may still be missing from that PC, and who closed it is recorded."
+    },
+    {
+      "kind": "improved",
+      "text": "CrowdStrike repair routes now handle a PC whose answer is lost after CrowdStrike was removed, and a Falcon call that times out, without leaving a temporary Falcon policy behind."
+    }
+  ]
+}

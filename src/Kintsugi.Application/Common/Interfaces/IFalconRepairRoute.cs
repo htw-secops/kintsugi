@@ -50,20 +50,22 @@ public interface IFalconRepairRouteRepository
     /// <summary>The newest route for the host, open or not.</summary>
     Task<FalconRepairRoute?> GetLatestForHostAsync(Guid hostId, CancellationToken cancellationToken);
 
+    /// <summary>Forgets everything read or changed and not saved. After an unexpected failure on one route, so what that route half-did is
+    /// not saved with the next one's changes.</summary>
+    void DiscardUnsavedChanges();
+
     /// <summary>Whether this host has an open route: what stops its removal, and the hostname merge, while one is.</summary>
     Task<bool> HasOpenForHostAsync(Guid hostId, CancellationToken cancellationToken);
 
     /// <summary>Takes the one lock that serialises starting a route and the background pass, across server replicas too. With
-    /// <paramref name="wait"/> false it returns null when somebody else holds it. Dispose commits (or, on failure, rolls back).</summary>
+    /// <paramref name="wait"/> false it returns null when somebody else holds it. Disposing releases it. It is a session lock, not a transaction: everything saved while it is held commits at once.</summary>
     Task<IFalconRepairRouteLock?> LockAsync(bool wait, CancellationToken cancellationToken);
 
     /// <summary>The newest failure on any route whose text says a Falcon scope is missing; what the Falcon settings screen shows.</summary>
     Task<FalconRepairRoute?> GetLatestScopeFailureAsync(CancellationToken cancellationToken);
 }
 
-/// <summary>The lock <see cref="IFalconRepairRouteRepository.LockAsync"/> takes. It holds a database transaction: everything saved while it is
-/// held is committed by <see cref="CommitAsync"/>, and dropped if it is disposed without one.</summary>
+/// <summary>The lock <see cref="IFalconRepairRouteRepository.LockAsync"/> takes. Disposing it releases it. It holds no transaction.</summary>
 public interface IFalconRepairRouteLock : IAsyncDisposable
 {
-    Task CommitAsync(CancellationToken cancellationToken);
 }

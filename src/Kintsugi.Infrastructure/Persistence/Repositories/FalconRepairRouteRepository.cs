@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using Kintsugi.Application.Common.Interfaces;
 using Kintsugi.Application.FalconRepair;
 using Kintsugi.Domain.Entities;
@@ -29,33 +30,47 @@ public class FalconRepairRouteRepository : IFalconRepairRouteRepository
     public Task<FalconRepairRoute?> GetLatestForHostAsync(Guid hostId, CancellationToken cancellationToken) =>
         _context.FalconRepairRoutes.Where(r => r.HostId == hostId).OrderByDescending(r => r.RequestedAtUtc).FirstOrDefaultAsync(cancellationToken);
 
+    public void DiscardUnsavedChanges() => _context.ChangeTracker.Clear();
+
     public Task<bool> HasOpenForHostAsync(Guid hostId, CancellationToken cancellationToken) =>
         _context.FalconRepairRoutes.Where(FalconRepairRoute.OpenExpression).AnyAsync(r => r.HostId == hostId, cancellationToken);
 
-    /// <summary>Postgres: a transaction holding <c>pg_advisory_xact_lock</c> (or its try form), so a click and the two-minute pass, here or on
-    /// another replica, never run at once. Any other provider (the tests' InMemory one) has no such lock and no transaction.</summary>
+    /// <summary>
+    /// Postgres: a **session** advisory lock (<c>pg_try_advisory_lock</c>, or the waiting form) on a connection of its own, so a click and the
+    /// two-minute pass, here or on another replica, never run at once. It is deliberately not a transaction lock: that made a whole pass one
+    /// transaction, so a failure late in it rolled back the Falcon ids saved straight after each create, and the objects they named could
+    /// never be deleted (IP-1342 re-review). Here every <c>SaveChanges</c> commits as it happens. The lock's connection is not pooled, so
+    /// closing it ends the session and frees the lock even if the unlock fails. Any other provider (the tests' InMemory one) has no lock.
+    /// </summary>
     public async Task<IFalconRepairRouteLock?> LockAsync(bool wait, CancellationToken cancellationToken)
     {
-        if (!_context.Database.IsRelational())
+        if (!_context.Database.IsRelational() || _context.Database.GetConnectionString() is not { } connectionString)
         {
             return new NoLock();
         }
 
-        var transaction = await _context.Database.BeginTransactionAsync(cancellationToken);
-        if (wait)
+        var builder = new NpgsqlConnectionStringBuilder(connectionString) { Pooling = false, CommandTimeout = 120 };
+        var connection = new NpgsqlConnection(builder.ConnectionString);
+        try
         {
-            await _context.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock({0})", [LockKey], cancellationToken);
-            return new TransactionLock(transaction);
-        }
+            await connection.OpenAsync(cancellationToken);
+            await using var command = connection.CreateCommand();
+            command.CommandText = wait ? "SELECT pg_advisory_lock(@key); SELECT TRUE" : "SELECT pg_try_advisory_lock(@key)";
+            command.Parameters.AddWithValue("key", LockKey);
+            var got = await command.ExecuteScalarAsync(cancellationToken) is true;
+            if (!got)
+            {
+                await connection.DisposeAsync();
+                return null;
+            }
 
-        var got = await _context.Database.SqlQueryRaw<bool>("SELECT pg_try_advisory_xact_lock({0}) AS \"Value\"", LockKey).SingleAsync(cancellationToken);
-        if (got)
+            return new SessionLock(connection);
+        }
+        catch
         {
-            return new TransactionLock(transaction);
+            await connection.DisposeAsync();
+            throw;
         }
-
-        await transaction.DisposeAsync();
-        return null;
     }
 
     /// <summary>Arbitrary, and unique to this feature among the server's advisory locks.</summary>
@@ -63,16 +78,29 @@ public class FalconRepairRouteRepository : IFalconRepairRouteRepository
 
     private sealed class NoLock : IFalconRepairRouteLock
     {
-        public Task CommitAsync(CancellationToken cancellationToken) => Task.CompletedTask;
-
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
-    private sealed class TransactionLock(Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction transaction) : IFalconRepairRouteLock
+    private sealed class SessionLock(NpgsqlConnection connection) : IFalconRepairRouteLock
     {
-        public Task CommitAsync(CancellationToken cancellationToken) => transaction.CommitAsync(cancellationToken);
-
-        public ValueTask DisposeAsync() => transaction.DisposeAsync();
+        public async ValueTask DisposeAsync()
+        {
+            try
+            {
+                await using var command = connection.CreateCommand();
+                command.CommandText = "SELECT pg_advisory_unlock(@key)";
+                command.Parameters.AddWithValue("key", LockKey);
+                await command.ExecuteScalarAsync();
+            }
+            catch
+            {
+                // The connection is not pooled: closing it below ends the session, which frees the lock.
+            }
+            finally
+            {
+                await connection.DisposeAsync();
+            }
+        }
     }
 
     public Task<FalconRepairRoute?> GetLatestScopeFailureAsync(CancellationToken cancellationToken) =>

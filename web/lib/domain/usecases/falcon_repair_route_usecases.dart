@@ -36,3 +36,12 @@ class CancelFalconRepairRoute {
 
   Future<FalconRepairRoute> call(String hostId) => _repository.cancel(hostId);
 }
+
+/// An administrator closes a failed route that can never finish. CrowdStrike may still be missing from that PC.
+class CloseFalconRepairRoute {
+  const CloseFalconRepairRoute(this._repository);
+
+  final FalconRepairRouteRepository _repository;
+
+  Future<FalconRepairRoute> call(String hostId) => _repository.close(hostId);
+}

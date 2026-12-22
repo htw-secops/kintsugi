@@ -300,6 +300,9 @@ abstract interface class FalconRepairRouteRepository {
   /// Stops the open route on this PC. The server cleans up, and puts CrowdStrike back if it had been removed.
   Future<FalconRepairRoute> cancel(String hostId);
 
+  /// Closes a failed route that can never finish (the PC is gone). CrowdStrike may still be missing from it; the server records who closed it.
+  Future<FalconRepairRoute> close(String hostId);
+
   Future<FalconRepairScopes> scopes();
 }
 

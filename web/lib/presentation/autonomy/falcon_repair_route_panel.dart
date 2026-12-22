@@ -19,6 +19,10 @@ const falconRepairConfirmText = 'This PC will be without CrowdStrike until Windo
 /// What the cancel dialog says. Pinned by a test.
 const falconRepairCancelText = 'The route stops and cleans up in Falcon. If CrowdStrike has already been removed from this PC, Kintsugi puts it back.';
 
+/// What the close dialog says. Pinned by a test: the whole warning is that CrowdStrike may still be missing.
+const falconRepairCloseText = 'This route failed and is only waiting for CrowdStrike to come back on this PC. Closing it stops Kintsugi waiting, '
+    'frees the route and lets the PC be removed. CrowdStrike may still be missing from that PC. Who closed it, and when, is recorded.';
+
 /// How often a route that is still open is read again.
 const falconRepairRefresh = Duration(seconds: 30);
 
@@ -81,6 +85,23 @@ class _FalconRepairRoutePanelState extends State<FalconRepairRoutePanel> {
     }
   }
 
+  Future<void> _close() async {
+    final confirmed = await showDialog<bool>(context: context, builder: (_) => const _CloseDialog());
+    if (confirmed != true || !mounted) return;
+    setState(() {
+      _starting = true;
+      _error = null;
+    });
+    try {
+      await locator<CloseFalconRepairRoute>()(widget.hostId);
+      await _load();
+    } on ApiException catch (error) {
+      if (mounted) setState(() => _error = error.message);
+    } finally {
+      if (mounted) setState(() => _starting = false);
+    }
+  }
+
   Future<void> _cancel() async {
     final confirmed = await showDialog<bool>(context: context, builder: (_) => const _CancelDialog());
     if (confirmed != true || !mounted) return;
@@ -135,6 +156,11 @@ class _FalconRepairRoutePanelState extends State<FalconRepairRoutePanel> {
               const SizedBox(height: 10),
               SecondaryButton(label: 'Cancel route', busy: _starting, onPressed: _cancel),
             ],
+            if (route != null && route.canClose) ...[
+              const SizedBox(height: 10),
+              SecondaryButton(label: 'Close route', busy: _starting, onPressed: _close),
+            ],
+            if (route != null && route.closedBy != null) HintText('Closed by ${route.closedBy}. CrowdStrike may still be missing from this PC.'),
             if (status.canStart) ...[
               const SizedBox(height: 10),
               PrimaryButton(label: 'Remove CrowdStrike for the repair', busy: _starting, onPressed: _start),
@@ -163,6 +189,25 @@ class _ConfirmDialog extends StatelessWidget {
       actions: [
         SecondaryButton(label: 'Cancel', onPressed: () => Navigator.of(context).pop(false)),
         PrimaryButton(label: 'Remove CrowdStrike', onPressed: () => Navigator.of(context).pop(true)),
+      ],
+    );
+  }
+}
+
+class _CloseDialog extends StatelessWidget {
+  const _CloseDialog();
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    return AlertDialog(
+      backgroundColor: palette.surface,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6), side: BorderSide(color: palette.border)),
+      title: Text('Close this failed route?', style: Theme.of(context).textTheme.titleLarge),
+      content: const SizedBox(width: 460, child: Text(falconRepairCloseText)),
+      actions: [
+        SecondaryButton(label: 'Keep it open', onPressed: () => Navigator.of(context).pop(false)),
+        PrimaryButton(label: 'Close route', onPressed: () => Navigator.of(context).pop(true)),
       ],
     );
   }

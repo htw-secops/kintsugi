@@ -24,6 +24,10 @@ class FalconRepairRouteRepositoryImpl implements FalconRepairRouteRepository {
       falconRepairRouteFromJson(await _api.postJson('${_route(hostId)}/cancel') as Map<String, dynamic>);
 
   @override
+  Future<FalconRepairRoute> close(String hostId) async =>
+      falconRepairRouteFromJson(await _api.postJson('${_route(hostId)}/close') as Map<String, dynamic>);
+
+  @override
   Future<FalconRepairScopes> scopes() async =>
       falconRepairScopesFromJson(await _api.getJson('/api/admin/falcon-repair-route-scopes') as Map<String, dynamic>);
 }
