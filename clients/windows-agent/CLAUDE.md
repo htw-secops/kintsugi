@@ -1412,7 +1412,7 @@ PC starts it**; the agent never decides. Done by hand for two PCs on 21 and 22 D
   items 25, 26). IP-1336's job object was not merged when this was written; move to it when it is.
 - **It does not switch uninstall protection off.** The server does that through the Falcon API, for that one host, before
   it sends the action. With protection on, the uninstaller refuses and the action fails with the last 20 lines of its log.
-- **Done means `CSAgent` is gone** (its Services key), else `failed`: the repair would roll back on the same driver. Then
+- **Done means `CSAgent` is gone** (its Services key), however the uninstaller ended: after the 15-minute kill with `CSAgent` already absent the action stamps the flag, arms the repair and answers `done`, not `failed` (`verdict`). Otherwise `failed`: the repair would roll back on the same driver. Then
   `repair_install::request` arms the repair install as a `repair-install` action does (one already wanted or running is
   fine). `skipped`: a server, Windows setup running, Falcon not installed, no uninstall entry, installer not on the disk.
 - **The per-device security-install flag** (`security-agent-install-enabled`) is written with `falcon-repair-route` before
