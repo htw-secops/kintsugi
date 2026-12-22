@@ -2,11 +2,19 @@
   "changes": [
     {
       "kind": "new",
-      "text": "When a Windows repair install rolls back because of a CrowdStrike driver, the device page now says \"Repair blocked by CrowdStrike\" with a button, \"Remove CrowdStrike for the repair\". One click on one PC takes CrowdStrike off it, runs the repair again and puts CrowdStrike back, and the page shows each step and any error. Nothing ever starts it by itself."
+      "text": "With the next Windows agent, when a Windows repair install rolls back because of a CrowdStrike driver, the device page says \"Repair blocked by CrowdStrike\" with a button, \"Remove CrowdStrike for the repair\". One click on one PC takes CrowdStrike off it, runs the repair again and puts CrowdStrike back once the repair has finished, and the page shows each step and any error. Nothing ever starts it by itself, and at most three PCs can be on it at once."
     },
     {
       "kind": "new",
-      "text": "A PC with a repair route running is listed on Autonomy as \"CrowdStrike is being removed for a repair install\", and each step is on its Activity timeline."
+      "text": "A route stays open until CrowdStrike is verified back on the PC, and alerts if a PC may have been left without it. An open route can be cancelled from the device page (Cancel route): Kintsugi cleans up in Falcon and puts CrowdStrike back if it had been removed. A route that cannot be set up in Falcon within 30 minutes stops by itself."
+    },
+    {
+      "kind": "new",
+      "text": "A failed route on a PC that will never come back (retired, lost) can be closed from its device page (Close route). The dialog says CrowdStrike may still be missing from that PC, and who closed it is recorded."
+    },
+    {
+      "kind": "new",
+      "text": "A PC with a repair route running is listed on Autonomy as \"CrowdStrike is being removed for a repair install\", each step is on its Activity timeline, and the PC cannot be removed from Kintsugi until the route has finished."
     },
     {
       "kind": "improved",
