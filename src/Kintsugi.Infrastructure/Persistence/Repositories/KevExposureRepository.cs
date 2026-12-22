@@ -2,6 +2,7 @@ using System.Data;
 using Microsoft.EntityFrameworkCore;
 using Kintsugi.Infrastructure.Vulnerabilities;
 using Kintsugi.Application.Common.Interfaces;
+using Kintsugi.Application.Vulnerabilities;
 using Kintsugi.Domain.Entities;
 using Kintsugi.Domain.Enums;
 
@@ -123,7 +124,7 @@ public sealed class KevExposureRepository(
                 host.OperatingSystemVersionId, receipt, host.DiskEncryptionReadUtc, host.LastBootUtc,
                 host.WuScanResultCode == 2 && host.WuScanUpdatesFound == 0 && host.OperatingSystemUpdateAvailable == false &&
                     host.RestartRequiredSinceUtc == null ? host.WuScanAtUtc : null,
-                host.LastFrameworkOfferUtc)).ToListAsync(cancellationToken);
+                host.LastFrameworkOfferUtc, host.RunningKernel)).ToListAsync(cancellationToken);
         if (hosts.Count == 0) return null;
         var byId = hosts.ToDictionary(h => h.Id);
         var previous = await db.HostKevExposures.AsNoTracking()
@@ -293,6 +294,9 @@ public sealed class KevExposureRepository(
                 select new { p.HostId, p.Name, p.Version, p.Source, p.Observed, p.Assessed, v.CveId }).ToListAsync(cancellationToken);
             foreach (var p in matches)
             {
+                // A kernel package of another ABI than the running kernel is installed, not running (IP-1340): not an open KEV.
+                // Left out here, the ordinary closure below (PackageChecked) retires a finding it held before.
+                if (KernelPackages.IsInstalledNotRunning(p.Name, p.Version, byId[p.HostId].RunningKernel)) continue;
                 inventory.PackageMatch(p.HostId, p.Name, p.Version, p.CveId);
                 inventory.ObservedPackage(byId[p.HostId], p.Name, p.Version, p.Source, p.CveId, p.Observed, p.Assessed!.Value);
             }
@@ -314,7 +318,7 @@ public sealed class KevExposureRepository(
                 select new { p.HostId, p.Name, p.Version, p.Source, a.PartialEvidenceUtc, a.PartialCveIds,
                     Observed = p.UpdatedAtUtc == null ? (DateTimeOffset?)p.CreatedAtUtc : null })
                 .ToListAsync(cancellationToken);
-            foreach (var p in partial)
+            foreach (var p in partial.Where(p => !KernelPackages.IsInstalledNotRunning(p.Name, p.Version, byId[p.HostId].RunningKernel)))
                 foreach (var cve in p.PartialCveIds!.Where(catalogueIds.Contains))
                 {
                     inventory.PartialPackageMatch(p.HostId, p.Name, p.Version, cve, p.PartialEvidenceUtc!.Value);

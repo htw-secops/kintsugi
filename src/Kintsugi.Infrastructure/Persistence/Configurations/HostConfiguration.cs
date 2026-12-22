@@ -33,6 +33,7 @@ public class HostConfiguration : IEntityTypeConfiguration<Host>
         builder.Ignore(h => h.PatchRunPending);
         builder.Property(h => h.OperatingSystemLatestVersion).HasMaxLength(64);
         builder.Property(h => h.RestartRequiredBecause).HasMaxLength(Host.MaxRestartBecauseLength);
+        builder.Property(h => h.RunningKernel).HasMaxLength(Host.MaxRunningKernelLength);
         builder.Property(h => h.AgentVersion).HasMaxLength(64);
         builder.Property(h => h.MaintenanceReason).HasMaxLength(Host.MaxMaintenanceReasonLength);
         builder.Property(h => h.LastLoggedInUser).HasMaxLength(Host.MaxLastLoggedInUserLength);

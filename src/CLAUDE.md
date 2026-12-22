@@ -2075,6 +2075,16 @@ gates. The agent's side is "Known-bad apt sources and vendor keys" in `clients/l
 did as `AptRepair` host events through the health-events route (`HostEventKind.AptRepair`, in `AllowedKinds`; not a health
 event).
 
+## Installed, not running: old kernels are not open KEVs (IP-1340)
+
+`Host.RunningKernel` (nullable, `varchar(128)`, `RecordRunningKernel` keeps the stored value when a check-in sends none) is what the
+Linux agent reports as `CreateHostCommand.RunningKernel`. `KernelPackages` (Application/Vulnerabilities) is the one rule: a package
+named like a kernel whose version's ABI differs from the running kernel's is installed, not running. `KevExposureRepository`
+leaves such a package out of both the full and the partial package matches, so the ordinary closure (`PackageChecked`) retires a
+finding it held before. Only a certain difference removes a finding: an unknown running kernel (every host until its agent is
+updated, and Windows and macOS) or an unreadable version counts as before. **Not done**: the admin UI does not list the
+installed-not-running packages (they are simply not counted); `HostDto.RunningKernel` is on the wire for it.
+
 ## Device health: a device that is failing, noticed early
 
 `POST /api/host-health-events` (`HostHealthController`, `[RequireAgentIdentity]`, inside nginx's agent
