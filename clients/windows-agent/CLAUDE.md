@@ -207,15 +207,24 @@ registration, server or not, which the Servers view shows as uptime, so an admin
 
 ## Watchdog: jobs for children, a restart for a stuck loop (IP-1336)
 
-**Every script or installer the agent times out runs in a Windows Job Object (`job.rs`).** `upgrade::run_bounded` and
-`os_update::run_within` (so `run_powershell_within` and its file form) start the child through `job::spawn_in_job` and, at
-the timeout, `job::kill_job` ends the whole job *and then* `kill_tree` does what it always did. A job holds every
-descendant whatever happens to its parent; `taskkill /T` walks from the process the agent started and cannot reach a
-grandchild whose parent has gone (IP-1273 item 16: a PC sat 1 h 45 min behind an orphaned third-party uninstaller).
-`KILL_ON_JOB_CLOSE` means dropping the `Job` ends anything still left, which `run_within` does before it joins its pipe readers.
-If the job cannot be made or the child cannot be assigned, that is logged and the child runs as before. Limits: the child is
-assigned just after it starts, so a grandchild started in that instant is outside; an MSI install runs in the Windows
-Installer service, which is nobody's descendant; and `run_bounded` with no timeout is still `Command::output`, with no job.
+**Scripts and installers the agent times out run in a Windows Job Object (`job.rs`), on chosen paths only.** At the timeout
+`job::kill_job` ends the whole job *and then* `kill_tree` does what it always did. A job holds every descendant whatever
+happens to its parent; `taskkill /T` walks from the process the agent started and cannot reach a grandchild whose parent
+has gone (IP-1273 item 16: a PC sat 1 h 45 min behind an orphaned third-party uninstaller). `KILL_ON_JOB_CLOSE` means
+**anything the script leaves running is killed when the script returns, and when the agent exits** (a self-update restart,
+a crash, the watchdog's own exit). So an action script (`upgrade::run_bounded` with a timeout) must finish its own work:
+`Start-Process` without `-Wait`, or a detached helper, does not survive it. Upgrades (timeout `None`) are
+`Command::output` with no job and are unaffected.
+
+*In a job:* `upgrade::run_bounded` with a timeout (action scripts and `run_package_manager`), and the opt-in
+`os_update::run_powershell_within_job`, used only for `update_state::collect` and the CrowdStrike installer's signature check,
+which start nothing. *Never in a job:* `os_update::run_within` and so `run_powershell_within` and the file form, which carry
+servicing work that is meant to outlive its script: the repair install's setup (SetupHost, which "carries on by itself" after
+its timeout and survives a service stop), DISM repairs, `wusa`, and the disk clean-up's `DISM /StartComponentCleanup`
+(`disk_cleanup.rs`, IP-1210). Put a new caller in a job only if it starts no servicing child. If the job cannot be made or the
+child cannot be assigned, that is logged and the child runs as before. Limits: the child is assigned just after it starts, so a
+grandchild started in that instant is outside; an MSI install runs in the Windows Installer service, which is nobody's
+descendant.
 
 **A service loop that stops moving restarts the service (`watchdog.rs`).** `service::run_loop` records each pass
 (`watchdog::mark_pass`, beside the location scheduler's); a thread checks every 5 minutes and, when no pass has been made
@@ -227,7 +236,7 @@ four-hour feature upgrade is not a hang, so the watchdog never restarts while Wi
 pure `watchdog::stuck`.
 
 **The failure actions that make that a restart are set by the agent too** (`watchdog::ensure_failure_actions`, every
-service start, idempotent through `sc.exe qfailure`, logged once when changed): `reset= 86400`, restart after 60 s, 60 s and
+service start, after the watchdog thread is running so a hung `sc.exe` is itself watched, idempotent through `sc.exe qfailure`, logged once when changed): `reset= 86400`, restart after 60 s, 60 s and
 300 s, the very values `install.ps1` sets, so a PC installed before it gets them and the two never disagree.
 
 **The tray's own forced-run poll is not watched.** Somebody is signed in then, the server's "Patch now not picked up" cause

@@ -1904,9 +1904,10 @@ pub fn run_loop(shutdown: Arc<AtomicBool>) {
     // above cannot hold up a person's "I'm busy".
     restart_watch::spawn_worker(shutdown.clone());
     // Beside it: ends this process, for the service control manager to restart, if this loop stops moving for three
-    // hours. The restart actions are set first so there is something to restart it. See `watchdog` (IP-1336).
-    crate::watchdog::ensure_failure_actions();
+    // hours. Its restart actions are set after it starts. See `watchdog` (IP-1336).
+    // The watchdog first, so a `sc.exe` that hangs is itself watched.
     crate::watchdog::spawn(shutdown.clone());
+    crate::watchdog::ensure_failure_actions();
     // Readings run on threads of their own, one at a time, so nothing below waits for Windows' location service.
     let mut location_scheduler = crate::location::Scheduler::default();
     let location_worker = crate::location::Worker::default();

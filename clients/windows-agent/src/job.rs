@@ -108,29 +108,41 @@ mod tests {
     use std::time::{Duration, Instant};
 
     /// The grandchild holds `held` open for writing through its redirect, so Windows refuses to delete it for as
-    /// long as the grandchild lives. Gone when the delete works.
+    /// long as the grandchild lives. Gone when the delete works. A missing file is a broken test, not a dead grandchild.
     fn gone(held: &std::path::Path) -> bool {
         let until = Instant::now() + Duration::from_secs(10);
         while Instant::now() < until {
-            if std::fs::remove_file(held).is_ok() {
-                return true;
+            match std::fs::remove_file(held) {
+                Ok(()) => return true,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => panic!("the test's own file was never created: {err}"),
+                Err(_) => std::thread::sleep(Duration::from_millis(100)),
             }
-            std::thread::sleep(Duration::from_millis(100));
         }
         false
+    }
+
+    /// `cmd` starts a detached grandchild that holds `held` open and outlives it; `cmd` then exits. `raw_arg` because
+    /// Rust would escape the quotes as `\"`, which cmd does not parse.
+    fn start_grandchild(held: &std::path::Path) -> (Child, Option<Job>) {
+        use std::os::windows::process::CommandExt;
+        let _ = std::fs::remove_file(held);
+        let mut command = Command::new("cmd");
+        command.raw_arg(format!("/C start /b ping -n 60 127.0.0.1 > \"{}\"", held.display()));
+        let (mut child, job) = spawn_in_job(&mut command).unwrap();
+        let _ = child.wait();
+        assert!(job.is_some(), "the job was made");
+        let until = Instant::now() + Duration::from_secs(10);
+        while !held.exists() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(held.exists(), "the grandchild's redirect created the file before the kill");
+        (child, job)
     }
 
     #[test]
     fn killing_the_job_ends_a_grandchild_whose_parent_has_already_exited() {
         let held = std::env::temp_dir().join(format!("kintsugi-job-test-{}.txt", std::process::id()));
-        let _ = std::fs::remove_file(&held);
-        // cmd starts a detached grandchild that outlives it, then exits at once.
-        let mut command = Command::new("cmd");
-        command.args(["/C", &format!("start /b cmd /C ping -n 60 127.0.0.1 > \"{}\"", held.display())]);
-        let (mut child, job) = spawn_in_job(&mut command).unwrap();
-        let _ = child.wait();
-        assert!(job.is_some(), "the job was made");
-        std::thread::sleep(Duration::from_millis(1500));
+        let (_child, job) = start_grandchild(&held);
         kill_job(&job);
         assert!(gone(&held), "the grandchild was still running after the job was killed");
     }
@@ -138,12 +150,7 @@ mod tests {
     #[test]
     fn dropping_the_job_ends_what_is_left() {
         let held = std::env::temp_dir().join(format!("kintsugi-job-drop-{}.txt", std::process::id()));
-        let _ = std::fs::remove_file(&held);
-        let mut command = Command::new("cmd");
-        command.args(["/C", &format!("start /b cmd /C ping -n 60 127.0.0.1 > \"{}\"", held.display())]);
-        let (mut child, job) = spawn_in_job(&mut command).unwrap();
-        let _ = child.wait();
-        std::thread::sleep(Duration::from_millis(1500));
+        let (_child, job) = start_grandchild(&held);
         drop(job);
         assert!(gone(&held), "the grandchild was still running after the job was dropped");
     }
