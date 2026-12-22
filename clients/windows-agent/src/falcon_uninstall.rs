@@ -220,7 +220,25 @@ fn csagent_present() -> bool {
 }
 
 /// The action. `(outcome, detail)` for `hardware_check`: `done`, `failed` or `skipped`.
+/// Whether an uninstall request has nothing left to do because an earlier one already did it: the flag is the route's, it is stamped
+/// `uninstalled=` (the uninstall finished) and `CSAgent` is gone. Then this answers `done` instead of "not installed": an earlier answer
+/// that never reached the server (removing the sensor can drop the network) must not read as a PC that never had Falcon (IP-1342 re-review).
+pub fn already_uninstalled(flag_is_ours: bool, uninstalled_stamp: Option<u64>, falcon_present: bool) -> bool {
+    flag_is_ours && uninstalled_stamp.is_some() && !falcon_present
+}
+
+/// Removes the flag when *this call* made it, and does nothing otherwise: a failed uninstall must not leave the per-device install switch on
+/// for good (the stamp-only `after_probe` would never clear it), and a flag an administrator made, or an earlier call made, is not ours to remove.
+pub fn abandon_flag(path: &Path, made_by_this_call: bool) -> bool {
+    made_by_this_call && std::fs::remove_file(path).is_ok()
+}
+
+/// The action. `(outcome, detail)` for `hardware_check`: `done`, `failed` or `skipped`.
 pub fn run() -> (&'static str, String) {
+    let flag = config::security_install_flag_path();
+    if already_uninstalled(flag_is_ours(&flag), uninstalled_at(&flag), csagent_present()) {
+        return ("done", "Falcon had already been uninstalled by an earlier request, and is still off. The repair install was armed then.".to_string());
+    }
     if crate::repair_install::setup_running() {
         return ("skipped", "Windows setup is running, so Falcon is not removed under it.".to_string());
     }
@@ -236,12 +254,15 @@ pub fn run() -> (&'static str, String) {
         Ok(path) => path,
         Err(why) => return ("skipped", why),
     };
-    let flag = config::security_install_flag_path();
-    match write_flag(&flag) {
-        Ok(true) => logging::info("falcon repair route: the per-device security install switch is on until Falcon is back"),
-        Ok(false) => {}
+    let made = match write_flag(&flag) {
+        Ok(made) => {
+            if made {
+                logging::info("falcon repair route: the per-device security install switch is on until Falcon is back");
+            }
+            made
+        }
         Err(err) => return ("failed", format!("Could not write the security install switch file, so nothing was removed: {err}")),
-    }
+    };
     let log = config::falcon_uninstall_log_path();
     let _ = std::fs::remove_file(&log);
     logging::info("falcon repair route: running Falcon's own uninstaller");
@@ -249,14 +270,19 @@ pub fn run() -> (&'static str, String) {
     command.args(uninstall_args(&log));
     let finished = match crate::upgrade::run_bounded(command, Some(UNINSTALL_BUDGET)) {
         Ok(finished) => finished,
-        Err(err) => return ("failed", format!("Could not start Falcon's uninstaller: {err:#}")),
+        Err(err) => {
+            abandon_flag(&flag, made);
+            return ("failed", format!("Could not start Falcon's uninstaller: {err:#}"));
+        }
     };
     let tail = log_tail(&std::fs::read(&log).unwrap_or_default(), LOG_LINES);
     let Some(status) = finished.status else {
+        abandon_flag(&flag, made);
         return ("failed", format!("Falcon's uninstaller did not finish in {} minutes and was stopped. Its log: {tail}", UNINSTALL_BUDGET.as_secs() / 60));
     };
     let code = status.code().map_or_else(|| "none".to_string(), |code| code.to_string());
     if csagent_present() {
+        abandon_flag(&flag, made);
         return ("failed", format!("Falcon's uninstaller exited with code {code} but the CSAgent service is still there. Its log: {tail}"));
     }
     // From here the security-agent check must be newer than this, or `after_probe` would take the cache's old "ok" for Falcon back.
@@ -369,6 +395,33 @@ mod tests {
         std::fs::write(&flag, "uninstalled=5\n").unwrap();
         assert_eq!(uninstalled_at(&flag), None, "an administrator's flag is never the route's");
         assert!(!stamp_uninstalled(&flag, 9));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_second_request_after_a_lost_answer_says_done_not_not_installed() {
+        assert!(already_uninstalled(true, Some(1_766_000_000), false));
+        assert!(!already_uninstalled(true, None, false), "no stamp: the uninstall never finished");
+        assert!(!already_uninstalled(true, Some(1), true), "Falcon is back: an ordinary run");
+        assert!(!already_uninstalled(false, Some(1), false), "an administrator's flag, not the route's");
+    }
+
+    #[test]
+    fn a_failed_uninstall_removes_the_flag_it_made_and_only_that_one() {
+        let folder = std::env::temp_dir().join(format!("kintsugi-falcon-abandon-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let flag = folder.join("security-agent-install-enabled");
+
+        assert!(write_flag(&flag).unwrap());
+        assert!(abandon_flag(&flag, true));
+        assert!(!flag.exists());
+
+        // A flag already there (an administrator's, or an earlier call's) is left, as a call that did not make it must.
+        std::fs::write(&flag, "").unwrap();
+        assert!(!write_flag(&flag).unwrap());
+        assert!(!abandon_flag(&flag, false));
+        assert!(flag.exists());
         let _ = std::fs::remove_dir_all(&folder);
     }
 
