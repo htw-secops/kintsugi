@@ -72,6 +72,13 @@ public class FalconRepairRoute : BaseEntity
     /// route fails and cleans up: the temporary policy may already be live (IP-1342 review).</summary>
     public static readonly TimeSpan RequestedWithin = TimeSpan.FromMinutes(30);
 
+    /// <summary>How long after a PC claimed the uninstall request a "Falcon is ok" report still proves nothing: the uninstaller may still be running
+    /// (the agent gives it 15 minutes) and the agent's security check is cached.</summary>
+    public static readonly TimeSpan UninstallSettleGrace = TimeSpan.FromMinutes(20);
+
+    /// <summary>How long a failed route that cannot tell whether Falcon was removed waits for a report before it alerts (and keeps waiting).</summary>
+    public static readonly TimeSpan UnknownUninstallAlertAfter = TimeSpan.FromHours(24);
+
     /// <summary>How often a PC still without CrowdStrike after a failed route is alerted about.</summary>
     public static readonly TimeSpan ReinstallAlertEvery = TimeSpan.FromHours(24);
 
@@ -111,6 +118,10 @@ public class FalconRepairRoute : BaseEntity
 
     /// <summary>When the reinstall job was queued; its time limit counts from here.</summary>
     public DateTimeOffset? ReinstallQueuedUtc { get; private set; }
+
+    /// <summary>When a PC first took the uninstall request, in the PC's own time as the log collection recorded it. From then on Falcon may have been removed
+    /// whatever answer arrives, so a failed route is not closed until a report newer than this says whether (IP-1342 third review).</summary>
+    public DateTimeOffset? UninstallClaimedUtc { get; private set; }
 
     /// <summary>Who closed the route by hand while CrowdStrike was still not verified back (<see cref="CloseByAdmin"/>), and when. Null for every route that ended by itself.</summary>
     public string? ClosedBy { get; private set; }
@@ -218,6 +229,16 @@ public class FalconRepairRoute : BaseEntity
             ? Cut($"{why.Split(" | ")[0]} | {error}")
             : Cut(error);
         MarkUpdated();
+    }
+
+    /// <summary>Keeps the first time a PC claimed an uninstall request. Later claims (a request sent again) do not move it.</summary>
+    public void RecordUninstallClaimed(DateTimeOffset? claimedUtc)
+    {
+        if (claimedUtc is { } claimed && UninstallClaimedUtc is null)
+        {
+            UninstallClaimedUtc = claimed;
+            MarkUpdated();
+        }
     }
 
     public void RecordUninstallCollection(Guid collectionId)

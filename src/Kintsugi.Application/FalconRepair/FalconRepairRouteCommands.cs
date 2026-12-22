@@ -119,7 +119,8 @@ public class RequestFalconRepairRouteCommandHandler : IRequestHandler<RequestFal
     public async Task<FalconRepairRouteDto> Handle(RequestFalconRepairRouteCommand request, CancellationToken cancellationToken)
     {
         // Under the same lock as the background pass, so two clicks, or a click and a pass on another replica, never both see "no open route".
-        await using var gate = await _routes.LockAsync(wait: true, cancellationToken);
+        await using var gate = await _routes.LockAsync(wait: true, cancellationToken)
+            ?? throw new ConflictException("Another change to the CrowdStrike repair routes is in progress. Try again in a moment.");
         var host = await _hosts.GetByIdAsync(request.HostId, cancellationToken) ?? throw new NotFoundException($"No device with id '{request.HostId}'.");
         if (DevicePlatform.Of(host.OperatingSystem) != "Windows" || host.Role == HostRole.Server)
         {
@@ -180,7 +181,8 @@ public class CancelFalconRepairRouteCommandHandler : IRequestHandler<CancelFalco
 
     public async Task<FalconRepairRouteDto> Handle(CancelFalconRepairRouteCommand request, CancellationToken cancellationToken)
     {
-        await using var gate = await _routes.LockAsync(wait: true, cancellationToken);
+        await using var gate = await _routes.LockAsync(wait: true, cancellationToken)
+            ?? throw new ConflictException("Another change to the CrowdStrike repair routes is in progress. Try again in a moment.");
         var route = (await _routes.GetOpenAsync(cancellationToken)).FirstOrDefault(r => r.HostId == request.HostId)
             ?? throw new NotFoundException("No CrowdStrike repair route is open for this PC.");
         if (route.State == FalconRepairRouteState.Failed)
@@ -214,7 +216,8 @@ public class CloseFalconRepairRouteCommandHandler : IRequestHandler<CloseFalconR
 
     public async Task<FalconRepairRouteDto> Handle(CloseFalconRepairRouteCommand request, CancellationToken cancellationToken)
     {
-        await using var gate = await _routes.LockAsync(wait: true, cancellationToken);
+        await using var gate = await _routes.LockAsync(wait: true, cancellationToken)
+            ?? throw new ConflictException("Another change to the CrowdStrike repair routes is in progress. Try again in a moment.");
         var route = (await _routes.GetOpenAsync(cancellationToken)).FirstOrDefault(r => r.HostId == request.HostId)
             ?? throw new NotFoundException("No CrowdStrike repair route is open for this PC.");
         if (!route.CanBeClosedByAdmin)

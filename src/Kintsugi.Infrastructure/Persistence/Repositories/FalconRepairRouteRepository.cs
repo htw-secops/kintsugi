@@ -49,15 +49,33 @@ public class FalconRepairRouteRepository : IFalconRepairRouteRepository
             return new NoLock();
         }
 
-        var builder = new NpgsqlConnectionStringBuilder(connectionString) { Pooling = false, CommandTimeout = 120 };
+        // TCP keepalive: a half-dead connection is noticed in about a minute, not after the operating system's two hours. If it drops mid-pass
+        // Postgres frees the lock while the pass goes on over EF's own connection, so the sooner that is seen the better (IP-1342 third review).
+        var builder = new NpgsqlConnectionStringBuilder(connectionString)
+        {
+            Pooling = false, CommandTimeout = 120, TcpKeepAlive = true, TcpKeepAliveTime = 30, TcpKeepAliveInterval = 10,
+        };
         var connection = new NpgsqlConnection(builder.ConnectionString);
         try
         {
             await connection.OpenAsync(cancellationToken);
             await using var command = connection.CreateCommand();
-            command.CommandText = wait ? "SELECT pg_advisory_lock(@key); SELECT TRUE" : "SELECT pg_try_advisory_lock(@key)";
             command.Parameters.AddWithValue("key", LockKey);
-            var got = await command.ExecuteScalarAsync(cancellationToken) is true;
+            bool got;
+            if (wait)
+            {
+                // pg_advisory_lock returns void, so it is run, not read: reading its result as a scalar is null, which the first version took for
+                // "not got" and let go of the lock it had just taken (IP-1342 third review). It blocks until the lock is free.
+                command.CommandText = "SELECT pg_advisory_lock(@key)";
+                await command.ExecuteNonQueryAsync(cancellationToken);
+                got = true;
+            }
+            else
+            {
+                command.CommandText = "SELECT pg_try_advisory_lock(@key)";
+                got = await command.ExecuteScalarAsync(cancellationToken) is true;
+            }
+
             if (!got)
             {
                 await connection.DisposeAsync();

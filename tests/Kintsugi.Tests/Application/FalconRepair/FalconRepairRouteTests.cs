@@ -427,6 +427,89 @@ public class FalconRepairRouteTests
         Assert.Single(_db.SecurityAgentInstallJobs);
     }
 
+    // ---- the third review: a claimed request is never forgotten ------------------------------------------------
+
+    /// <summary>The first request was claimed and its answer was lost (it timed out collecting), the route asked again, and then it failed with
+    /// the second request still unclaimed: the second is withdrawn, but Falcon may already be gone from the first.</summary>
+    private async Task<FalconRepairRoute> FailedAfterALostClaimedRequest()
+    {
+        var route = await ProtectionOffWithRequest();
+        var first = await _db.LogCollections.SingleAsync();
+        first.MarkClaimed(_clock.Now);
+        await _db.SaveChangesAsync();
+        var claimed = first.ClaimedUtc!.Value;
+        _clock.Now = _clock.Now.AddHours(3); // past the collecting time: the first reads Failed
+        await Pass(); // the first reads Failed and is forgotten
+        await Pass(); // and asked again
+        route = await Only();
+        Assert.Equal(claimed, route.UninstallClaimedUtc);
+        Assert.Equal(2, _db.LogCollections.Count());
+        route.Fail("Cancelled by test.", _clock.Now);
+        await _db.SaveChangesAsync();
+        await Pass(); // withdraws the second, cleans up
+        route = await Only();
+        Assert.True(route.CleanupDone);
+        return route;
+    }
+
+    [Fact]
+    public async Task AFailedRouteWithAClaimedRequestAndNoAnswerStaysOpenAndNeverClosesOnAGuess()
+    {
+        _investigation.Setup(i => i.GetSettingsAsync(It.IsAny<CancellationToken>())).ReturnsAsync(DeviceInvestigationSettings.Create(true, null, null, cveAlertWebhookUrl: "https://hooks.example.test/x"));
+        var route = await FailedAfterALostClaimedRequest();
+        Assert.True(route.IsOpen);
+        Assert.False(route.ReinstallDone);
+        Assert.Null(route.UninstalledUtc);
+
+        // A report from before the claim says nothing, and neither does an Ok inside the uninstaller's own time.
+        var row = await _db.HostSecurityAgents.SingleAsync();
+        row.Report(SecurityAgentStatus.Ok, null, "7.18.17106.0", Device, true, route.UninstallClaimedUtc!.Value.AddMinutes(-30), null, _clock.Now);
+        await _db.SaveChangesAsync();
+        await Pass();
+        Assert.True((await Only()).IsOpen);
+        row.Report(SecurityAgentStatus.Ok, null, "7.18.17106.0", Device, true, route.UninstallClaimedUtc!.Value.AddMinutes(5), null, _clock.Now);
+        await _db.SaveChangesAsync();
+        await Pass();
+        Assert.True((await Only()).IsOpen);
+
+        // Nothing newer for a day: the people are told once, and the route stays open.
+        row.Report(SecurityAgentStatus.Stopped, null, null, null, null, route.UninstallClaimedUtc!.Value.AddHours(1), null, _clock.Now);
+        await _db.SaveChangesAsync();
+        _clock.Now = route.UninstallClaimedUtc!.Value.AddHours(25);
+        await Pass();
+        await Pass();
+        _chat.Verify(c => c.PostAsync(It.IsAny<string>(), It.Is<string>(t => t.Contains("has not said whether CrowdStrike was removed")), It.IsAny<CancellationToken>()), Times.Once);
+        Assert.True((await Only()).IsOpen);
+    }
+
+    [Fact]
+    public async Task AReportNewerThanTheClaimSettlesAFailedRoute_MissingIsReinstalledAndOkCloses()
+    {
+        var route = await FailedAfterALostClaimedRequest();
+        var row = await _db.HostSecurityAgents.SingleAsync();
+        row.Report(SecurityAgentStatus.Missing, null, null, null, null, route.UninstallClaimedUtc!.Value.AddMinutes(10), null, _clock.Now);
+        await _db.SaveChangesAsync();
+        await Pass();
+        route = await Only();
+        Assert.NotNull(route.UninstalledUtc);
+        Assert.NotNull(route.ReinstallJobId);
+        Assert.True(route.IsOpen, "open until it is back");
+    }
+
+    [Fact]
+    public async Task AnOkReportWellAfterTheClaimClosesAFailedRouteWhoseUninstallNeverHappened()
+    {
+        var route = await FailedAfterALostClaimedRequest();
+        var row = await _db.HostSecurityAgents.SingleAsync();
+        row.Report(SecurityAgentStatus.Ok, null, "7.18.17106.0", Device, true, route.UninstallClaimedUtc!.Value.AddMinutes(30), null, _clock.Now);
+        await _db.SaveChangesAsync();
+        await Pass();
+        route = await Only();
+        Assert.False(route.IsOpen);
+        Assert.Null(route.UninstalledUtc);
+        Assert.Empty(_db.SecurityAgentInstallJobs);
+    }
+
     // ---- the re-review's findings -----------------------------------------------------------------------------
 
     private async Task<Host> AddBlockedHost(string name, string serial, string device)
