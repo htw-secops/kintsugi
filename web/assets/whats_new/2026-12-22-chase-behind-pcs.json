@@ -1,0 +1,12 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "Windows PCs that are behind on updates now get Patch now by themselves, and again each day until they are up to date, including a PC switched on after weeks away. Nobody needs to press anything; the host's timeline says Kintsugi asked."
+    },
+    {
+      "kind": "new",
+      "text": "A PC that Windows Update offers nothing to, although it is behind, now gets the repair install by itself. This happens only when \"Reinstall Windows\" is on in Device Investigation."
+    }
+  ]
+}
