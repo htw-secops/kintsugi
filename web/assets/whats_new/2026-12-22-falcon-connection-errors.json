@@ -2,7 +2,7 @@
   "changes": [
     {
       "kind": "improved",
-      "text": "CrowdStrike connection problems now say what is wrong (for example, the API address is for the wrong cloud region and which address to use), show on Settings > CrowdStrike with the time, raise one alert after three failed checks in a row, and clear once the connection works again."
+      "text": "CrowdStrike connection problems now say what is wrong (for example, the API address is for the wrong cloud region and which address to use), show on Settings > CrowdStrike with the time, raise one alert after three failed checks in a row (saying whether CrowdStrike refused the API client, had a problem on its side, or could not be reached), and clear once the connection works again."
     },
     {
       "kind": "improved",

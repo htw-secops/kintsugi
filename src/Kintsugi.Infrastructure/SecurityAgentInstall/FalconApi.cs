@@ -86,10 +86,9 @@ internal static class FalconApi
     public static async Task<ExternalServiceException> FailureAsync(
         IFalconSettingsRepository settingsRepository, HttpResponseMessage response, string hint, CancellationToken cancellationToken)
     {
-        var message = response.StatusCode is HttpStatusCode.MovedPermanently or HttpStatusCode.Found or HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect
-            ? RedirectMessage(response.Headers.Location)
-            : Describe(response.StatusCode, hint);
-        return await RecordedAsync(settingsRepository, new FalconConnectionException(message), cancellationToken);
+        var redirect = response.StatusCode is HttpStatusCode.MovedPermanently or HttpStatusCode.Found or HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect;
+        var message = redirect ? RedirectMessage(response.Headers.Location) : Describe(response.StatusCode, hint);
+        return await RecordedAsync(settingsRepository, new FalconConnectionException(message, redirect ? FalconFailureKind.Redirect : KindOf(response.StatusCode)), cancellationToken);
     }
 
     public const string RegionList = "US-1, US-2, EU-1, US-GOV-1";
@@ -106,7 +105,7 @@ internal static class FalconApi
     }
 
     public static async Task<ExternalServiceException> UnreachableAsync(IFalconSettingsRepository settingsRepository, HttpRequestException ex, CancellationToken cancellationToken) =>
-        await RecordedAsync(settingsRepository, new FalconConnectionException($"Falcon could not be reached ({ex.HttpRequestError})."), cancellationToken);
+        await RecordedAsync(settingsRepository, new FalconConnectionException($"Falcon could not be reached ({ex.HttpRequestError}).", FalconFailureKind.Network), cancellationToken);
 
     public static async Task<ExternalServiceException> NotJsonAsync(IFalconSettingsRepository settingsRepository, CancellationToken cancellationToken) =>
         await RecordedAsync(settingsRepository, new FalconConnectionException("Falcon answered with something that is not the expected JSON."), cancellationToken);
@@ -121,8 +120,24 @@ internal static class FalconApi
         return ex;
     }
 
-    public static string Describe(HttpStatusCode status, string hint) =>
-        status == HttpStatusCode.TooManyRequests ? "Falcon rate-limited the request (HTTP 429)." : $"{hint} (HTTP {(int)status}).";
+    /// <summary>The caller's hint ("check the client ID and secret", "check the scope") fits only 400, 401 and 403. A 5xx is
+    /// CrowdStrike's problem and is tried again; any other code is just reported.</summary>
+    public static string Describe(HttpStatusCode status, string hint) => (int)status switch
+    {
+        429 => "Falcon rate-limited the request (HTTP 429).",
+        400 or 401 or 403 => $"{hint} (HTTP {(int)status}).",
+        >= 500 and <= 599 => $"Falcon had a problem on its side (HTTP {(int)status}); it is tried again.",
+        _ => $"Falcon did not accept the request (HTTP {(int)status}).",
+    };
+
+    public static FalconFailureKind KindOf(HttpStatusCode status) => (int)status switch
+    {
+        400 or 401 => FalconFailureKind.Auth,
+        403 => FalconFailureKind.Permission,
+        429 => FalconFailureKind.RateLimit,
+        >= 500 and <= 599 => FalconFailureKind.Server,
+        _ => FalconFailureKind.Other,
+    };
 
     public static async Task<string> ReadBodyAsync(HttpResponseMessage response, CancellationToken cancellationToken) =>
         response.Content.Headers.ContentLength > MaxResponseBytes
