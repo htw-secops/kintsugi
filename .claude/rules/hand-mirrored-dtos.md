@@ -365,3 +365,10 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   control characters, no leading or trailing space, no leading `-`; passphrase 8-63 printable ASCII; at most 20 replaces and
   50 results. `ReportWifiResultsCommandValidator.MaxDetailLength` (8000) stays above the agents' 2000. The admin DTOs have no
   passphrase on purpose: do not add one.
+- **`HostDto.CrowdStrike`, `CrowdStrikeReason` and `Snipe` (`HostSnipeDto`), and `CoverageDto`** (IP-1320, `GET /api/admin/autonomy/coverage`) are read by hand in
+  `web/lib/data/models/host_mapper.dart` (`hostSnipeFromJson`) and `autonomy_mapper.dart` (`fleetCoverageFromJson`), camelCase, pinned by
+  `test/data/coverage_mapper_test.dart`. The CrowdStrike word goes by name (`CrowdStrikeStatus`: `contained`, `notInstalled`, `stopped`,
+  `notInCrowdStrike`, `notSeen`, `reducedFunctionality`, `degraded`, `unknown`, `ok`), as does `Snipe.state` (`matched`, `notInSnipe`,
+  `duplicate`, `unmatchableSerial`); labels and chip keys are `crowdStrikeLabel` and `crowdStrikeChipKey` in `hosts_format.dart`, so a new
+  word needs those too (an unknown one reads as Unknown). `FalconSettingsDto.LastSyncDevices` is read in `settings_mapper.dart`. A list a
+  server leaves out reads as empty. No person is on either DTO: Snipe's assignee is only `Snipe.CheckedOut`.

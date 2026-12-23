@@ -69,8 +69,33 @@ internal static class FalconApi
     public static string Describe(HttpStatusCode status, string hint) =>
         status == HttpStatusCode.TooManyRequests ? "Falcon rate-limited the request (HTTP 429)." : $"{hint} (HTTP {(int)status}).";
 
-    public static async Task<string> ReadBodyAsync(HttpResponseMessage response, CancellationToken cancellationToken) =>
-        response.Content.Headers.ContentLength > MaxResponseBytes
-            ? throw new ExternalServiceException("Falcon's answer is larger than the limit.")
-            : await response.Content.ReadAsStringAsync(cancellationToken);
+    /// <summary>
+    /// The body as text, refused when it is over <see cref="MaxResponseBytes"/>. The cap is enforced **while reading**, not only from
+    /// <c>Content-Length</c>: a chunked answer has none, and would otherwise be read whole. At most the limit plus one byte is read.
+    /// The text is UTF-8, which is what Falcon's JSON is.
+    /// </summary>
+    public static async Task<string> ReadBodyAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    {
+        const string tooLarge = "Falcon's answer is larger than the limit.";
+        if (response.Content.Headers.ContentLength > MaxResponseBytes)
+        {
+            throw new ExternalServiceException(tooLarge);
+        }
+
+        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+        using var buffer = new MemoryStream();
+        var chunk = new byte[81920];
+        int read;
+        while ((read = await stream.ReadAsync(chunk, cancellationToken)) > 0)
+        {
+            if (buffer.Length + read > MaxResponseBytes)
+            {
+                throw new ExternalServiceException(tooLarge);
+            }
+
+            buffer.Write(chunk, 0, read);
+        }
+
+        return System.Text.Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
+    }
 }

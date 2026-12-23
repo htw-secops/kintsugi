@@ -1,6 +1,7 @@
 import '../../core/network/api_exception.dart';
 import '../../core/network/json_reader.dart';
 import '../../domain/entities/autonomy.dart';
+import '../../domain/entities/fleet_coverage.dart';
 import 'kev_coverage_mapper.dart';
 
 AutonomyPeriod autonomyPeriodFromJson(Object? raw) => AutonomyPeriod.values.firstWhere(
@@ -284,3 +285,72 @@ ExposureReport exposureReportFromJson(Map<String, dynamic> j) {
       ],
     );
 }
+
+
+// --- The Coverage panel (IP-1320), `CoverageDto` ---------------------------------------------------------------------------
+
+DateTime? _utc(Object? v) => v is String ? DateTime.tryParse(v)?.toUtc() : null;
+String? _str(Object? v) => v is String && v.trim().isNotEmpty ? v : null;
+
+CoverageList<T> _coverageList<T>(Object? raw, T Function(Map<String, dynamic>) item) {
+  if (raw is! Map<String, dynamic>) return CoverageList<T>();
+  return CoverageList<T>(
+    count: _int(raw['count']),
+    truncated: raw['truncated'] as bool? ?? false,
+    items: [for (final e in (raw['items'] as List<dynamic>? ?? const [])) if (e is Map<String, dynamic>) item(e)],
+  );
+}
+
+CoverageHost _coverageHost(Map<String, dynamic> j) => CoverageHost(
+      hostId: j['hostId'] as String? ?? '',
+      hostname: j['hostname'] as String? ?? '',
+      serial: j['serial'] as String? ?? '',
+      platform: _str(j['platform']),
+      word: _str(j['word']),
+      reason: _str(j['reason']),
+      lastSeenUtc: _utc(j['lastSeenUtc']),
+    );
+
+/// Reads `CoverageDto`. A list an older or newer server leaves out reads as empty, never as an error: the panel loads on its own
+/// and must not take the rest of the page with it.
+FleetCoverage fleetCoverageFromJson(Map<String, dynamic> json) => FleetCoverage(
+      crowdStrikeAvailable: json['crowdStrikeAvailable'] as bool? ?? false,
+      crowdStrikePulledUtc: _utc(json['crowdStrikePulledUtc']),
+      snipePulledUtc: _utc(json['snipePulledUtc']),
+      inCrowdStrikeNotKintsugi: _coverageList(
+        json['inCrowdStrikeNotKintsugi'],
+        (j) => CoverageDevice(
+          hostname: _str(j['hostname']),
+          serial: _str(j['serial']),
+          platform: _str(j['platform']),
+          productType: _str(j['productType']),
+          lastSeenUtc: _utc(j['lastSeenUtc']),
+          agentVersion: _str(j['agentVersion']),
+        ),
+      ),
+      inKintsugiNotCrowdStrike: _coverageList(json['inKintsugiNotCrowdStrike'], _coverageHost),
+      notInSnipe: _coverageList(json['notInSnipe'], _coverageHost),
+      retiredButOnline: _coverageList(
+        json['retiredButOnline'],
+        (j) => CoverageRetiredHost(
+          hostId: j['hostId'] as String? ?? '',
+          hostname: j['hostname'] as String? ?? '',
+          serial: j['serial'] as String? ?? '',
+          snipeStatus: _str(j['snipeStatus']),
+          assetTag: _str(j['assetTag']),
+          link: _str(j['link']),
+          lastSeenUtc: _utc(j['lastSeenUtc']),
+        ),
+      ),
+      deployedNotInKintsugi: _coverageList(
+        json['deployedNotInKintsugi'],
+        (j) => CoverageSnipeAsset(
+          assetTag: _str(j['assetTag']),
+          serial: _str(j['serial']),
+          model: _str(j['model']),
+          status: _str(j['status']),
+          link: _str(j['link']),
+          reason: _str(j['reason']),
+        ),
+      ),
+    );

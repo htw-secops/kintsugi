@@ -2947,6 +2947,8 @@ feed the Hosts details panel and the Autonomy device-health advice (claim, or re
 
 ## Snipe-IT: the asset sync
 
+*(IP-1320: each run also keeps what it read as `snipe_it_assets`, for the Hosts page and the Autonomy page's Coverage panel. See "Coverage: CrowdStrike and Snipe-IT against Kintsugi".)*
+
 `SyncSnipeItAssetsCommandHandler` keeps each Windows PC's Snipe-IT asset up to date from the hardware inventory its agent
 reports (IP-1136; the inventory is IP-1135 above), replacing NinjaOne's "Snipe bitbucket" script. Design A (IP-1134):
 agents only report facts and **this server alone writes Snipe**, so no PC holds a Snipe token. Windows only: gwtools'
@@ -3181,6 +3183,8 @@ there. Drop the days only once no agent before 0.78.0 is left.
 
 ## The Autonomy page: why patching is slow, and who started each patch
 
+*(IP-1320: below the tiles sits a Coverage panel that, unlike the rest of this page, counts servers in its CrowdStrike numbers. See "Coverage: CrowdStrike and Snipe-IT against Kintsugi".)*
+
 **Servers are not in any of it** (IP-1129). `AutonomyInputs.LoadAsync` keeps end-user devices only (`Hosts/FleetFigures`), so
 the page, its daily `KpiSnapshot` rows, a cause's devices and Patch now by cause never count or reach a server, and a server's
 failures, updates and health events go with it. A server is patched on its own terms (IP-1127). The KEV backlog still counts
@@ -3189,6 +3193,22 @@ every host: it reads `IHostRepository` itself.
 `GET /api/admin/autonomy?period=7d|30d|month&month=yyyy-MM` (admin session, under `api/admin`, so outside
 nginx's agent regex) builds the page from `host_events`, the hosts, the open failures and the daily KPI
 snapshots. It reads what the server already records, so it covers macOS, Linux and Windows hosts alike.
+
+**Why a PC is behind (IP-1333).** Nothing holds a Windows update silently. `AutonomyHolds` carries what the analyzer needs
+beyond the hosts, loaded by `AutonomyInputs.LoadAsync` (the analyzer stays pure): the stored `BLOCKED` download rows
+(`IHostUpdateDownloadRepository.GetBlockedAsync`), the hosts below their baseline (`WindowsPatchCompliance.Behind`, judged
+*without* the stale check, so a PC off for weeks still counts) and the unexpired forced runs. Four additions, the first three
+listed only while a PC is in them, like `feature-upgrade-retry`:
+`held-battery` ("Waiting for mains power": a `low_battery` row, or a feature-upgrade note saying "this PC is on battery"; the
+agent installs only on mains, so a never-plugged-in laptop is never updated, and the Windows agent now tells the person to plug
+in), `held-disk` ("Not enough disk space": a `low_disk` row; the free space is not stored on the host, so the detail gives how
+long the update has waited, not the figure), `patch-now-unclaimed` (a forced run requested over 2 hours ago, never collected,
+by a PC whose last check-in is over 2 hours after the request: its work poll is stuck; a host in maintenance mode and an automatic run (`AutomaticCve`) are left out, because `ClaimForcedPatchRunsCommandHandler` leaves those uncollected on purpose), and the widened `disconnected` (an
+offline PC below its baseline counts even with nothing reported waiting, because it was off before the update shipped; its
+Patch now stays eligible). None of the three new ones offers Patch now: it cannot charge a battery, free a disk or unstick a
+poll. Battery is checked before metered on the agent, so a battery hold used to hide a metered one. **The widened
+`disconnected` also feeds the KPI `reachability.unreachable_with_updates`**, which now counts such a PC (it is behind, so it has
+an update waiting in effect). The `restart` fix now says Kintsugi restarts the PC itself on the Restart Policy's schedule, after its notice and warnings.
 
 **Causes, not device lists.** `AutonomyCauseAnalyzer` (pure) decides what is holding patching up: devices
 that have not checked in with an update waiting (`disconnected`), installed-but-not-restarted
@@ -3902,6 +3922,8 @@ wire names are snake_case, `method` is an `Option`, and it carries no serial num
 
 ## Security agent health: what the server stores and expects
 
+*(IP-1320: the Hosts page's CrowdStrike column is no longer this word alone: it adds CrowdStrike's own cloud view. See "Coverage: CrowdStrike and Snipe-IT against Kintsugi".)*
+
 The agent reports which security agents (CrowdStrike Falcon first) it found on the host, to its own route
 `POST /api/security-agents` (agent route: in nginx's exact-match regex, `[RequireAgentIdentity]`). The body is
 `security_agents: [{provider, status, status_reason, version, device_id, cloud_connected, checked_at, detail?}]`
@@ -4139,3 +4161,70 @@ Windows agents (IP-1219) post position readings; the admin UI draws them. **Off 
   on `Host`: the latest per host is read on the `(HostId, CapturedUtc)` index.
 - **Who looked**: every read of a position (`AdminLocationsController`) writes one `ILogger` line with the administrator's verified
   email. shortcut: that is not an audit event, because nothing ships events yet; move it when the audit pipeline does.
+
+## Coverage: CrowdStrike and Snipe-IT against Kintsugi (IP-1320)
+
+The rule: "all devices should be in both" CrowdStrike and Kintsugi, and PCs should be in Snipe-IT. Two things show it: the Hosts
+page's CrowdStrike and Snipe-IT columns, and the Autonomy page's Coverage panel (`GET /api/admin/autonomy/coverage`, its own
+request so a slow read never holds up the patching figures). The UI's half is "The Hosts page" and "The Autonomy page" in
+`web/CLAUDE.md`; the shapes are in `.claude/rules/hand-mirrored-dtos.md`. Everything here is **read-only against both systems**.
+
+**Two snapshots, both written whole or not at all.** The rule is the asset register's ("The asset register"): an error, a short
+read, or a list holding fewer than half (`MinimumShare`) the rows held keeps every held row and records why.
+
+- **`falcon_devices`** is CrowdStrike's own device list, read hourly by `FalconDeviceBackgroundService` (5 minutes after start)
+  through `RefreshFalconDevicesCommand` and `FalconDeviceSource` (`devices-scroll` for the ids, `entities/devices/v2` in batches of
+  500, token and errors from `FalconApi`). The source compares the ids read with `meta.pagination.total` and the details returned
+  with the ids asked for, and throws `ExternalServiceException` on a mismatch, as `SnipeItClient` does. It is written from
+  CrowdStrike's documentation and **not confirmed against a live tenant**. It calls nothing while `FalconSettings` is missing, off
+  or not configured, and there is no "pull now" route. `FalconSettings.RecordDevicePull`/`RecordDevicePullFailure` write the fields
+  the removed findings sync (#428) left without a writer (`LastSyncUtc`, `LastSuccessUtc`, `LastSyncStatus`, `LastError`) plus
+  `LastSyncDevices`, so on Settings > CrowdStrike they now describe this pull.
+- **`snipe_it_assets`** is written inside `SyncSnipeItAssetsCommand` by `SnipeItSnapshotWriter`, from the two lists the run has
+  already read, **before anything is planned**. It is only a read, so a dry run and a tripped breaker keep it too, and the sync's
+  plan and writes are unchanged. If the archived list could not be read the table is left alone (it would otherwise lose every
+  archived asset). No person is stored: Snipe's `assigned_to` is only the bool `CheckedOut`. The asset's link is built from the saved
+  address on read, https only, never stored.
+
+**Matching is pure and shared.** `CoverageContext` is built once per list from rows the caller already read, and both
+`GetHostsQueryHandler` (the columns) and `GetCoverageQueryHandler` (the panel) use it, so a column and a number cannot disagree.
+
+- `FalconMatch`, device to host: the AID in any host's history (`host_security_agent_device_ids`, current or old), then the serial,
+  then the hostname before its first dot. Host to device: current AID, history, serial, hostname. A serial must pass
+  `SnipeItSync.IsUsableSerial` on both sides, a hostname counts only when exactly one host has it, and several candidates take the
+  latest `LastSeenUtc`. Hosts are every host not removed, **servers included**.
+- `SnipeMatch`, by usable serial: one live asset is the match, two or more live are `duplicate`, none live and some archived is the
+  newest archived id, none is `notInSnipe`, a placeholder serial is `unmatchableSerial`.
+
+**The CrowdStrike word** (`CrowdStrikeStatus.Of`) is the worse of the device view (`SecurityAgentCoverage` for the Falcon provider
+alone, from the Kintsugi agent) and CrowdStrike's cloud record. First that applies wins: `contained`, `notInstalled`, `stopped`,
+`notInCrowdStrike`, `notSeen`, `reducedFunctionality`, `degraded`, `unknown`, `ok`. **`notSeen` compares CrowdStrike's last seen with
+the host's own last check-in** (more than 7 days earlier), so a laptop that is simply off is not flagged: Kintsugi hears from it and
+CrowdStrike does not. When the cloud view is **unavailable** (settings missing, off or unconfigured, no pull ever, or the last good
+one over 26 hours old) only the device view counts and the reason says "CrowdStrike's own view is not available", so a stale list
+never raises a false "Not in CrowdStrike". Where Falcon is not expected on the platform the word is null. `SecurityAgents` and
+`SecurityAgentsReason` are still sent: other code reads them.
+
+**The five numbers**, each count over the same set as its list, items capped at 1,000 (`truncated`):
+
+1. CrowdStrike devices seen in the last 14 days, not mobile (`ProductType` Mobile, platform iOS or Android: Kintsugi has no phone
+   agent), that no host matches. 2. Hosts whose word is `notInCrowdStrike` or `notSeen`. (1 and 2 need the cloud view.)
+3. End-user devices (`FleetFigures`' split: servers are VMs Snipe does not hold) with no Snipe asset, plus an unmatchable serial shown
+   with that reason. 4. Hosts matched to an archived or non-deployable asset (`SnipeItRunReport.StatusHosts`' rule) that checked in
+   within 7 days. 5. Live, checked-out, deployable assets in the laptop, desktop or tablet category (Settings > Snipe-IT) whose
+   serial no host has. An asset whose serial is empty or a placeholder is still counted (no host could ever match it) and carries the
+   reason "Serial missing or a placeholder in Snipe-IT", so a technician can fix the record. (3 to 5 need a snapshot.)
+
+**The Hosts page's Snipe-IT column is empty for a server** (`Snipe` is null unless the host is an end-user device, the same filter as numbers 3 to 5).
+
+**Servers count in numbers 1 and 2 and not in 3 to 5**, unlike the rest of the Autonomy page (IP-1129): "all devices should be in
+both". The panel's hint says so. `HostDto.Asset.Status` (gwtools' Device Register, IP-1011) is the register's own word and is not
+used here.
+
+**Not built, on purpose:** sorting on the two Hosts columns (`KintsugiTable` sorts by `HostSortKey`, a bigger change), new "+ Add
+filter" fields (the existing Security agents filter is still the device view's), a Falcon console link, a single-host
+(`GetHostById`) CrowdStrike word, and dropping `LastSyncFindings`/`LastSyncUnmatched`/`LastSyncStale` (a later clean-up).
+
+**Two things for after deploy** (both gated): Settings > CrowdStrike must still be filled in and **Enabled** (#428 may have left it
+off) with the API client holding "Hosts: Read"; and the first pull and next Snipe sync should be compared with a manual count in the
+Falcon console, because the source is unconfirmed against a live tenant.

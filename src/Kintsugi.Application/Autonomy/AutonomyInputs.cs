@@ -14,6 +14,7 @@ public record AutonomyInputs(
     IReadOnlyList<PatchFailureDto> OpenFailures,
     IReadOnlyDictionary<Guid, int> AppUpdates,
     IReadOnlyList<HostHealthAssessment> Health,
+    AutonomyHolds? Holds = null,
     IReadOnlyList<FalconRepairRoute>? OpenFalconRoutes = null,
     IReadOnlyDictionary<Guid, Vulnerabilities.ReleaseUpgradeDto>? ReleaseUpgrades = null)
 {
@@ -21,6 +22,9 @@ public record AutonomyInputs(
         IHostRepository hosts,
         IPatchFailureRepository failures,
         IUpgradePathRepository upgradePaths,
+        IHostUpdateDownloadRepository downloads,
+        IForcedPatchRunRepository forcedRuns,
+        IWindowsPatchBaselineRepository baselines,
         CancellationToken cancellationToken,
         IHostEventRepository? events = null,
         IFalconRepairRouteRepository? falconRoutes = null,
@@ -49,6 +53,25 @@ public record AutonomyInputs(
                 .AssessAll((await events.GetHealthEventsSinceAsync(now.AddDays(-30), cancellationToken)).Where(e => known.Contains(e.HostId)), now);
         }
 
+        // The "why is it behind" causes (IP-1333). Blocked rows and forced runs of a server are dropped by the analyzer, which
+        // only looks up the hosts it was given.
+        var windowsBaselines = await baselines.GetAllAsync(cancellationToken);
+        var behind = new Dictionary<Guid, string>();
+        foreach (var h in all)
+        {
+            if (WindowsPatchCompliance.Behind(h.OperatingSystem, h.OperatingSystemVersionId, windowsBaselines) is { } sentence)
+            {
+                behind[h.Id] = sentence;
+            }
+        }
+
+        var holds = new AutonomyHolds(
+            (await downloads.GetBlockedAsync(cancellationToken)).Where(d => ids.Contains(d.HostId)).ToList(),
+            behind,
+            (await forcedRuns.GetUnexpiredAsync(DateTimeOffset.UtcNow, cancellationToken)).Where(r => ids.Contains(r.HostId)).ToList());
+
+        
+
         // The CrowdStrike repair route (IP-1342): a PC with one open is a cause of its own, only while it is open.
         var routes = falconRoutes is null ? null : (await falconRoutes.GetOpenAsync(cancellationToken)).Where(r => ids.Contains(r.HostId)).ToList();
 
@@ -58,8 +81,8 @@ public record AutonomyInputs(
                 .Select(h => new Vulnerabilities.HostVendorVerdictReader.HostFacts(h.Id, h.OperatingSystemId, h.OperatingSystemVersionId)).ToList(),
             cancellationToken);
 
-        return new AutonomyInputs(all, open, appUpdates, health, routes, upgrades);
+        return new AutonomyInputs(all, open, appUpdates, health, holds, routes, upgrades);
     }
 
-    public IReadOnlyList<CauseEntry> Causes(DateTimeOffset now) => AutonomyCauseAnalyzer.Analyze(Hosts, OpenFailures, AppUpdates, now, OpenFalconRoutes, ReleaseUpgrades);
+    public IReadOnlyList<CauseEntry> Causes(DateTimeOffset now) => AutonomyCauseAnalyzer.Analyze(Hosts, OpenFailures, AppUpdates, now, Holds, OpenFalconRoutes, ReleaseUpgrades);
 }

@@ -48,7 +48,7 @@ public class ServersLeftOutOfFleetFiguresTests : AutonomyFleetFixture
     [Fact]
     public async Task TheInputs_LeaveTheServerOut_WithItsFailuresAndUpdates()
     {
-        var inputs = await AutonomyInputs.LoadAsync(Hosts.Object, Failures.Object, Paths.Object, CancellationToken.None, Events.Object);
+        var inputs = await AutonomyInputs.LoadAsync(Hosts.Object, Failures.Object, Paths.Object, Downloads.Object, ForcedRuns.Object, Baselines.Object, CancellationToken.None, Events.Object);
 
         Assert.DoesNotContain(inputs.Hosts, h => h.Id == _server.Id);
         Assert.Equal(3, inputs.Hosts.Count);
@@ -64,7 +64,7 @@ public class ServersLeftOutOfFleetFiguresTests : AutonomyFleetFixture
             .Callback<IEnumerable<KpiSnapshot>, CancellationToken>((s, _) => written = s.ToList())
             .Returns(Task.CompletedTask);
 
-        await new RecordKpiSnapshotCommandHandler(Hosts.Object, Failures.Object, Paths.Object, Events.Object, Snapshots.Object, new Mock<IUnitOfWork>().Object)
+        await new RecordKpiSnapshotCommandHandler(Hosts.Object, Failures.Object, Paths.Object, Downloads.Object, ForcedRuns.Object, Baselines.Object, Events.Object, Snapshots.Object, new Mock<IUnitOfWork>().Object)
             .Handle(new RecordKpiSnapshotCommand(), CancellationToken.None);
 
         var byId = written.ToDictionary(s => s.KpiId);
@@ -83,7 +83,7 @@ public class ServersLeftOutOfFleetFiguresTests : AutonomyFleetFixture
         Snapshots.Setup(r => r.ExistsForDateAsync(It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>())).ReturnsAsync(false);
         Hosts.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync(new[] { _server });
 
-        var count = await new RecordKpiSnapshotCommandHandler(Hosts.Object, Failures.Object, Paths.Object, Events.Object, Snapshots.Object, new Mock<IUnitOfWork>().Object)
+        var count = await new RecordKpiSnapshotCommandHandler(Hosts.Object, Failures.Object, Paths.Object, Downloads.Object, ForcedRuns.Object, Baselines.Object, Events.Object, Snapshots.Object, new Mock<IUnitOfWork>().Object)
             .Handle(new RecordKpiSnapshotCommand(), CancellationToken.None);
 
         Assert.Equal(0, count);
@@ -92,7 +92,7 @@ public class ServersLeftOutOfFleetFiguresTests : AutonomyFleetFixture
     [Fact]
     public async Task TheAutonomyPage_CountsTheThreeEndUserDevices_AndNoCauseHoldsTheServer()
     {
-        var result = await new GetAutonomyQueryHandler(Hosts.Object, Events.Object, Failures.Object, Paths.Object, Snapshots.Object, AiUsageEmpty())
+        var result = await new GetAutonomyQueryHandler(Hosts.Object, Events.Object, Failures.Object, Paths.Object, Downloads.Object, ForcedRuns.Object, Baselines.Object, Snapshots.Object, AiUsageEmpty())
             .Handle(new GetAutonomyQuery("7d"), CancellationToken.None);
 
         Assert.Equal(3, result.TotalHosts);
@@ -105,7 +105,7 @@ public class ServersLeftOutOfFleetFiguresTests : AutonomyFleetFixture
     [Fact]
     public async Task ACausesDevices_NeverListTheServer()
     {
-        var page = await new GetAutonomyCauseDevicesQueryHandler(Hosts.Object, Failures.Object, Paths.Object)
+        var page = await new GetAutonomyCauseDevicesQueryHandler(Hosts.Object, Failures.Object, Paths.Object, Downloads.Object, ForcedRuns.Object, Baselines.Object)
             .Handle(new GetAutonomyCauseDevicesQuery("disconnected", 0, 10, null), CancellationToken.None);
 
         Assert.Equal(["offline-pc"], page.Items.Select(d => d.Hostname));

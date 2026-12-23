@@ -154,6 +154,9 @@ public abstract class AutonomyFleetFixture
     protected readonly Mock<IHostEventRepository> Events = new();
     protected readonly Mock<IPatchFailureRepository> Failures = new();
     protected readonly Mock<IUpgradePathRepository> Paths = new();
+    protected readonly Mock<IHostUpdateDownloadRepository> Downloads = new();
+    protected readonly Mock<IForcedPatchRunRepository> ForcedRuns = new();
+    protected readonly Mock<IWindowsPatchBaselineRepository> Baselines = new();
     protected readonly Mock<IKpiSnapshotRepository> Snapshots = new();
     protected readonly Mock<IAiUsageRepository> AiUsage = new();
     protected IAiUsageRepository AiUsageEmpty() => AiUsage.Object;
@@ -180,6 +183,9 @@ public abstract class AutonomyFleetFixture
         Events.Setup(r => r.GetHealthEventsSinceAsync(It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>())).ReturnsAsync([]);
         Failures.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync([]);
         Paths.Setup(r => r.GetInstallationPatchStatusesAsync(It.IsAny<CancellationToken>())).ReturnsAsync([]);
+        Downloads.Setup(r => r.GetBlockedAsync(It.IsAny<CancellationToken>())).ReturnsAsync([]);
+        ForcedRuns.Setup(r => r.GetUnexpiredAsync(It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>())).ReturnsAsync([]);
+        Baselines.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync([]);
         Snapshots.Setup(r => r.GetSinceAsync(It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>())).ReturnsAsync([]);
         AiUsage.Setup(r => r.GetSinceAsync(It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>())).ReturnsAsync([]);
     }
@@ -212,7 +218,7 @@ public class GetAutonomyQueryHandlerTests : AutonomyFleetFixture
         Assert.Equal(["Teams", "Zoom", "Acrobat"], dto.AiCost.TopApplications.Select(a => a.Subject));
     }
 
-    private GetAutonomyQueryHandler Handler() => new(Hosts.Object, Events.Object, Failures.Object, Paths.Object, Snapshots.Object, AiUsageEmpty());
+    private GetAutonomyQueryHandler Handler() => new(Hosts.Object, Events.Object, Failures.Object, Paths.Object, Downloads.Object, ForcedRuns.Object, Baselines.Object, Snapshots.Object, AiUsageEmpty());
 
     [Theory]
     [InlineData("7d", 7)]
@@ -355,7 +361,7 @@ public class GetAutonomyQueryHandlerTests : AutonomyFleetFixture
 
 public class AutonomyKpiTests : AutonomyFleetFixture
 {
-    private GetAutonomyQueryHandler Handler() => new(Hosts.Object, Events.Object, Failures.Object, Paths.Object, Snapshots.Object, AiUsageEmpty());
+    private GetAutonomyQueryHandler Handler() => new(Hosts.Object, Events.Object, Failures.Object, Paths.Object, Downloads.Object, ForcedRuns.Object, Baselines.Object, Snapshots.Object, AiUsageEmpty());
 
     [Theory]
     [InlineData(KpiDirection.LowerIsBetter, 2, 5, 2, "G")]
@@ -449,7 +455,7 @@ public class RecordKpiSnapshotCommandHandlerTests : AutonomyFleetFixture
 {
     private readonly Mock<IUnitOfWork> _unit = new();
 
-    private RecordKpiSnapshotCommandHandler Handler() => new(Hosts.Object, Failures.Object, Paths.Object, Events.Object, Snapshots.Object, _unit.Object);
+    private RecordKpiSnapshotCommandHandler Handler() => new(Hosts.Object, Failures.Object, Paths.Object, Downloads.Object, ForcedRuns.Object, Baselines.Object, Events.Object, Snapshots.Object, _unit.Object);
 
     [Fact]
     public async Task WritesOneSnapshotPerKpiAndSaves()
@@ -493,9 +499,9 @@ public class AutonomyCauseDevicesAndPatchNowTests : AutonomyFleetFixture
 {
     private readonly Mock<ISender> _sender = new();
 
-    private GetAutonomyCauseDevicesQueryHandler Devices() => new(Hosts.Object, Failures.Object, Paths.Object);
+    private GetAutonomyCauseDevicesQueryHandler Devices() => new(Hosts.Object, Failures.Object, Paths.Object, Downloads.Object, ForcedRuns.Object, Baselines.Object);
 
-    private RequestAutonomyPatchNowCommandHandler PatchNow() => new(Hosts.Object, Failures.Object, Paths.Object, _sender.Object);
+    private RequestAutonomyPatchNowCommandHandler PatchNow() => new(Hosts.Object, Failures.Object, Paths.Object, Downloads.Object, ForcedRuns.Object, Baselines.Object, _sender.Object);
 
     private void GivenWindowsFailures()
     {
