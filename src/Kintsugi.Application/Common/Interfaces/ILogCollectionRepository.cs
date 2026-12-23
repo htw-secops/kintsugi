@@ -27,6 +27,10 @@ public interface ILogCollectionRepository
     /// own Collect logs, which asks for none, must not hide what the last investigation found.</summary>
     Task<LogCollectionHardware?> GetLatestHardwareForHostAsync(Guid hostId, CancellationToken cancellationToken);
 
+    /// <summary>Whether any collection for the host, requested at or after <paramref name="sinceUtc"/>, carried the in-place repair
+    /// install (<see cref="LogCollection.RepairInstallAction"/>), by whoever asked and whatever became of it.</summary>
+    Task<bool> HasRepairInstallSinceAsync(Guid hostId, DateTimeOffset sinceUtc, CancellationToken cancellationToken);
+
     Task DeleteAsync(LogCollection collection, CancellationToken cancellationToken);
 
     /// <summary>Withdraws a request **only if no agent has claimed it**: <c>DELETE ... WHERE Status = 'Requested'</c>. False when a row was not deleted, which means a PC

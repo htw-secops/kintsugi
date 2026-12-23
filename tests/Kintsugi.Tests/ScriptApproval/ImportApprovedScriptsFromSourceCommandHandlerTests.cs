@@ -171,4 +171,24 @@ public class ImportApprovedScriptsFromSourceCommandHandlerTests
             CreateHandler().Handle(new ImportApprovedScriptsFromSourceCommand(), CancellationToken.None));
         Assert.Contains("unreachable", ex.Message);
     }
+
+    [Fact]
+    public async Task Handle_DoesNotBlessAPackedScriptOntoALocalRow()
+    {
+        const string packed = "$b = [Convert]::FromBase64String($blob)\n$g = New-Object IO.Compression.GZipStream($m, [IO.Compression.CompressionMode]::Decompress)\n";
+        GivenCorpus(packed, PlatformBucket.Windows, ScriptLanguage.PowerShell);
+        var row = UpgradePath.Create(
+            "Firefox", PlatformBucket.Windows, UpgradePathStatus.Found, null, UpgradeMethod.Script,
+            null, null, null, null, null, packed, "firefox");
+        _upgradePaths
+            .Setup(r => r.GetUnsignedRowsWithScriptAsync(packed, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<UpgradePath> { row });
+
+        var result = await CreateHandler().Handle(new ImportApprovedScriptsFromSourceCommand(), CancellationToken.None);
+
+        Assert.Empty(result.Blessed);
+        Assert.Contains(result.Rejected, r => r.Contains("packed payload") && r.Contains("left unsigned"));
+        Assert.Null(row.ScriptSignature);
+        _signingService.Verify(s => s.Sign(It.IsAny<string>()), Times.Never);
+    }
 }

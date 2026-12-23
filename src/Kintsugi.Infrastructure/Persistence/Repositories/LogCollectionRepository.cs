@@ -24,6 +24,10 @@ public class LogCollectionRepository : ILogCollectionRepository
             .OrderByDescending(c => c.RequestedUtc)
             .FirstOrDefaultAsync(cancellationToken);
 
+    public Task<bool> HasRepairInstallSinceAsync(Guid hostId, DateTimeOffset sinceUtc, CancellationToken cancellationToken) =>
+        _context.LogCollections.AsNoTracking()
+            .AnyAsync(c => c.HostId == hostId && c.RequestedUtc >= sinceUtc && c.Actions.Contains(LogCollection.RepairInstallAction), cancellationToken);
+
     public Task<LogCollection?> GetCollectableForHostAsync(Guid hostId, DateTimeOffset now, CancellationToken cancellationToken) =>
         _context.LogCollections
             .Where(c => c.HostId == hostId && c.Status == LogCollectionStatus.Requested && c.ExpiresUtc > now)

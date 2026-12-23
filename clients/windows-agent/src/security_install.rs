@@ -267,7 +267,7 @@ pub(crate) fn crowdstrike_signature_ok(installer: &Path) -> Result<(), String> {
         os_update::UTF8_OUTPUT,
         shown
     );
-    let output = os_update::run_powershell_within(&script, SIGNATURE_CHECK_BUDGET).map_err(|e| format!("the signature could not be read: {e}"))?;
+    let output = os_update::run_powershell_within_job(&script, SIGNATURE_CHECK_BUDGET).map_err(|e| format!("the signature could not be read: {e}"))?;
     let text = String::from_utf8_lossy(&output.stdout);
     if signature_is_crowdstrikes(&text) {
         Ok(())
