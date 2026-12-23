@@ -55,6 +55,7 @@ mod restart_config;
 mod restart_policy;
 mod restart_prompt;
 mod restart_watch;
+mod reserved_storage;
 mod retry_state;
 mod remote_control;
 mod remote_desktop;
@@ -88,8 +89,10 @@ mod update_history;
 mod update_notice;
 mod update_repair;
 mod update_state;
+mod job;
 mod upgrade;
 mod wifi;
+mod watchdog;
 mod win32;
 mod windows_update_policy;
 

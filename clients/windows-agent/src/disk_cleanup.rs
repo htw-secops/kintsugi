@@ -392,6 +392,9 @@ pub(crate) struct CleanupResult {
     pub would_remove_profiles: Vec<String>,
     #[serde(deserialize_with = "one_or_many")]
     pub would_remove_folders: Vec<String>,
+    /// Steps the script cut short at their 5-minute limit ("<step>: stopped after 5 minutes", IP-1335).
+    #[serde(deserialize_with = "one_or_many")]
+    pub stopped_steps: Vec<String>,
 }
 
 /// Windows PowerShell 5.1 writes a one-item list as the item itself in some shapes, and an empty one as null.
@@ -1094,6 +1097,45 @@ mod tests {
         }
         assert!(SCRIPT.contains("RESULT="));
         assert!(SCRIPT.is_ascii(), "Windows PowerShell 5.1 reads the file in the ANSI code page");
+    }
+
+    #[test]
+    fn the_script_removes_winre_agent_leftovers_only_once_a_day_old_and_never_through_a_link() {
+        assert!(SCRIPT.contains("$WinREAgent"));
+        let at = SCRIPT.find("WinREAgent\"").expect("the step");
+        let step = &SCRIPT[at..at + 2500];
+        assert!(step.contains("Test-Redirected $reAgent"), "no junction or link");
+        assert!(step.contains("AddDays(-1)"), "a day old");
+        assert!(step.contains("Remove-Safely"));
+    }
+
+    #[test]
+    fn takeown_and_icacls_only_run_after_the_link_and_owner_check() {
+        assert!(SCRIPT.contains("function Get-UnsafeToTakeOver"));
+        let helper = &SCRIPT[SCRIPT.find("function Get-UnsafeToTakeOver").unwrap()..SCRIPT.find("function Remove-Safely").unwrap()];
+        assert!(helper.contains("ReparsePoint"), "directories under it are checked for links");
+        assert!(helper.contains("S-1-5-18") && helper.contains("S-1-5-32-544") && helper.contains("S-1-5-80-956008885"), "SYSTEM, Administrators, TrustedInstaller");
+        assert!(helper.contains("GetOwner"));
+        // Both steps: the check comes before takeown in the same step, and every takeown follows one.
+        assert_eq!(SCRIPT.matches("takeown.exe").count(), 2);
+        assert_eq!(SCRIPT.matches("Get-UnsafeToTakeOver $").count(), 2);
+        for step in ["$leftover", "$reAgent"] {
+            let check = SCRIPT.find(&format!("Get-UnsafeToTakeOver {step}")).expect("checked");
+            let take = SCRIPT[check..].find("takeown.exe").expect("then taken over") + check;
+            let icacls = SCRIPT[check..].find("icacls.exe").unwrap() + check;
+            assert!(check < take && take < icacls);
+            assert!(SCRIPT[check..take].contains("SKIPPING"), "and says why when it skips");
+        }
+    }
+
+    #[test]
+    fn every_removal_step_and_every_measure_has_a_five_minute_limit() {
+        assert!(SCRIPT.contains("$stepLimitSeconds = 300"));
+        let measure = &SCRIPT[SCRIPT.find("function Measure-Bytes").unwrap()..SCRIPT.find("function Remove-Safely").unwrap()];
+        assert!(measure.contains("Stopwatch") && measure.contains("$stepLimitSeconds"), "Measure-Bytes checks the clock in its loop");
+        let junk = &SCRIPT[SCRIPT.find("function Remove-Junk").unwrap()..SCRIPT.find("$sys = $env:SystemDrive").unwrap()];
+        assert_eq!(junk.matches("$stepClock.Elapsed.TotalSeconds -gt $stepLimitSeconds").count(), 2, "both the preview and the removal loop");
+        assert!(SCRIPT.contains("stopped after 5 minutes") && SCRIPT.contains("stoppedSteps"));
     }
 
     #[test]

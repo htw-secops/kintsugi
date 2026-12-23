@@ -931,7 +931,7 @@ fn forget_order(saved: &mut Saved) {
 /// can happen now. The restart waits; the next tick orders it once the install is done. The hourly pre-download counts
 /// too: on the same morning one PC's flag was raised five minutes into one, and Restart now on the reminder cut
 /// it short and restarted for nothing. The atomics first: the wusa check runs PowerShell.
-fn servicing_under_way() -> Option<&'static str> {
+pub(crate) fn servicing_under_way() -> Option<&'static str> {
     if os_update::install_running() {
         Some("Kintsugi is installing Windows updates")
     } else if crate::update_download::running() {
