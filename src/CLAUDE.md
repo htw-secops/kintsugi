@@ -1277,7 +1277,9 @@ names it. `HostVendorVerdictReader` turns the rows into what the screens show, c
   starts with `esm` (any case: `esm-infra`, `esm-apps`) is `DistroCveStatus.IsEsm`. For one (package, release) `UbuntuCveClient.Parse` keeps
   `released` in a normal pocket, then `released` in an ESM pocket, then anything else, whatever order Ubuntu lists them. An ESM-only fix reads
   "Ubuntu: fixed in X through Ubuntu Pro (ESM) only: a patch run clears it only on a device attached to Ubuntu Pro", is ranked after a normal
-  fix, and never counts as a later release fixing the CVE for the release-upgrade rule (nor as this release already being fixed).
+  fix, and never counts as a later release fixing the CVE for the release-upgrade rule. A device whose own release has only an ESM
+  fix gets no release-upgrade note either: that rule starts only from an `ignored` or `deferred` status, and this one is `released`. That
+  is the safe direction (Kintsugi says nothing rather than something wrong), left as it is.
   **Being polite to ubuntu.com:** a plain `Kintsugi` User-Agent, about 250 ms between calls, and a 429 stops the pass (logged once as a
   warning by the caller, the rest left for the next pass). A failure reading Ubuntu is a warning on the run and never sets `Succeeded = false`.
   On the device page it rides `HostExploitedItemDto.VendorVerdict`; on CVE Reporting `VulnerabilityFindingDto.VendorStatuses`
