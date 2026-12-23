@@ -431,6 +431,17 @@ pub fn apt_repair_events_path() -> PathBuf {
     state_dir().join("apt-repair-events.json")
 }
 
+/// The restart a desktop has scheduled for itself (IP-1340), read by the per-user agent for its notices. `0644`, written
+/// by the root service only: see `restart_schedule`.
+pub fn restart_schedule_path() -> PathBuf {
+    state_dir().join("restart-schedule.json")
+}
+
+/// The restarts the root service ordered in the last day, for the loop guard. Root only.
+pub fn restart_history_path() -> PathBuf {
+    state_dir().join("restart-history.json")
+}
+
 /// When this server last finished a server patch run (IP-1131), RFC 3339 UTC, sent as `serverRunFinishedUtc` in every
 /// registration after it — see `server_patch`. Written by the root service only, and only on a server.
 pub fn server_run_finished_path() -> PathBuf {
