@@ -96,14 +96,18 @@ public class GetAutonomyQueryHandler : IRequestHandler<GetAutonomyQuery, Autonom
         }
 
         var causes = inputs.Causes(now);
-        var totalDays = causes.Sum(c => c.DeviceDays);
+        // IP-1343: `unassigned-exposed` also lists retiring stock ("wipe it or patch it"), which is in no figure. The headline delayed count,
+        // the total and each share are worked out from the counted hosts (`inputs.Hosts`) only, so they can never exceed the fleet counted.
+        var counted = inputs.Hosts.Select(h => h.Id).ToHashSet();
+        double CountedDays(CauseEntry c) => Math.Round(c.Devices.Where(d => counted.Contains(d.HostId)).Sum(d => d.Days), 1);
+        var totalDays = causes.Sum(CountedDays);
         var causeDtos = causes
             .Select(c => new AutonomyCauseDto(
                 c.Key, c.Title, c.Category.ToString(), c.Measured, c.Devices.Count, c.DeviceDays,
-                totalDays <= 0 ? 0 : (int)Math.Round(c.DeviceDays * 100 / totalDays),
+                totalDays <= 0 ? 0 : (int)Math.Round(CountedDays(c) * 100 / totalDays),
                 c.Explanation, c.SuggestedFix, c.PatchNowConnected, c.PatchNowOffline))
             .ToList();
-        var delayed = causes.SelectMany(c => c.Devices).Select(d => d.HostId).Distinct().Count();
+        var delayed = causes.SelectMany(c => c.Devices).Select(d => d.HostId).Where(counted.Contains).Distinct().Count();
 
         var snapshots = await _snapshots.GetSinceAsync(now - HistoryReach, cancellationToken);
         var kpis = BuildKpis(inputs, causes, inPeriod.Count, inPeriod.Count(p => p.AdminStarted), snapshots, now);

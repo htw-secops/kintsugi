@@ -273,4 +273,72 @@ public class FleetHygieneInputsTests : AutonomyFleetFixture
         Assert.Equal(1, dto.StockRetiring!.Count);
         Assert.Equal("wipe-pc", dto.StockRetiring.Items.Single().Hostname);
     }
+
+    [Fact]
+    public async Task ARetiringExposedPc_IsListedButChangesNeitherHeadlineFigureNorAnyShare()
+    {
+        var user = Offline("user-pc", "SERIAL0001");
+        var retiring = Offline("wipe-pc", "SERIAL0002");
+        typeof(Host).GetProperty(nameof(Host.LastSeenUtc))!.SetValue(retiring, DateTimeOffset.UtcNow.AddDays(-30));
+        Hosts.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync(new[] { user, retiring });
+        var kev = new Mock<IKevExposureRepository>();
+        kev.Setup(k => k.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync([HostKevExposure.Create(retiring.Id, "CVE-2000-0001", DateTimeOffset.UtcNow)]);
+        var vulns = new Mock<IVulnerabilityRepository>();
+        vulns.Setup(v => v.GetApplicationCveMatchesAsync(It.IsAny<CancellationToken>())).ReturnsAsync([]);
+        vulns.Setup(v => v.GetOperatingSystemCveMatchesAsync(It.IsAny<CancellationToken>())).ReturnsAsync([]);
+        vulns.Setup(v => v.GetPackageCveMatchesAsync(It.IsAny<CancellationToken>())).ReturnsAsync([]);
+        var reader = new FleetHygieneReader(
+            CoverageTestSupport.SnipeAssets(AnAsset(1, "SERIAL0001", checkedOut: true), AnAsset(2, "SERIAL0002", "pending")),
+            CoverageTestSupport.Devices(), SecurityAgentTestSupport.Repository(), kev.Object, Paths.Object,
+            vulns.Object, new Mock<IInstalledPackageRepository>().Object);
+        var handler = new Kintsugi.Application.Autonomy.Queries.GetAutonomy.GetAutonomyQueryHandler(
+            Hosts.Object, Events.Object, Failures.Object, Paths.Object, Downloads.Object, ForcedRuns.Object, Baselines.Object, Snapshots.Object, AiUsage.Object,
+            hygieneReader: reader);
+
+        var dto = await handler.Handle(new Kintsugi.Application.Autonomy.Queries.GetAutonomy.GetAutonomyQuery("30d", null), CancellationToken.None);
+
+        var exposed = dto.Causes.Single(c => c.Key == AutonomyCauseAnalyzer.UnassignedExposed);
+        Assert.Equal(1, exposed.Devices); // still listed: wipe it or patch it
+        Assert.Equal(1, dto.TotalHosts);
+        Assert.Equal(1, dto.DevicesDelayed); // user-pc only
+        Assert.Equal(dto.Causes.Where(c => c.Key != AutonomyCauseAnalyzer.UnassignedExposed).Sum(c => c.DeviceDays), dto.TotalDeviceDays);
+        Assert.Equal(0, exposed.SharePercent);
+        Assert.Equal(100, dto.Causes.Sum(c => c.SharePercent));
+    }
+
+    [Fact]
+    public void TheUnreachableKpi_CountsDisconnectedDeadAgentAndUnassignedHosts_NotRetiringStock()
+    {
+        var now = DateTimeOffset.UtcNow;
+        Host Pc(string n, int daysOff, bool update)
+        {
+            var h = new Host(n, "S-" + n, "Windows 11 Pro", operatingSystemUpdateAvailable: update);
+            h.RecordHeartbeat(HostStatus.Online);
+            typeof(Host).GetProperty(nameof(Host.LastSeenUtc))!.SetValue(h, now.AddDays(-daysOff));
+            return h;
+        }
+
+        var plain = Pc("plain", 3, true);
+        var dead = Pc("dead", 3, true);
+        var loose = Pc("loose", 20, true);
+        var noUpdate = Pc("no-update", 20, false);
+        var retiring = Pc("retiring", 20, true);
+        var hygiene = new FleetHygiene(
+            new Dictionary<Guid, FleetMembership>
+            {
+                [plain.Id] = FleetMembership.InUse, [dead.Id] = FleetMembership.InUse, [loose.Id] = FleetMembership.Unknown,
+                [noUpdate.Id] = FleetMembership.Unknown, [retiring.Id] = FleetMembership.StockRetiring,
+            },
+            [retiring],
+            new Dictionary<Guid, DateTimeOffset> { [dead.Id] = now.AddMinutes(-5) },
+            new Dictionary<Guid, HostExposure> { [loose.Id] = new(1, 0), [noUpdate.Id] = new(1, 0), [retiring.Id] = new(1, 0) },
+            true);
+        var hosts = new[] { plain, dead, loose, noUpdate };
+        var causes = AutonomyCauseAnalyzer.Analyze(hosts, [], new Dictionary<Guid, int>(), now, hygiene: hygiene);
+
+        var kpis = AutonomyKpis.Compute(hosts, [], new Dictionary<Guid, int>(), causes, [], now);
+
+        // plain (disconnected), dead (dead-agent), loose (unassigned-exposed, update waiting): three. no-update has none waiting; retiring is not counted.
+        Assert.Equal(3, kpis.Single(k => k.Definition.Id == "reachability.unreachable_with_updates").Numerator);
+    }
 }

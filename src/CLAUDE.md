@@ -4196,3 +4196,9 @@ Compliance counts and "who to chase" lists hold only devices someone uses. Four 
 
 `AutonomyCauseAnalyzer.Analyze` takes the inputs as one optional last parameter, `hygiene`, so open pieces merge cleanly: call it by name.
 
+
+**Totals and the unreachable KPI (IP-1343 fix).** `unassigned-exposed` lists retiring stock, which is in no figure, so
+`GetAutonomyQueryHandler` works the headline `delayed` count, `TotalDeviceDays` and each cause's `SharePercent` from the counted hosts
+(`inputs.Hosts`) only: `delayed` can never exceed `TotalHosts`. KPI `reachability.unreachable_with_updates` counts every `disconnected`
+device plus the offline `dead-agent`, `unassigned-exposed` and `stock-ready` devices with an update waiting, so its history stays comparable
+(`AutonomyKpis.UnreachableWithUpdates`); retiring stock stays out.
