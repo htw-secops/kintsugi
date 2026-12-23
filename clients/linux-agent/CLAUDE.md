@@ -323,11 +323,20 @@ on 23 Dec under the owner's delegation and told him; he can overrule it.
   `restart-history.json`, so a restart that did not boot the new kernel is not repeated every few minutes).
 - **The hour's notice counts from when the person arrived, not from when the schedule was written.** `Schedule.watched_since` is the
   first tick of the current unbroken stretch in which somebody was signed in (a fresh heartbeat, or a logind graphical session of
-  `CLASS=user`: the login screen is a greeter, not a person); a tick that sees nobody clears it. `shutdown -r +5` is ordered only when
+  `CLASS` starting `user`: `user`, `user-early`, `user-incomplete`, `user-light` and later ones count; a greeter, `manager` and a session with
+  no class are not a person); a tick that sees nobody clears it. `shutdown -r +5` is ordered only when
   `watched_since <= restart_at - 60 min`; if somebody is signed in but arrived later (signed in after the schedule was written,
   booted with nobody at the first tick, signed out and back in), `restart_at` = now + 1 h, urgent, `watched_since` = now, anchor
   kept, with the notices from the start. Nobody signed in is unchanged: `shutdown -r now`, after the spacing and the installer hold,
   so a desktop left at the login screen restarts at once. "Restart now" also obeys the 30-minute spacing (refused and logged).
+- **Logind decides when a person arrived.** When at least one live graphical user session exists and every one's `REALTIME=` (microseconds)
+  is readable, `watched_since` is the **newest** session start, in seconds: a new session is always a new sign-in, however quickly it
+  followed the last, and on a shared desktop the latest arrival decides. The heartbeat still counts as somebody signed in (never
+  `shutdown -r now`) but never carries a stretch on; with no logind session, or an unreadable start, the tick-based stretch above applies.
+- **A package manager starting during the five minutes cancels the order.** While a `shutdown -r +5` is counting down (the history's
+  last order under six minutes old, the schedule still there) and the installer check turns busy, the root runs `shutdown -c`, removes
+  that order from the history (it never happened, so neither the 30-minute spacing nor the loop guard counts it) and puts `restart_at` back
+  as waiting. If `shutdown -c` fails (an immediate restart is already under way) the order stays on record.
 - **Waking or booting inside the last hour**: the root remembers its last tick. A gap of more than 5 minutes (or a fresh start) with
   `now >= restart_at - 1 h` and somebody signed in counts as missed: `restart_at` = now + 1 h, urgent, anchor kept.
 - **The anchor is also in `restart-history.json`** (`needed_key`, `needed_since`), so the loop guard, which deletes the schedule file,
