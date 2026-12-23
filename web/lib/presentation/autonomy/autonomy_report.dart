@@ -14,9 +14,9 @@ class ReportOptions {
     this.faster = true,
     this.trends = true,
     this.chart = true,
-    this.windows = true,
-    this.mac = true,
-    this.linux = true,
+    this.windows = false,
+    this.mac = false,
+    this.linux = false,
     this.commentary = '',
   });
 

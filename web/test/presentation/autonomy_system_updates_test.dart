@@ -70,15 +70,19 @@ void main() {
 
     List<String> systems(ReportSection s) => [for (final r in (s.blocks.first as ReportTable).rows) r.first];
 
+    test('starts off, like the other sections that name something', () {
+      expect(section(const ReportOptions(), updates), isNull);
+    });
+
     test('has one row for each system that is ticked and read', () {
-      expect(systems(section(const ReportOptions(), updates)!), ['macOS', 'Linux']);
-      expect(systems(section(const ReportOptions(mac: false), updates)!), ['Linux']);
-      expect(systems(section(const ReportOptions(linux: false), updates)!), ['macOS']);
+      expect(systems(section(const ReportOptions(mac: true, linux: true), updates)!), ['macOS', 'Linux']);
+      expect(systems(section(const ReportOptions(mac: true), updates)!), ['macOS']);
+      expect(systems(section(const ReportOptions(linux: true), updates)!), ['Linux']);
     });
 
     test('is left out when no system is ticked, or none could be read', () {
       expect(section(const ReportOptions(windows: false, mac: false, linux: false), updates), isNull);
-      expect(section(const ReportOptions(), const ReportUpdates()), isNull);
+      expect(section(const ReportOptions(windows: true, mac: true, linux: true), const ReportUpdates()), isNull);
     });
   });
 }
