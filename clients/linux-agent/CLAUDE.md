@@ -336,7 +336,11 @@ on 23 Dec under the owner's delegation and told him; he can overrule it.
 - **A package manager starting during the five minutes cancels the order.** While a `shutdown -r +5` is counting down (the history's
   last order under six minutes old, the schedule still there) and the installer check turns busy, the root runs `shutdown -c`, removes
   that order from the history (it never happened, so neither the 30-minute spacing nor the loop guard counts it) and puts `restart_at` back
-  as waiting. If `shutdown -c` fails (an immediate restart is already under way) the order stays on record.
+  as waiting. **Only a countdown of ours that is still pending in this boot is cancelled**: the history records each order's kind
+  (`Countdown` for `+5`, `Immediate` for `now` and "Restart now"; an entry with no kind reads as `Immediate`), and the cancel needs the last
+  order to be a `Countdown` given after `btime` in `/proc/stat`, `/run/systemd/shutdown/scheduled` to exist, and an installer busy. Otherwise
+  no `shutdown -c` is run and the order stays on record, so the 30-minute spacing and the loop guard still count a restart that happened.
+  If `shutdown -c` fails the order stays on record too.
 - **Waking or booting inside the last hour**: the root remembers its last tick. A gap of more than 5 minutes (or a fresh start) with
   `now >= restart_at - 1 h` and somebody signed in counts as missed: `restart_at` = now + 1 h, urgent, anchor kept.
 - **The anchor is also in `restart-history.json`** (`needed_key`, `needed_since`), so the loop guard, which deletes the schedule file,

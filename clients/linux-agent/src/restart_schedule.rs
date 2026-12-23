@@ -76,6 +76,16 @@ pub struct Schedule {
     pub waiting: bool,
 }
 
+/// How an order was given. Only a [`OrderKind::Countdown`] can be cancelled: an immediate restart is already under way.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OrderKind {
+    /// `shutdown -r +5`, the scheduled tail.
+    Countdown,
+    /// `shutdown -r now`: nobody signed in, or a person's "Restart now". Also what an entry with no kind reads as, the safe default.
+    #[default]
+    Immediate,
+}
+
 /// What the root half remembers between ticks: when it ordered restarts, to stop a loop.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct History {
@@ -85,6 +95,10 @@ pub struct History {
     /// Epoch seconds and pending kernel of each order.
     #[serde(default)]
     pub orders: Vec<(u64, Option<String>)>,
+    /// How each order (by its time) was given. An order with no entry here, as in a file written before this was recorded, is
+    /// [`OrderKind::Immediate`].
+    #[serde(default)]
+    pub kinds: Vec<(u64, OrderKind)>,
     /// The loop failure has been reported for this pending kernel.
     #[serde(default)]
     pub reported: bool,
@@ -121,6 +135,10 @@ pub struct Inputs<'a> {
     /// When the previous root tick ran. `None` (the unit just started, after a boot or an update) or a gap over five minutes
     /// (the computer slept) means the device was not watching the clock.
     pub last_tick: Option<u64>,
+    /// When this boot began (`btime` in `/proc/stat`, [`btime_from_stat`]). `None` when unreadable, which cancels nothing.
+    pub boot_time: Option<u64>,
+    /// `/run/systemd/shutdown/scheduled` exists: a countdown really is pending in systemd.
+    pub shutdown_scheduled: bool,
 }
 
 /// What the root half does about it.
@@ -214,7 +232,7 @@ pub fn decide(i: &Inputs) -> Action {
 
 fn decide_for(i: &Inputs, schedule: &Schedule, looping: bool, report: &dyn Fn() -> Action, watched: Option<u64>) -> Action {
     // A `shutdown -r +5` is counting down and an installer has started since: the restart would land in the middle of it.
-    if i.installer_busy && order_is_counting_down(i.history, i.now) {
+    if i.installer_busy && may_cancel(i.history, i.now, i.boot_time, i.shutdown_scheduled) {
         let mut put_back = schedule.clone();
         put_back.restart_at = i.now + FIVE_MINUTES + POSTPONE;
         put_back.waiting = true;
@@ -269,12 +287,30 @@ pub fn order_is_counting_down(history: &History, now: u64) -> bool {
     last_order(history).is_some_and(|at| now.saturating_sub(at) < FIVE_MINUTES + 60)
 }
 
+/// Whether the newest order may be cancelled: all of these must hold, else no `shutdown -c` and the order stays on record.
+/// - it was a [`OrderKind::Countdown`] (an immediate restart, a "Restart now", or an entry with no kind cannot be recalled);
+/// - it was given in this boot (later than `btime`: a countdown from before a reboot did not survive it);
+/// - it is still counting down (under six minutes old), and systemd has a shutdown scheduled.
+pub fn may_cancel(history: &History, now: u64, boot_time: Option<u64>, shutdown_scheduled: bool) -> bool {
+    let Some(at) = last_order(history) else { return false };
+    let kind = history.kinds.iter().rev().find(|(when, _)| *when == at).map(|(_, kind)| *kind).unwrap_or_default();
+    kind == OrderKind::Countdown && boot_time.is_some_and(|boot| at > boot) && shutdown_scheduled && order_is_counting_down(history, now)
+}
+
+/// `btime` (seconds since the epoch) from the text of `/proc/stat`.
+pub fn btime_from_stat(stat: &str) -> Option<u64> {
+    stat.lines().find_map(|line| line.strip_prefix("btime "))?.trim().parse().ok()
+}
+
 /// The history without its newest order: a cancelled order never happened.
 pub fn cancel_last_order(history: &History) -> History {
     let mut next = history.clone();
     if let Some(at) = last_order(history) {
         if let Some(position) = next.orders.iter().rposition(|(when, _)| *when == at) {
             next.orders.remove(position);
+        }
+        if let Some(position) = next.kinds.iter().rposition(|(when, _)| *when == at) {
+            next.kinds.remove(position);
         }
     }
     next
@@ -320,10 +356,12 @@ pub fn restart_now_check(r: &RestartNow) -> Result<(), &'static str> {
 }
 
 /// History after an order, with the running kernel noted and anything older than the window dropped.
-pub fn record_order(history: &History, now: u64, pending_kernel: Option<&str>, running_kernel: Option<&str>) -> History {
+pub fn record_order(history: &History, now: u64, pending_kernel: Option<&str>, running_kernel: Option<&str>, kind: OrderKind) -> History {
     let mut next = reset_if_kernel_changed(history, running_kernel);
     next.orders.retain(|(at, _)| now.saturating_sub(*at) < LOOP_WINDOW);
+    next.kinds.retain(|(at, _)| now.saturating_sub(*at) < LOOP_WINDOW);
     next.orders.push((now, pending_kernel.map(str::to_string)));
+    next.kinds.push((now, kind));
     next
 }
 
@@ -335,7 +373,7 @@ pub fn reset_if_kernel_changed(history: &History, running_kernel: Option<&str>) 
         return same;
     }
     // The anchor is about the need, not the running kernel: it stays, and clears only with the need (or a new key).
-    History { running_kernel: running_kernel.map(str::to_string), orders: Vec::new(), reported: false, needed_key: history.needed_key.clone(), needed_since: history.needed_since }
+    History { running_kernel: running_kernel.map(str::to_string), orders: Vec::new(), kinds: Vec::new(), reported: false, needed_key: history.needed_key.clone(), needed_since: history.needed_since }
 }
 
 /// What identifies a restart need: the pending kernel's release out of `RestartState::because`
@@ -579,6 +617,8 @@ pub fn root_tick(last_tick: Option<u64>) {
         installer_busy: system::installer_busy(),
         history: &history,
         last_tick,
+        boot_time: std::fs::read_to_string("/proc/stat").ok().as_deref().and_then(btime_from_stat),
+        shutdown_scheduled: Path::new("/run/systemd/shutdown/scheduled").exists(),
     };
     let action = decide(&inputs);
     let mut history = history.clone();
@@ -653,7 +693,8 @@ fn order(
 ) {
     use crate::logging;
     // Recorded before the order: a `shutdown` can stop this unit before a later write.
-    *history = record_order(history, now, schedule.kernel.as_deref(), running);
+    let kind = if immediate { OrderKind::Immediate } else { OrderKind::Countdown };
+    *history = record_order(history, now, schedule.kernel.as_deref(), running, kind);
     let _ = save_history(history_path, history);
     let mut command = std::process::Command::new("shutdown");
     if immediate {
@@ -697,7 +738,7 @@ pub fn restart_now() -> anyhow::Result<String> {
         anyhow::bail!("{why}");
     }
     let mut history = history;
-    history = record_order(&history, now, key.as_deref(), running.as_deref());
+    history = record_order(&history, now, key.as_deref(), running.as_deref(), OrderKind::Immediate);
     let _ = save_history(&history_path, &history);
     let output = std::process::Command::new("shutdown").args(["-r", "now"]).output()?;
     if !output.status.success() {
@@ -761,10 +802,12 @@ mod tests {
         key: Option<&'static str>,
         last_tick: Option<u64>,
         session_start: Option<u64>,
+        boot_time: Option<u64>,
+        scheduled: bool,
     }
 
     fn base() -> Case {
-        Case { is_server: false, required: Some(true), signed_in: true, busy: false, history: History::default(), schedule: None, now: NOW, key: Some(KERNEL), last_tick: Some(NOW - 60), session_start: None }
+        Case { is_server: false, required: Some(true), signed_in: true, busy: false, history: History::default(), schedule: None, now: NOW, key: Some(KERNEL), last_tick: Some(NOW - 60), session_start: None, boot_time: Some(NOW - 100_000), scheduled: true }
     }
 
     fn run(case: &Case) -> Action {
@@ -780,12 +823,19 @@ mod tests {
             installer_busy: case.busy,
             history: &case.history,
             last_tick: case.last_tick,
+            boot_time: case.boot_time,
+            shutdown_scheduled: case.scheduled,
         })
     }
 
     fn saved(action: Action) -> Schedule {
         let Action::Save(saved) = action else { panic!("expected a schedule, got {action:?}") };
         saved
+    }
+
+    /// Orders given as countdowns (`+5`); `ordered` gives immediate ones, which is what an entry with no kind reads as.
+    fn countdown(times: &[u64], key: &str) -> History {
+        History { kinds: times.iter().map(|t| (*t, OrderKind::Countdown)).collect(), ..ordered(times, key) }
     }
 
     fn ordered(times: &[u64], key: &str) -> History {
@@ -819,6 +869,8 @@ mod tests {
                 installer_busy: false,
                 history: &History::default(),
                 last_tick: Some(NOW),
+                boot_time: None,
+                shutdown_scheduled: false,
             };
             new_schedule(&inputs, needed_since, false)
         };
@@ -945,7 +997,7 @@ mod tests {
     #[test]
     fn a_package_manager_starting_during_the_five_minutes_cancels_the_order_and_it_never_happened() {
         let at = NOW + 240; // ordered a minute ago for T-5 = NOW-60
-        let history = ordered(&[NOW - 60], KERNEL);
+        let history = countdown(&[NOW - 60], KERNEL);
         let schedule = Schedule { watched_since: Some(at - 7200), ..schedule(at) };
         let busy = Case { busy: true, history: history.clone(), schedule: Some(schedule.clone()), ..base() };
         let Action::CancelOrder(put_back) = run(&busy) else { panic!("expected the order to be cancelled") };
@@ -961,15 +1013,53 @@ mod tests {
     }
 
     #[test]
+    fn only_a_countdown_of_this_boot_still_pending_in_systemd_is_cancelled() {
+        let at = NOW + 240;
+        let schedule = Schedule { watched_since: Some(at - 7200), ..schedule(at) };
+        let cancels = |history: History, boot_time: Option<u64>, scheduled: bool| {
+            matches!(run(&Case { busy: true, history, boot_time, scheduled, schedule: Some(schedule.clone()), ..base() }), Action::CancelOrder(_))
+        };
+        let boot = Some(NOW - 100_000);
+        assert!(cancels(countdown(&[NOW - 60], KERNEL), boot, true), "the in-boot countdown cancel still works");
+        assert!(!cancels(ordered(&[NOW - 60], KERNEL), boot, true), "an immediate order cannot be recalled");
+        let mut restart_now = countdown(&[NOW - 60], KERNEL);
+        restart_now.kinds = vec![(NOW - 60, OrderKind::Immediate)];
+        assert!(!cancels(restart_now, boot, true), "nor can a person's Restart now");
+        assert!(!cancels(countdown(&[NOW - 60], KERNEL), Some(NOW - 30), true), "a countdown from before this boot did not survive it");
+        assert!(!cancels(countdown(&[NOW - 60], KERNEL), None, true), "an unreadable boot time cancels nothing");
+        assert!(!cancels(countdown(&[NOW - 60], KERNEL), boot, false), "no scheduled file: nothing is pending in systemd");
+        // An order that is not cancelled stays on record, so the spacing holds.
+        let kept = Case { busy: true, history: ordered(&[NOW - 60], KERNEL), schedule: Some(schedule.clone()), ..base() };
+        assert_eq!(run(&kept), Action::Nothing);
+    }
+
+    #[test]
+    fn an_entry_with_no_kind_reads_as_immediate() {
+        let old_file = r#"{"running_kernel":"a","orders":[[1799999940,"k"]],"reported":false}"#;
+        let history: History = serde_json::from_str(old_file).unwrap();
+        assert!(history.kinds.is_empty());
+        assert!(!may_cancel(&history, NOW, Some(NOW - 100_000), true));
+    }
+
+    #[test]
+    fn btime_comes_out_of_proc_stat() {
+        let stat = "cpu  1 2 3\nintr 5\nbtime 1799900000\nprocesses 99\n";
+        assert_eq!(btime_from_stat(stat), Some(1_799_900_000));
+        assert_eq!(btime_from_stat("cpu 1\n"), None);
+        assert_eq!(btime_from_stat("btime soon\n"), None);
+    }
+
+    #[test]
     fn a_cancel_is_only_for_an_order_counting_down_and_only_while_busy() {
         let schedule = Schedule { watched_since: Some(NOW - 100_000), ..schedule(NOW + 240) };
-        let old = Case { busy: true, history: ordered(&[NOW - 400], KERNEL), schedule: Some(schedule.clone()), ..base() };
+        let old = Case { busy: true, history: countdown(&[NOW - 400], KERNEL), schedule: Some(schedule.clone()), ..base() };
         assert!(!matches!(run(&old), Action::CancelOrder(_)), "over six minutes on, it has landed or been cancelled");
-        let idle = Case { busy: false, history: ordered(&[NOW - 60], KERNEL), schedule: Some(schedule), ..base() };
+        let idle = Case { busy: false, history: countdown(&[NOW - 60], KERNEL), schedule: Some(schedule), ..base() };
         assert!(!matches!(run(&idle), Action::CancelOrder(_)));
-        let mut twice = ordered(&[NOW - 5000, NOW - 60], KERNEL);
+        let mut twice = countdown(&[NOW - 5000, NOW - 60], KERNEL);
         twice = cancel_last_order(&twice);
         assert_eq!(twice.orders.len(), 1, "only the newest is struck");
+        assert_eq!(twice.kinds.len(), 1);
     }
 
     #[test]
@@ -1062,7 +1152,7 @@ mod tests {
             let ok = restart_now_check(&RestartNow { ordered_recently: spacing_holds(&history, now), ..fine() }).is_ok();
             allowed.push(ok);
             if ok {
-                history = record_order(&history, now, Some(KERNEL), None);
+                history = record_order(&history, now, Some(KERNEL), None, OrderKind::Immediate);
             }
         }
         assert_eq!(allowed, [true, false, false]);
@@ -1223,7 +1313,7 @@ mod tests {
     #[test]
     fn recording_an_order_keeps_a_day_of_them() {
         let history = History { running_kernel: Some("a".into()), orders: vec![(NOW - 100_000, None)], ..History::default() };
-        let next = record_order(&history, NOW, Some("k"), Some("a"));
+        let next = record_order(&history, NOW, Some("k"), Some("a"), OrderKind::Countdown);
         assert_eq!(next.orders, vec![(NOW, Some("k".to_string()))]);
     }
 
