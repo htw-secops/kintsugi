@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "fixed",
+      "text": "The Hosts page's Snipe-IT column is now empty for servers, which are not held in Snipe-IT, instead of showing Not in Snipe-IT."
+    }
+  ]
+}

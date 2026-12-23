@@ -4135,6 +4135,8 @@ never raises a false "Not in CrowdStrike". Where Falcon is not expected on the p
    serial no host has. An asset whose serial is empty or a placeholder is still counted (no host could ever match it) and carries the
    reason "Serial missing or a placeholder in Snipe-IT", so a technician can fix the record. (3 to 5 need a snapshot.)
 
+**The Hosts page's Snipe-IT column is empty for a server** (`Snipe` is null unless the host is an end-user device, the same filter as numbers 3 to 5).
+
 **Servers count in numbers 1 and 2 and not in 3 to 5**, unlike the rest of the Autonomy page (IP-1129): "all devices should be in
 both". The panel's hint says so. `HostDto.Asset.Status` (gwtools' Device Register, IP-1011) is the register's own word and is not
 used here.
