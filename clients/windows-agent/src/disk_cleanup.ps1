@@ -25,6 +25,17 @@ $removedProfiles = New-Object System.Collections.Generic.List[string]
 $removedFolders = New-Object System.Collections.Generic.List[string]
 $wouldRemoveProfiles = New-Object System.Collections.Generic.List[string]
 $wouldRemoveFolders = New-Object System.Collections.Generic.List[string]
+# Steps cut short by their time limit, named in the result: "<step>: stopped after 5 minutes".
+$stoppedSteps = New-Object System.Collections.Generic.List[string]
+# Each removal step and each Measure-Bytes call stops after this long (IP-1335): one huge folder measured for 40 minutes
+# held a hand clean-up. The script's own total budget (disk_cleanup.rs) is unchanged.
+$stepLimitSeconds = 300
+
+function Add-Stopped {
+    param([string]$Step)
+    $stoppedSteps.Add("${Step}: stopped after 5 minutes")
+    Write-Output "STOPPED ${Step}: stopped after 5 minutes"
+}
 
 function Add-Failure {
     param([string]$Phase, $Problem)
@@ -51,9 +62,14 @@ function Test-Redirected {
 function Measure-Bytes {
     param([System.IO.FileSystemInfo]$Item)
     $sum = [long]0
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
     $stack = New-Object System.Collections.Generic.Stack[System.IO.FileSystemInfo]
     $stack.Push($Item)
     while ($stack.Count -gt 0) {
+        if ($clock.Elapsed.TotalSeconds -gt $stepLimitSeconds) {
+            Add-Stopped "Measuring $($Item.FullName)"
+            break
+        }
         $next = $stack.Pop()
         if ($next.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { continue }
         if ($next -is [System.IO.DirectoryInfo]) {
@@ -63,6 +79,34 @@ function Measure-Bytes {
         }
     }
     return $sum
+}
+
+# Why a Windows-owned folder must NOT be taken over with takeown /R and icacls /T, or $null when it may be (IP-1335 review,
+# finding 4). Both recurse and, run as SYSTEM, a junction inside a folder a standard user made at the drive root would send
+# them anywhere. So: the folder, and every directory under it, must not be a reparse point (walked without descending into
+# one), and the folder's owner must be SYSTEM, TrustedInstaller or BUILTIN\Administrators, which a user's own folder is not.
+# Anything that cannot be read, or not walked inside the step limit, is refused.
+function Get-UnsafeToTakeOver {
+    param([string]$Path)
+    try {
+        $sid = (Get-Acl -LiteralPath $Path -ErrorAction Stop).GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+    } catch { return "its owner could not be read" }
+    $trusted = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
+    if ($trusted -notcontains $sid) { return "its owner is $sid, not SYSTEM, TrustedInstaller or Administrators" }
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+    $stack = New-Object System.Collections.Generic.Stack[System.IO.DirectoryInfo]
+    $root = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    if (-not ($root -is [System.IO.DirectoryInfo])) { return "it is not a folder" }
+    $stack.Push($root)
+    while ($stack.Count -gt 0) {
+        if ($clock.Elapsed.TotalSeconds -gt $stepLimitSeconds) { return "it could not be checked for links in 5 minutes" }
+        $dir = $stack.Pop()
+        if ($dir.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { return "$($dir.FullName) is a junction or link" }
+        try { $children = @(Get-ChildItem -LiteralPath $dir.FullName -Directory -Force -ErrorAction Stop) }
+        catch { return "$($dir.FullName) could not be listed" }
+        foreach ($child in $children) { $stack.Push($child) }
+    }
+    return $null
 }
 
 # Deletes one item without following a junction or link: a link is removed itself, and a folder goes through
@@ -97,12 +141,19 @@ function Remove-Junk {
             continue
         }
         $items = @(Get-ChildItem -LiteralPath $parent -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -like $pattern })
+        $stepClock = [System.Diagnostics.Stopwatch]::StartNew()
         if ($DryRun) {
             $bytes = [long]0
-            foreach ($item in $items) { $bytes += Measure-Bytes $item }
+            foreach ($item in $items) {
+                if ($stepClock.Elapsed.TotalSeconds -gt $stepLimitSeconds) { Add-Stopped "Clean-up of $p"; break }
+                $bytes += Measure-Bytes $item
+            }
             Write-Output ("[DRY-RUN] Would delete: $p  ({0} items, {1:N1} MB)" -f $items.Count, ($bytes / 1MB))
         } else {
-            foreach ($item in $items) { Remove-Safely $item }
+            foreach ($item in $items) {
+                if ($stepClock.Elapsed.TotalSeconds -gt $stepLimitSeconds) { Add-Stopped "Clean-up of $p"; break }
+                Remove-Safely $item
+            }
         }
     }
 }
@@ -224,6 +275,8 @@ try {
                 Write-Output "KEEPING $leftover -- an OS setup is running ($setupNames)."
             } elseif (Test-Redirected $leftover) {
                 Write-Output "SKIPPING $leftover -- it is a junction or link, not a Windows folder."
+            } elseif ($unsafe = Get-UnsafeToTakeOver $leftover) {
+                Write-Output "SKIPPING $leftover -- $unsafe."
             } elseif ($DryRun) {
                 $bytes = Measure-Bytes (Get-Item -LiteralPath $leftover -Force)
                 Write-Output ("[DRY-RUN] Would remove upgrade leftover: $leftover  ({0:N2} GB)" -f ($bytes / 1GB))
@@ -236,6 +289,48 @@ try {
             }
         }
     } catch { Add-Failure 'Upgrade leftovers' $_ }
+
+    # C:\$WinREAgent: what a Windows RE update leaves behind, a few GB on the PCs of the December 2026 push (IP-1335). A
+    # Windows RE update in progress writes there, so it goes only once its newest file is more than a day old. Never through
+    # a junction or link (Test-Redirected, Remove-Safely).
+    try {
+        $reAgent = "$sys\`$WinREAgent"
+        if (Test-Path -LiteralPath $reAgent) {
+            if (Test-Redirected $reAgent) {
+                Write-Output "SKIPPING $reAgent -- it is a junction or link, not a Windows folder."
+            } elseif ($unsafe = Get-UnsafeToTakeOver $reAgent) {
+                Write-Output "SKIPPING $reAgent -- $unsafe."
+            } else {
+                $reClock = [System.Diagnostics.Stopwatch]::StartNew()
+                $newest = [datetime]::MinValue
+                $reStopped = $false
+                $reStack = New-Object System.Collections.Generic.Stack[System.IO.FileSystemInfo]
+                $reStack.Push((Get-Item -LiteralPath $reAgent -Force))
+                while ($reStack.Count -gt 0) {
+                    if ($reClock.Elapsed.TotalSeconds -gt $stepLimitSeconds) { $reStopped = $true; Add-Stopped 'WinREAgent age check'; break }
+                    $reNext = $reStack.Pop()
+                    if ($reNext.LastWriteTime -gt $newest) { $newest = $reNext.LastWriteTime }
+                    if ($reNext -is [System.IO.DirectoryInfo] -and -not ($reNext.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+                        foreach ($reChild in @(Get-ChildItem -LiteralPath $reNext.FullName -Force -ErrorAction SilentlyContinue)) { $reStack.Push($reChild) }
+                    }
+                }
+                if ($reStopped) {
+                    Write-Output "KEEPING $reAgent -- its age could not be checked in time."
+                } elseif ($newest -gt (Get-Date).AddDays(-1)) {
+                    Write-Output "KEEPING $reAgent -- its newest file is less than a day old (a Windows RE update may be running)."
+                } elseif ($DryRun) {
+                    $bytes = Measure-Bytes (Get-Item -LiteralPath $reAgent -Force)
+                    Write-Output ("[DRY-RUN] Would remove Windows RE leftover: $reAgent  ({0:N2} GB)" -f ($bytes / 1GB))
+                } else {
+                    Write-Output "Removing Windows RE leftover: $reAgent ..."
+                    & "$env:WINDIR\System32\takeown.exe" /F $reAgent /R /A /D Y *> $null
+                    & "$env:WINDIR\System32\icacls.exe" $reAgent /grant "*S-1-5-32-544:F" /T /C *> $null
+                    Remove-Safely (Get-Item -LiteralPath $reAgent -Force)
+                    if (Test-Path -LiteralPath $reAgent) { Add-Failure 'Windows RE leftovers' "$reAgent could not all be removed" }
+                }
+            }
+        }
+    } catch { Add-Failure 'Windows RE leftovers' $_ }
 
     # ==========================================
     # PHASE 1c: PER-USER THUMBNAIL & ICON CACHES
@@ -433,7 +528,9 @@ try {
 
                 $staleBytes = [long]0
                 $locked = 0
+                $dlClock = [System.Diagnostics.Stopwatch]::StartNew()
                 foreach ($item in $stale) {
+                    if ($dlClock.Elapsed.TotalSeconds -gt $stepLimitSeconds) { Add-Stopped "Downloads of $($user.Name)"; break }
                     $staleBytes += Measure-Bytes $item
                     if ($DryRun) { continue }
                     Remove-Safely $item
@@ -649,6 +746,7 @@ $result = [ordered]@{
     removedFolders      = $removedFolders.ToArray()
     wouldRemoveProfiles = $wouldRemoveProfiles.ToArray()
     wouldRemoveFolders  = $wouldRemoveFolders.ToArray()
+    stoppedSteps        = $stoppedSteps.ToArray()
 }
 Write-Output ("`n=== {0} ===" -f $(if ($DryRun) { 'PREVIEW COMPLETE (nothing was deleted)' } else { 'CLEAN-UP COMPLETE' }))
 Write-Output ("RESULT=" + (ConvertTo-Json -InputObject $result -Compress))
