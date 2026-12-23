@@ -321,6 +321,13 @@ on 23 Dec under the owner's delegation and told him; he can overrule it.
   due at once and the next tick orders `shutdown -r now`, in both. **Every order**, this one included, first waits for the package
   manager (dpkg/apt, dnf, yum, rpm or PackageKit running or locked: put back 10 minutes) and for the 30-minute spacing (kept in
   `restart-history.json`, so a restart that did not boot the new kernel is not repeated every few minutes).
+- **The hour's notice counts from when the person arrived, not from when the schedule was written.** `Schedule.watched_since` is the
+  first tick of the current unbroken stretch in which somebody was signed in (a fresh heartbeat, or a logind graphical session of
+  `CLASS=user`: the login screen is a greeter, not a person); a tick that sees nobody clears it. `shutdown -r +5` is ordered only when
+  `watched_since <= restart_at - 60 min`; if somebody is signed in but arrived later (signed in after the schedule was written,
+  booted with nobody at the first tick, signed out and back in), `restart_at` = now + 1 h, urgent, `watched_since` = now, anchor
+  kept, with the notices from the start. Nobody signed in is unchanged: `shutdown -r now`, after the spacing and the installer hold,
+  so a desktop left at the login screen restarts at once. "Restart now" also obeys the 30-minute spacing (refused and logged).
 - **Waking or booting inside the last hour**: the root remembers its last tick. A gap of more than 5 minutes (or a fresh start) with
   `now >= restart_at - 1 h` and somebody signed in counts as missed: `restart_at` = now + 1 h, urgent, anchor kept.
 - **The anchor is also in `restart-history.json`** (`needed_key`, `needed_since`), so the loop guard, which deletes the schedule file,

@@ -66,6 +66,11 @@ pub struct Schedule {
     /// The one-hour schedule (waiting 7 days or more, or a schedule that was missed), not the 8-hour one.
     #[serde(default)]
     pub urgent: bool,
+    /// The first tick of the current unbroken stretch in which somebody was signed in (a fresh per-user heartbeat or a logind
+    /// graphical user session). A tick that sees nobody clears it. A restart with a warning (`shutdown -r +5`) is ordered only
+    /// when the person has been there for the hour's notice: `watched_since <= restart_at - 60 min`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watched_since: Option<u64>,
     /// Put back because apt was busy: the session shows "waiting for updates" instead of the countdown.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub waiting: bool,
@@ -157,6 +162,7 @@ fn new_schedule(i: &Inputs, needed_since: u64, force_urgent: bool) -> Schedule {
         needed_since,
         urgent,
         waiting: false,
+        watched_since: i.someone_signed_in.then_some(i.now),
     }
 }
 
@@ -180,12 +186,24 @@ pub fn decide(i: &Inputs) -> Action {
         return if looping { report() } else { Action::Save(new_schedule(i, anchor(i), false)) };
     };
 
+    // Who has been watching: the stretch starts at the first tick somebody is signed in and ends at a tick nobody is. A schedule
+    // action below carries it; with nothing else to do, a change is saved on its own.
+    let watched = if i.someone_signed_in { schedule.watched_since.or(Some(i.now)) } else { None };
+    match decide_for(i, schedule, looping, &report, watched) {
+        Action::Nothing if watched != schedule.watched_since => Action::Save(Schedule { watched_since: watched, ..schedule.clone() }),
+        // A put-back keeps the schedule it was cut from, so it carries the stretch as well.
+        Action::Save(next) if next.waiting => Action::Save(Schedule { watched_since: watched, ..next }),
+        other => other,
+    }
+}
+
+fn decide_for(i: &Inputs, schedule: &Schedule, looping: bool, report: &dyn Fn() -> Action, watched: Option<u64>) -> Action {
     // More than the notice's hour to go: nothing to do yet.
     if i.now + NOTICE_LEAD < schedule.restart_at {
         return Action::Nothing;
     }
     // An order is under way, or was cancelled: one per 30 minutes, whichever way it was ordered.
-    if last_order(i.history).is_some_and(|at| i.now.saturating_sub(at) < ORDER_SPACING) {
+    if spacing_holds(i.history, i.now) {
         return Action::Nothing;
     }
     // Woke or booted inside the last hour with somebody signed in: they have not had the hour's notice. Treated as missed.
@@ -211,7 +229,21 @@ pub fn decide(i: &Inputs) -> Action {
         put_back.waiting = true;
         return Action::Save(put_back);
     }
-    Action::Order { immediate: !i.someone_signed_in }
+    if !i.someone_signed_in {
+        return Action::Order { immediate: true };
+    }
+    // A person is there, so the order is `shutdown -r +5`, which needs the hour's notice to have been seen: they must have been
+    // signed in since T-60. Somebody who arrived (or booted, or signed out and in again) after that has had none: the hour
+    // starts now, with the anchor kept.
+    if watched.is_none_or(|since| since + NOTICE_LEAD > schedule.restart_at) {
+        return if looping { report() } else { Action::Save(new_schedule(i, schedule.needed_since, true)) };
+    }
+    Action::Order { immediate: false }
+}
+
+/// Whether an order was given less than 30 minutes ago.
+pub fn spacing_holds(history: &History, now: u64) -> bool {
+    last_order(history).is_some_and(|at| now.saturating_sub(at) < ORDER_SPACING)
 }
 
 fn last_order(history: &History) -> Option<u64> {
@@ -226,6 +258,8 @@ pub struct RestartNow {
     pub schedule_exists: bool,
     pub looping: bool,
     pub installer_busy: bool,
+    /// An order, of either kind, was given less than 30 minutes ago ([`spacing_holds`]).
+    pub ordered_recently: bool,
 }
 
 pub fn restart_now_check(r: &RestartNow) -> Result<(), &'static str> {
@@ -237,6 +271,8 @@ pub fn restart_now_check(r: &RestartNow) -> Result<(), &'static str> {
         Err("no restart is needed any more")
     } else if r.looping {
         Err("restarts are stopped: the new kernel did not come up after three tries")
+    } else if r.ordered_recently {
+        Err("a restart was ordered less than 30 minutes ago")
     } else if r.installer_busy {
         Err("updates are still installing")
     } else {
@@ -372,11 +408,12 @@ fn write_world_readable(path: &Path, text: &str) -> std::io::Result<()> {
 // ----- logind: who is signed in -----
 
 /// Whether one `/run/systemd/sessions/<id>` file describes a graphical session that is live: `TYPE=x11` or `TYPE=wayland`, and
-/// `STATE=active` or `online` (not `closing`). A person at the screen whose per-user agent is not running, or whose heartbeat is
+/// `STATE=active` or `online` (not `closing`), and `CLASS=user` (not a greeter). A person at the screen whose per-user agent is not running, or whose heartbeat is
 /// stale, still counts as signed in: an immediate `shutdown -r now` would lose their work.
 pub fn logind_session_is_graphical_and_live(text: &str) -> bool {
     let value = |key: &str| text.lines().find_map(|line| line.strip_prefix(key)).map(str::trim);
-    matches!(value("TYPE="), Some("x11" | "wayland")) && matches!(value("STATE="), Some("active" | "online"))
+    // CLASS=user: the login screen (GDM, LightDM, SDDM) is a graphical session of class greeter, and nobody there can lose work.
+    matches!(value("TYPE="), Some("x11" | "wayland")) && matches!(value("STATE="), Some("active" | "online")) && value("CLASS=") == Some("user")
 }
 
 /// Whether any logind session in `/run/systemd/sessions` is a live graphical one.
@@ -582,6 +619,7 @@ pub fn restart_now() -> anyhow::Result<String> {
         schedule_exists: current.is_some(),
         looping: is_looping(&history, now, key.as_deref()),
         installer_busy: system::installer_busy(),
+        ordered_recently: spacing_holds(&history, now),
     };
     if let Err(why) = restart_now_check(&check) {
         logging::info(&format!("Restart now refused: {why}"));
@@ -638,7 +676,7 @@ mod tests {
     const DAY: u64 = 24 * 3600;
 
     fn schedule(restart_at: u64) -> Schedule {
-        Schedule { restart_at, because: None, kernel: Some(KERNEL.into()), needed_since: NOW - 100, urgent: false, waiting: false }
+        Schedule { restart_at, because: None, kernel: Some(KERNEL.into()), needed_since: NOW - 100, urgent: false, waiting: false, watched_since: Some(NOW - 100_000) }
     }
 
     struct Case {
@@ -758,6 +796,102 @@ mod tests {
         assert_eq!(other.kernel.as_deref(), Some("6.8.0-60-generic"));
     }
 
+    // ----- second review round: the hour's notice counts from when the person arrived -----
+
+    fn nobody_watching(restart_at: u64) -> Schedule {
+        Schedule { watched_since: None, ..schedule(restart_at) }
+    }
+
+    #[test]
+    fn somebody_who_signs_in_after_the_schedule_was_written_gets_a_new_hour() {
+        // Written with nobody signed in (restart_at = then), and a person arrives before the order.
+        let written = Schedule { restart_at: NOW, ..nobody_watching(NOW) };
+        let arrived = Case { schedule: Some(written), ..base() };
+        let hour = saved(run(&arrived));
+        assert_eq!(hour.restart_at, NOW + 3600);
+        assert!(hour.urgent);
+        assert_eq!(hour.watched_since, Some(NOW), "their stretch starts now");
+        assert_eq!(hour.needed_since, NOW - 100, "the anchor is kept");
+    }
+
+    #[test]
+    fn booting_with_nobody_then_somebody_on_the_second_tick_gets_a_new_hour() {
+        let first = run(&Case { signed_in: false, last_tick: None, ..base() });
+        let written = saved(first);
+        assert_eq!((written.restart_at, written.watched_since), (NOW, None));
+        let second = Case { now: NOW + 60, last_tick: Some(NOW), schedule: Some(written), ..base() };
+        let hour = saved(run(&second));
+        assert_eq!(hour.restart_at, NOW + 60 + 3600);
+    }
+
+    #[test]
+    fn signed_in_throughout_since_t_minus_60_is_ordered_at_t_minus_5() {
+        let at = NOW + 300;
+        let watched = Schedule { watched_since: Some(at - 3600), ..schedule(at) };
+        assert_eq!(run(&Case { schedule: Some(watched), ..base() }), Action::Order { immediate: false });
+        let too_late = Schedule { watched_since: Some(at - 3599), ..schedule(at) };
+        assert!(matches!(run(&Case { schedule: Some(too_late), ..base() }), Action::Save(Schedule { urgent: true, .. })));
+    }
+
+    #[test]
+    fn signing_out_and_back_in_at_t_minus_10_starts_a_new_stretch_and_a_new_hour() {
+        let at = NOW + 600;
+        let watching = Schedule { watched_since: Some(at - 7200), ..schedule(at) };
+        // A tick with nobody signed in clears the stretch...
+        let out = saved(run(&Case { signed_in: false, schedule: Some(watching), ..base() }));
+        assert_eq!(out.watched_since, None);
+        // ...the next with somebody starts a new one, and with nothing else to do that is saved on its own...
+        let back = saved(run(&Case { now: NOW + 60, last_tick: Some(NOW), schedule: Some(out), ..base() }));
+        assert_eq!(back.watched_since, Some(NOW + 60));
+        // ...so at T-5 there has been no notice, and the hour starts then.
+        let due = Case { now: at - 300, last_tick: Some(at - 360), schedule: Some(back), ..base() };
+        let hour = saved(run(&due));
+        assert_eq!((hour.restart_at, hour.urgent), (at - 300 + 3600, true));
+    }
+
+    #[test]
+    fn a_stretch_is_started_once_and_not_rewritten_every_tick() {
+        let watched = Schedule { watched_since: Some(NOW - 50), ..regular(NOW + 4 * 3600) };
+        assert_eq!(run(&Case { schedule: Some(watched), ..base() }), Action::Nothing);
+    }
+
+    #[test]
+    fn a_put_back_carries_the_stretch() {
+        let at = NOW + 300;
+        let watching = Schedule { watched_since: Some(at - 7200), ..schedule(at) };
+        let put_back = saved(run(&Case { busy: true, schedule: Some(watching), ..base() }));
+        assert!(put_back.waiting);
+        assert_eq!(put_back.watched_since, Some(at - 7200));
+    }
+
+    #[test]
+    fn restart_now_obeys_the_thirty_minute_spacing_including_three_requests_in_ten_minutes() {
+        assert!(restart_now_check(&RestartNow { ordered_recently: true, ..fine() }).unwrap_err().contains("30 minutes"));
+        // The first goes through and is recorded; the second and third, within ten minutes, are refused and order nothing.
+        let mut history = History::default();
+        let mut allowed = Vec::new();
+        for minute in [0u64, 4, 9] {
+            let now = NOW + minute * 60;
+            let ok = restart_now_check(&RestartNow { ordered_recently: spacing_holds(&history, now), ..fine() }).is_ok();
+            allowed.push(ok);
+            if ok {
+                history = record_order(&history, now, Some(KERNEL), None);
+            }
+        }
+        assert_eq!(allowed, [true, false, false]);
+        assert_eq!(history.orders.len(), 1);
+        assert!(!spacing_holds(&history, NOW + 30 * 60), "thirty minutes on, it is allowed again");
+    }
+
+    #[test]
+    fn the_login_screen_is_not_a_person() {
+        let greeter = "UID=120\nUSER=gdm\nSTATE=active\nTYPE=wayland\nCLASS=greeter\n";
+        assert!(!logind_session_is_graphical_and_live(greeter));
+        assert!(!logind_session_is_graphical_and_live("STATE=online\nTYPE=x11\nCLASS=greeter\n"));
+        assert!(!logind_session_is_graphical_and_live("STATE=active\nTYPE=wayland\n"), "no class is not a user");
+        assert!(logind_session_is_graphical_and_live("STATE=active\nTYPE=wayland\nCLASS=user\n"));
+    }
+
     // ----- review round: holds, wake gaps, the anchor, logind -----
 
     #[test]
@@ -770,7 +904,7 @@ mod tests {
 
     #[test]
     fn nobody_signed_in_still_keeps_thirty_minutes_between_orders() {
-        let due = Case { signed_in: false, history: ordered(&[NOW - 360], KERNEL), schedule: Some(schedule(NOW - 360)), ..base() };
+        let due = Case { signed_in: false, history: ordered(&[NOW - 360], KERNEL), schedule: Some(nobody_watching(NOW - 360)), ..base() };
         assert_eq!(run(&due), Action::Nothing, "a restart that did not boot the new kernel is not repeated every six minutes");
         let later = Case { signed_in: false, history: ordered(&[NOW - 1800], KERNEL), schedule: Some(schedule(NOW)), ..base() };
         assert_eq!(run(&later), Action::Order { immediate: true });
@@ -827,8 +961,8 @@ mod tests {
     fn a_live_graphical_logind_session_counts_as_signed_in() {
         let live = "# This is private data.\nUID=1000\nUSER=sam\nSTATE=active\nTYPE=wayland\nCLASS=user\n";
         assert!(logind_session_is_graphical_and_live(live));
-        assert!(logind_session_is_graphical_and_live("STATE=online\nTYPE=x11\n"));
-        assert!(!logind_session_is_graphical_and_live("STATE=closing\nTYPE=x11\n"), "closing is on its way out");
+        assert!(logind_session_is_graphical_and_live("STATE=online\nTYPE=x11\nCLASS=user\n"));
+        assert!(!logind_session_is_graphical_and_live("STATE=closing\nTYPE=x11\nCLASS=user\n"), "closing is on its way out");
         assert!(!logind_session_is_graphical_and_live("STATE=active\nTYPE=tty\n"), "a text login is nobody at the screen");
         assert!(!logind_session_is_graphical_and_live("STATE=active\nTYPE=unspecified\n"));
         assert!(!logind_session_is_graphical_and_live("STATE=active\n"));
@@ -917,7 +1051,7 @@ mod tests {
     // ----- Restart now -----
 
     fn fine() -> RestartNow {
-        RestartNow { is_server: false, restart_required: Some(true), schedule_exists: true, looping: false, installer_busy: false }
+        RestartNow { is_server: false, restart_required: Some(true), schedule_exists: true, looping: false, installer_busy: false, ordered_recently: false }
     }
 
     #[test]
