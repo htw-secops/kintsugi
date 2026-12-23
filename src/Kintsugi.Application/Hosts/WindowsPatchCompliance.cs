@@ -136,6 +136,25 @@ public static class WindowsPatchCompliance
     }
 
     /// <summary>
+    /// The sentence "Windows 26200.9457 is behind 26200.9974" for a Windows host whose running build is below its baseline's minimum,
+    /// otherwise null. Judged without the stale check or the baseline's age, so a PC that has been off for weeks still says it is
+    /// behind: the Autonomy page's "behind and switched off" (IP-1333). <see cref="Of"/> says the same of a PC that has checked in.
+    /// </summary>
+    public static string? Behind(string? operatingSystem, string? operatingSystemVersionId, IReadOnlyList<WindowsPatchBaseline> baselines)
+    {
+        if (PlatformBucket.From(operatingSystem) != PlatformBucket.Windows || !TryParse(operatingSystemVersionId, out var build, out var ubr))
+        {
+            return null;
+        }
+
+        var baseline = baselines.FirstOrDefault(b => b.Build == build);
+        return baseline is not null && ubr < baseline.MinUbr ? $"Windows {build}.{ubr} is behind {build}.{baseline.MinUbr}" : null;
+    }
+
+    public static bool IsBelowBaseline(string? operatingSystem, string? operatingSystemVersionId, IReadOnlyList<WindowsPatchBaseline> baselines) =>
+        Behind(operatingSystem, operatingSystemVersionId, baselines) is not null;
+
+    /// <summary>
     /// Whether this is a Windows <em>client</em> build older than every baseline row — one Microsoft no longer services,
     /// and no update will bring up to date. Windows Server is exempt: its builds are older and still serviced. Judged
     /// without the stale check, since an old build stays old however long ago it last checked in. The asset register's

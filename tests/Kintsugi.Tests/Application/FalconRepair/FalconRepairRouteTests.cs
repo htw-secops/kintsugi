@@ -958,13 +958,13 @@ public class FalconRepairRouteTests
     public async Task AnOpenRouteIsAnAutonomyCauseOfItsOwnThatPatchNowCannotReachAndAClosedOneIsNot()
     {
         var route = await RouteIn(FalconRepairRouteState.Repairing);
-        var causes = AutonomyCauseAnalyzer.Analyze([_host], [], new Dictionary<Guid, int>(), _clock.Now, [route]);
+        var causes = AutonomyCauseAnalyzer.Analyze([_host], [], new Dictionary<Guid, int>(), _clock.Now, openFalconRoutes: [route]);
         var cause = Assert.Single(causes, c => c.Key == AutonomyCauseAnalyzer.FalconRepair);
         var device = Assert.Single(cause.Devices);
         Assert.Equal((_host.Id, false), (device.HostId, device.PatchNowEligible));
         Assert.Contains("Repairing", device.Detail);
 
-        Assert.DoesNotContain(AutonomyCauseAnalyzer.Analyze([_host], [], new Dictionary<Guid, int>(), _clock.Now, []), c => c.Key == AutonomyCauseAnalyzer.FalconRepair);
+        Assert.DoesNotContain(AutonomyCauseAnalyzer.Analyze([_host], [], new Dictionary<Guid, int>(), _clock.Now, openFalconRoutes: []), c => c.Key == AutonomyCauseAnalyzer.FalconRepair);
         Assert.DoesNotContain(AutonomyCauseAnalyzer.Analyze([_host], [], new Dictionary<Guid, int>(), _clock.Now), c => c.Key == AutonomyCauseAnalyzer.FalconRepair);
     }
 

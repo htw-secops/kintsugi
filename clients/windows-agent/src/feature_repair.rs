@@ -545,6 +545,7 @@ pub fn tick(context: Context) {
     // Last, because they cost a PowerShell run.
     if crate::update_download::battery().is_some_and(|(on_battery, _)| on_battery) {
         logging::info("the Windows feature upgrade's repair waits: this PC is on battery");
+        crate::battery_notice::note_held();
         return;
     }
     if let Some(reason) = crate::update_repair::repair_blocked() {

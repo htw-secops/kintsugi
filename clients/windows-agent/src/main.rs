@@ -14,6 +14,7 @@ mod bitlocker_keys;
 mod branding;
 mod browser_probe;
 mod browser_prompt;
+mod battery_notice;
 mod browser_updates;
 mod chat_window;
 mod checkin_schedule;

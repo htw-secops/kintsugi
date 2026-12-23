@@ -735,6 +735,11 @@ pub fn update_repair_dir() -> PathBuf {
     program_data_root().join("update-repair")
 }
 
+/// When Windows updates have been held by battery since, and when the person was last asked to plug in (`battery_notice`). Service only.
+pub fn battery_notice_state_path() -> PathBuf {
+    program_data_root().join("battery-notice.json")
+}
+
 /// When the disk clean-up last ran and the report of it the server has not taken yet (`disk_cleanup::State`). Service only.
 pub fn disk_cleanup_state_path() -> PathBuf {
     program_data_root().join("disk-cleanup.json")
