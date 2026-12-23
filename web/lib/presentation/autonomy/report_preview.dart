@@ -1,3 +1,4 @@
+import 'bar_3d.dart';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -16,7 +17,7 @@ class ReportPreview extends StatelessWidget {
   static const muted = Color(0xFF5D7280);
   static const accent = Color(0xFF0B3A4A);
   static const rule = Color(0xFF9FB4BF);
-  static const own = Color(0xFF0891B2);
+  static const own = Color(0xFF1F6FA8);
   static const admin = Color(0xFFB26B00);
   static const red = Color(0xFFC0183F);
   static const green = Color(0xFF2E7D3E);
@@ -122,38 +123,91 @@ class ReportPreview extends StatelessWidget {
       ]);
 
   Widget _columns(ReportColumns b) {
-    const area = 100.0;
-    final maxTotal = b.bars.fold<int>(1, (m, x) => math.max(m, x.$2 + x.$3));
+    const area = 150.0, head = 20.0, foot = 18.0, axis = 30.0;
+    final maxTotal = b.bars.fold<int>(0, (m, x) => math.max(m, x.$2 + x.$3));
+    // The scale tops out at the tallest bar; with nothing to draw it is 4, so the grid still reads.
+    final top = maxTotal == 0 ? 4 : maxTotal;
     final every = b.bars.length <= 14 ? 1 : (b.bars.length / 8).ceil();
 
     return Padding(
       padding: const EdgeInsets.only(top: 10),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Wrap(spacing: 12, children: [Text(b.title, style: s(size: 13, bold: true)), _legend(b)]),
-        const SizedBox(height: 4),
-        SizedBox(
-          height: area + 20,
-          child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
-            for (final bar in b.bars)
-              Expanded(
-                child: Tooltip(
-                  message: '${bar.$1}: ${bar.$2 + bar.$3} (${bar.$2} ${b.ownLabel}, ${bar.$3} ${b.adminLabel})',
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 1),
-                    child: Column(mainAxisAlignment: MainAxisAlignment.end, children: [
-                      if (b.bars.length <= 14) Text('${bar.$2 + bar.$3}', style: s(size: 10)),
-                      if (bar.$3 > 0) Container(height: bar.$3 / maxTotal * area, color: admin),
-                      Container(height: math.max(1, bar.$2 / maxTotal * area), color: own),
+        const SizedBox(height: 6),
+        // At most 80 per slot, so a few months stay clear bars instead of slabs.
+        Align(
+          alignment: Alignment.centerLeft,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: axis + b.bars.length * 80.0),
+            child: SizedBox(
+              height: head + area + foot,
+              child: Stack(children: [
+                for (final f in const [0.0, 0.5, 1.0])
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    top: head + area * (1 - f) - 6,
+                    child: Row(children: [
+                      SizedBox(width: axis - 6, child: Text(f == 0 ? '0' : '${(top * f).round()}', textAlign: TextAlign.right, style: s(size: 9, color: muted))),
+                      const SizedBox(width: 6),
+                      Expanded(child: Container(height: 1, margin: const EdgeInsets.only(top: 6), color: rule.withValues(alpha: f == 0 ? 0.9 : 0.4))),
                     ]),
                   ),
+                if (maxTotal == 0)
+                  Positioned(left: axis, right: 0, top: head, height: area, child: Center(child: Text('No patches in this period', style: s(size: 11, color: muted)))),
+                Positioned.fill(
+                  left: axis,
+                  child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                    for (var i = 0; i < b.bars.length; i++)
+                      Expanded(
+                        child: Tooltip(
+                          message: '${b.bars[i].$1}: ${b.bars[i].$2 + b.bars[i].$3} (${b.bars[i].$2} ${b.ownLabel}, ${b.bars[i].$3} ${b.adminLabel})',
+                          child: LayoutBuilder(builder: (context, c) {
+                            final w = (c.maxWidth - 14).clamp(2.0, 36.0);
+                            final o = b.bars[i].$2, a = b.bars[i].$3;
+                            final plot = b.bars.length <= 14 ? area - 6 : area;
+                            return Column(children: [
+                              const SizedBox(height: head),
+                              SizedBox(
+                                height: area,
+                                child: Stack(alignment: Alignment.bottomCenter, children: [
+                                  Container(
+                                    width: w,
+                                    decoration: BoxDecoration(color: rule.withValues(alpha: 0.15), borderRadius: const BorderRadius.vertical(top: Radius.circular(4))),
+                                  ),
+                                  OverflowBox(
+                                    maxHeight: area + head,
+                                    alignment: Alignment.bottomCenter,
+                                    child: Column(mainAxisAlignment: MainAxisAlignment.end, mainAxisSize: MainAxisSize.min, children: [
+                                      if (b.bars.length <= 14 && o + a > 0) Padding(padding: const EdgeInsets.only(bottom: 2), child: Text('${o + a}', style: s(size: 10, bold: true))),
+                                      if (b.bars.length <= 14)
+                                        Bar3D(width: w + 5, depth: 6, segments: [if (o > 0) (o / top * plot, own), if (a > 0) (a / top * plot, admin)])
+                                      else ...[
+                                        if (a > 0)
+                                          Container(width: w, height: a / top * area, decoration: const BoxDecoration(color: admin, borderRadius: BorderRadius.vertical(top: Radius.circular(4)))),
+                                        if (o > 0)
+                                          Container(
+                                            width: w,
+                                            height: o / top * area,
+                                            decoration: BoxDecoration(color: own, borderRadius: BorderRadius.vertical(top: Radius.circular(a > 0 ? 0 : 4))),
+                                          ),
+                                      ],
+                                    ]),
+                                  ),
+                                ]),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(i % every == 0 ? b.bars[i].$1 : '', maxLines: 1, overflow: TextOverflow.clip, style: s(size: 10, color: muted)),
+                            ]);
+                          }),
+                        ),
+                      ),
+                  ]),
                 ),
-              ),
-          ]),
+              ]),
+            ),
+          ),
         ),
-        Row(children: [
-          for (var i = 0; i < b.bars.length; i++)
-            Expanded(child: Text(i % every == 0 ? b.bars[i].$1 : '', textAlign: TextAlign.center, maxLines: 1, overflow: TextOverflow.clip, style: s(size: 10, color: muted))),
-        ]),
       ]),
     );
   }
@@ -293,8 +347,9 @@ class _LinePainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     const left = 36.0;
     const bottom = 18.0;
-    const top = 8.0;
-    final w = size.width - left - 8;
+    const top = 14.0;
+    const depth = 5.0; // the ribbon's 3D offset, up and to the right
+    final w = size.width - left - 8 - depth;
     final h = size.height - bottom - top;
     final values = line.values;
     if (values.length < 2) return;
@@ -330,10 +385,44 @@ class _LinePainter extends CustomPainter {
       }
     }
 
+    // 3D: the area behind the line is pushed up and to the right, and each stretch of the line is joined to it as a lit ribbon.
+    final floor = y(lo);
+    final back = Path()..moveTo(x(0) + depth, floor - depth);
+    for (var i = 0; i < values.length; i++) {
+      back.lineTo(x(i) + depth, y(values[i]) - depth);
+    }
+    back
+      ..lineTo(x(values.length - 1) + depth, floor - depth)
+      ..close();
+    canvas.drawPath(back, Paint()..color = ReportPreview.own.withValues(alpha: 0.10));
+    for (var i = 0; i < values.length - 1; i++) {
+      canvas.drawPath(
+        Path()
+          ..moveTo(x(i), y(values[i]))
+          ..lineTo(x(i + 1), y(values[i + 1]))
+          ..lineTo(x(i + 1) + depth, y(values[i + 1]) - depth)
+          ..lineTo(x(i) + depth, y(values[i]) - depth)
+          ..close(),
+        Paint()..color = ReportPreview.own.withValues(alpha: 0.38),
+      );
+    }
     final path = Path()..moveTo(x(0), y(values[0]));
     for (var i = 1; i < values.length; i++) {
       path.lineTo(x(i), y(values[i]));
     }
+    final fill = Path.from(path)
+      ..lineTo(x(values.length - 1), floor)
+      ..lineTo(x(0), floor)
+      ..close();
+    canvas.drawPath(
+      fill,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [ReportPreview.own.withValues(alpha: 0.28), ReportPreview.own.withValues(alpha: 0.02)],
+        ).createShader(Rect.fromLTWH(left, top, w, h)),
+    );
     canvas.drawPath(
       path,
       Paint()

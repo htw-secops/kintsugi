@@ -1,3 +1,4 @@
+import 'bar_3d.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -734,51 +735,123 @@ class _Bars extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = context.palette;
     final max = bars.fold<int>(0, (m, b) => b.$2 + b.$3 > m ? b.$2 + b.$3 : m);
-    const area = 120.0;
+    // The scale tops out at the tallest bar; with nothing to draw it is 4, so the grid still reads.
+    final top = max == 0 ? 4 : max;
+    const area = 170.0, head = 22.0, foot = 26.0, axis = 34.0;
+    final small = TextStyle(fontSize: 10, color: palette.muted);
 
-    return SizedBox(
-      height: area + 48,
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          for (var i = 0; i < bars.length; i++)
-            Expanded(
-              // The label is inside the tappable column, so a month is chosen by its name as well as
-              // by its bar: a bar of height zero would otherwise have nothing to click.
-              child: InkWell(
-                onTap: onTap == null ? null : () => onTap!(i),
-                child: Container(
-                  margin: const EdgeInsets.symmetric(horizontal: 2),
-                  decoration: selected == i
-                      ? BoxDecoration(border: Border.all(color: palette.action), color: palette.action.withValues(alpha: 0.08))
-                      : null,
-                  child: Column(
-                    children: [
+    Widget bar(int i, double w, double h, Color c, {required bool roundTop}) => Container(
+          width: w,
+          height: h,
+          decoration: BoxDecoration(color: c, borderRadius: BorderRadius.vertical(top: Radius.circular(roundTop ? 5 : 0))),
+        );
+
+    // A few months must not stretch into slabs: a slot is at most 96 wide and the group sits left; many bars share the width.
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: axis + bars.length * 96.0),
+        child: SizedBox(
+          height: head + area + foot,
+          child: Stack(
+            children: [
+              // Grid: the scale's top, half and zero.
+              for (final f in const [0.0, 0.5, 1.0])
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  top: head + area * (1 - f) - 6,
+                  child: Row(children: [
+                    SizedBox(width: axis - 6, child: Text(f == 0 ? '0' : '${(top * f).round()}', textAlign: TextAlign.right, style: small)),
+                    const SizedBox(width: 6),
+                    Expanded(child: Container(height: 1, margin: const EdgeInsets.only(top: 6), color: palette.border.withValues(alpha: f == 0 ? 0.9 : 0.4))),
+                  ]),
+                ),
+              if (max == 0)
+                Positioned(
+                  left: axis,
+                  right: 0,
+                  top: head,
+                  height: area,
+                  child: Center(child: Text('No patches in this period', style: TextStyle(fontSize: 12, color: palette.muted))),
+                ),
+              Positioned.fill(
+                left: axis,
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (var i = 0; i < bars.length; i++)
                       Expanded(
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.end,
-                          children: [
-                            if (bars.length <= 14) Text('${bars[i].$2 + bars[i].$3}', style: const TextStyle(fontSize: 11)),
-                            if (max > 0 && bars[i].$3 > 0) Container(height: bars[i].$3 / max * area, color: palette.amber),
-                            if (max > 0 && bars[i].$2 > 0) Container(height: bars[i].$2 / max * area, color: palette.action),
-                            if (max == 0 || bars[i].$2 + bars[i].$3 == 0) Container(height: 1, color: palette.border),
-                          ],
+                        // The label is inside the tappable column, so a month is chosen by its name as well as
+                        // by its bar: a bar of height zero would otherwise have nothing to click.
+                        child: InkWell(
+                          onTap: onTap == null ? null : () => onTap!(i),
+                          child: Container(
+                            margin: const EdgeInsets.symmetric(horizontal: 2),
+                            decoration: selected == i ? BoxDecoration(borderRadius: BorderRadius.circular(6), color: palette.action.withValues(alpha: 0.10)) : null,
+                            child: LayoutBuilder(builder: (context, c) {
+                              final w = (c.maxWidth - 16).clamp(3.0, 44.0);
+                              final own = bars[i].$2, admin = bars[i].$3;
+                              // A 3D box adds its depth on top, so its front stops that much short of the scale's top.
+                              final plot = bars.length <= 14 ? area - 7 : area;
+                              return Column(children: [
+                                const SizedBox(height: head),
+                                SizedBox(
+                                  height: area,
+                                  child: Stack(alignment: Alignment.bottomCenter, children: [
+                                    // The faint full-height track shows where a bar could reach.
+                                    Container(
+                                      width: w,
+                                      decoration: BoxDecoration(
+                                        color: palette.border.withValues(alpha: 0.07),
+                                        borderRadius: const BorderRadius.vertical(top: Radius.circular(5)),
+                                      ),
+                                    ),
+                                    // The label rises above the plot into the head, so it may overflow the area by design.
+                                    OverflowBox(
+                                      maxHeight: area + head,
+                                      alignment: Alignment.bottomCenter,
+                                      child: Column(mainAxisAlignment: MainAxisAlignment.end, mainAxisSize: MainAxisSize.min, children: [
+                                        if (bars.length <= 14 && own + admin > 0)
+                                          Padding(
+                                            padding: const EdgeInsets.only(bottom: 3),
+                                            child: Text('${own + admin}', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700)),
+                                          ),
+                                        // A few bars carry the trend, so they get depth; a long run of days stays flat to be readable.
+                                        if (bars.length <= 14)
+                                          Bar3D(
+                                            width: w + 6,
+                                            segments: [
+                                              if (own > 0) (own / top * plot, palette.action),
+                                              if (admin > 0) (admin / top * plot, palette.amber),
+                                            ],
+                                          )
+                                        else ...[
+                                          if (admin > 0) bar(i, w, admin / top * area, palette.amber, roundTop: true),
+                                          if (own > 0) bar(i, w, own / top * area, palette.action, roundTop: admin == 0),
+                                        ],
+                                      ]),
+                                    ),
+                                  ]),
+                                ),
+                                const SizedBox(height: 6),
+                                Text(
+                                  bars.length > 14 && i % 5 != 0 ? '' : bars[i].$1,
+                                  overflow: TextOverflow.clip,
+                                  maxLines: 1,
+                                  style: TextStyle(fontSize: 11, fontWeight: selected == i ? FontWeight.w700 : FontWeight.w400, color: selected == i ? palette.action : palette.muted),
+                                ),
+                              ]);
+                            }),
+                          ),
                         ),
                       ),
-                      const SizedBox(height: 4),
-                      Text(
-                        bars.length > 14 && i % 5 != 0 ? '' : bars[i].$1,
-                        overflow: TextOverflow.clip,
-                        maxLines: 1,
-                        style: TextStyle(fontSize: 11, color: selected == i ? palette.action : palette.muted),
-                      ),
-                      const SizedBox(height: 4),
-                    ],
-                  ),
+                  ],
                 ),
               ),
-            ),
-        ],
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -834,6 +907,10 @@ class _MonthsChart extends StatelessWidget {
                 selected: months.indexWhere((m) => m.month == selected),
                 onTap: (i) => onSelect(months[i].month),
               ),
+              if (monthsRead(months) case final read?) ...[
+                const SizedBox(height: 8),
+                Text(read, style: const TextStyle(fontWeight: FontWeight.w700)),
+              ],
               if (selected != null) ...[
                 const SizedBox(height: 8),
                 HintText('Showing ${monthLabel(selected!)} below.'),
@@ -865,7 +942,11 @@ class _DailyChart extends StatelessWidget {
             const SizedBox(height: 6),
             const _Legend(),
             const SizedBox(height: 8),
-            _Bars(bars: [for (final b in data.buckets) (fmt.format(b.startUtc), b.own, b.admin)]),
+            // A period with no patches would draw a row of empty slots that says nothing, so it says so in words.
+            if (data.buckets.every((b) => b.own + b.admin == 0))
+              const HintText('No patches landed in this period.')
+            else
+              _Bars(bars: [for (final b in data.buckets) (fmt.format(b.startUtc), b.own, b.admin)]),
           ],
         ),
       ),

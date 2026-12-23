@@ -475,16 +475,23 @@ ReportDocument buildAutonomyReport(
 
   if (options.chart) {
     final daily = data.buckets.length > 1;
+    final read = monthsRead(data.months);
+    // A period with no patches would draw a row of empty slots that says nothing, so it says so in words instead.
+    final none = data.buckets.every((b) => b.own + b.admin == 0);
     sections.add(ReportSection('Patches over time', [
-      ReportColumns(
-        'Patches per ${daily ? 'day' : 'period'}',
-        [for (final b in data.buckets) (DateFormat(data.buckets.length <= 7 ? 'E' : 'd').format(b.startUtc), b.own, b.admin)],
-      ),
+      if (!none)
+        ReportColumns(
+          'Patches per ${daily ? 'day' : 'period'}',
+          [for (final b in data.buckets) (DateFormat(data.buckets.length <= 7 ? 'E' : 'd').format(b.startUtc), b.own, b.admin)],
+        ),
       ReportText(
-        '${NumberFormat.decimalPattern().format(data.patches.total)} patches in the period, '
-        '${NumberFormat.decimalPattern().format(data.patches.adminStarted)} started by an administrator.',
+        none
+            ? 'No patches landed in this period.'
+            : '${NumberFormat.decimalPattern().format(data.patches.total)} patches in the period, '
+                '${NumberFormat.decimalPattern().format(data.patches.adminStarted)} started by an administrator.',
         muted: true,
       ),
+      if (read != null) ReportText(read, bold: true),
       if (data.months.length > 1)
         ReportColumns('Patches per month', [for (final m in data.months) (monthShort(m.month), m.own, m.admin)]),
     ]));

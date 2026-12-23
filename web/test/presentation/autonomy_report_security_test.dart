@@ -4,6 +4,7 @@ import 'package:kintsugi_web/data/models/autonomy_mapper.dart';
 import 'package:kintsugi_web/domain/entities/autonomy.dart';
 import 'package:kintsugi_web/domain/entities/exposed_application.dart';
 import 'package:kintsugi_web/domain/entities/kev_coverage.dart';
+import 'package:kintsugi_web/presentation/autonomy/autonomy_model.dart';
 import 'package:kintsugi_web/presentation/autonomy/autonomy_pdf.dart';
 import 'package:kintsugi_web/presentation/autonomy/autonomy_report.dart';
 import 'package:kintsugi_web/presentation/autonomy/report_preview.dart';
@@ -381,5 +382,15 @@ void main() {
 
     expect(tester.takeException(), isNull);
     expect(find.text('Devices with an open KEV, per day'), findsOneWidget);
+  });
+
+  test('the months read says how the last month compares, and nothing with fewer than two', () {
+    AutonomyMonth m(String month, int own, int admin) => AutonomyMonth(month: month, own: own, admin: admin);
+
+    expect(monthsRead([m('2026-11', 5, 0)]), isNull);
+    expect(monthsRead([m('2026-10', 123, 0), m('2026-11', 25, 5)]), 'November 2026: 30 patches (down 76%) against 123 in October 2026.');
+    expect(monthsRead([m('2026-10', 10, 0), m('2026-11', 15, 0)]), 'November 2026: 15 patches (up 50%) against 10 in October 2026.');
+    expect(monthsRead([m('2026-10', 10, 0), m('2026-11', 10, 0)]), 'November 2026: 10 patches against 10 in October 2026.');
+    expect(monthsRead([m('2026-10', 0, 0), m('2026-11', 4, 0)]), 'November 2026: 4 patches against 0 in October 2026.');
   });
 }

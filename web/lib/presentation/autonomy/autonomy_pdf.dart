@@ -15,7 +15,7 @@ abstract final class ReportColors {
   static const muted = PdfColor.fromInt(0xFF5D7280);
   static const accent = PdfColor.fromInt(0xFF0B3A4A);
   static const rule = PdfColor.fromInt(0xFF9FB4BF);
-  static const own = PdfColor.fromInt(0xFF0891B2);
+  static const own = PdfColor.fromInt(0xFF1F6FA8);
   static const admin = PdfColor.fromInt(0xFFB26B00);
   static const red = PdfColor.fromInt(0xFFC0183F);
   static const amber = PdfColor.fromInt(0xFFB26B00);
@@ -82,8 +82,49 @@ Future<Uint8List> reportToPdf(ReportDocument report) async {
     );
   }
 
+  /// The months as upright boxes, like the screen's: the front in the colour, a darker side and a lighter top.
+  pw.Widget box3d(double width, List<(double, PdfColor)> segments) {
+    const d = 5.0;
+    final sum = segments.fold<double>(0, (a, x) => a + x.$1);
+    if (sum <= 0) return pw.SizedBox(width: width, height: 0.5);
+    PdfColor darker(PdfColor c) => PdfColor(c.red * 0.72, c.green * 0.72, c.blue * 0.72);
+    PdfColor lighter(PdfColor c) => PdfColor(c.red + (1 - c.red) * 0.25, c.green + (1 - c.green) * 0.25, c.blue + (1 - c.blue) * 0.25);
+    return pw.CustomPaint(
+      size: PdfPoint(width, sum + d),
+      painter: (canvas, size) {
+        final fw = width - d;
+        var y = 0.0;
+        PdfColor? last;
+        for (final (h, c) in segments) {
+          if (h <= 0) continue;
+          canvas
+            ..setFillColor(c)
+            ..drawRect(0, y, fw, h)
+            ..fillPath()
+            ..setFillColor(darker(c))
+            ..moveTo(fw, y)
+            ..lineTo(width, y + d)
+            ..lineTo(width, y + h + d)
+            ..lineTo(fw, y + h)
+            ..closePath()
+            ..fillPath();
+          y += h;
+          last = c;
+        }
+        canvas
+          ..setFillColor(lighter(last!))
+          ..moveTo(0, y)
+          ..lineTo(d, y + d)
+          ..lineTo(width, y + d)
+          ..lineTo(fw, y)
+          ..closePath()
+          ..fillPath();
+      },
+    );
+  }
+
   pw.Widget columns(ReportColumns b) {
-    const height = 90.0;
+    const height = 120.0;
     final maxTotal = b.bars.fold<int>(1, (m, x) => math.max(m, x.$2 + x.$3));
     final labelEvery = b.bars.length <= 14 ? 1 : (b.bars.length / 8).ceil();
 
@@ -99,6 +140,11 @@ Future<Uint8List> reportToPdf(ReportDocument report) async {
           pw.Text(' ${pdfSafe(b.adminLabel)}', style: style(size: 7.5, color: ReportColors.muted)),
         ]),
         pw.SizedBox(height: 4),
+        pw.Align(
+          alignment: pw.Alignment.centerLeft,
+          child: pw.SizedBox(
+            width: math.min(b.bars.length * 56.0, 500),
+            child: pw.Column(children: [
         pw.SizedBox(
           height: height + 12,
           child: pw.Row(crossAxisAlignment: pw.CrossAxisAlignment.end, children: [
@@ -108,8 +154,17 @@ Future<Uint8List> reportToPdf(ReportDocument report) async {
                   padding: const pw.EdgeInsets.symmetric(horizontal: 1),
                   child: pw.Column(mainAxisAlignment: pw.MainAxisAlignment.end, children: [
                     if (b.bars.length <= 14) pw.Text('${bar.$2 + bar.$3}', style: style(size: 6.5)),
-                    if (bar.$3 > 0) pw.Container(height: bar.$3 / maxTotal * height, color: ReportColors.admin),
-                    pw.Container(height: math.max(0.5, bar.$2 / maxTotal * height), color: ReportColors.own),
+                    if (b.bars.length <= 14)
+                      box3d(26, [(bar.$2 / maxTotal * (height - 5), ReportColors.own), (bar.$3 / maxTotal * (height - 5), ReportColors.admin)])
+                    else ...[
+                      if (bar.$3 > 0)
+                        pw.Container(
+                          width: 28,
+                          height: bar.$3 / maxTotal * height,
+                          decoration: const pw.BoxDecoration(color: ReportColors.admin, borderRadius: pw.BorderRadius.vertical(top: pw.Radius.circular(2))),
+                        ),
+                      pw.Container(width: 28, height: math.max(0.5, bar.$2 / maxTotal * height), color: ReportColors.own),
+                    ],
                   ]),
                 ),
               ),
@@ -125,6 +180,9 @@ Future<Uint8List> reportToPdf(ReportDocument report) async {
               ),
             ),
         ]),
+            ]),
+          ),
+        ),
       ]),
     );
   }
@@ -185,6 +243,9 @@ Future<Uint8List> reportToPdf(ReportDocument report) async {
               pw.LineDataSet<pw.PointChartValue>(
                 data: [for (var i = 0; i <= last; i++) pw.PointChartValue(i.toDouble(), b.values[i])],
                 color: ReportColors.own,
+                drawSurface: true,
+                surfaceColor: ReportColors.own,
+                surfaceOpacity: 0.15,
                 drawPoints: b.values.length <= 14,
               ),
               if (b.target != null)
