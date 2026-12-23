@@ -161,6 +161,7 @@ public class GetHostsQueryHandler : IRequestHandler<GetHostsQuery, IReadOnlyList
                     CrowdStrikeReason = crowdStrike?.Reason,
                     // Empty for a server, as for numbers 3 to 5 of the Coverage panel: servers are VMs Snipe-IT does not hold, so "Not in Snipe-IT" would be noise.
                     Snipe = coverageContext.SnipePulledUtc is null || host.Role != HostRole.EndUserDevice ? null : HostSnipeDto.From(coverageContext.SnipeFor(host), snipeUrl, coverageContext.SnipePulledUtc.Value),
+                    Membership = coverageContext.SnipePulledUtc is null ? null : FleetMembershipRules.Word(FleetMembershipRules.Of(host, coverageContext.SnipeFor(host))),
                     SecurityTools = securityRows[host.Id]
                         .OrderBy(r => r.Provider, StringComparer.Ordinal)
                         .Select(r => new SecurityToolDto(r.Provider, r.Status.ToString().ToLowerInvariant(), r.StatusReason, r.Version, r.CheckedAtUtc, r.LastReportedUtc))

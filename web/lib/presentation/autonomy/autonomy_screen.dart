@@ -35,6 +35,7 @@ import 'autonomy_model.dart';
 import 'autonomy_pdf.dart';
 import 'autonomy_rings.dart';
 import 'autonomy_report.dart';
+import 'autonomy_stock.dart';
 import 'device_health_row.dart';
 import 'device_search.dart';
 import 'report_preview.dart';
@@ -756,7 +757,9 @@ class _Causes extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final ranked = [
-      ...data.causes.where((c) => c.measured).toList()..sort((a, b) => b.deviceDays.compareTo(a.deviceDays)),
+      // IP-1343: "Unassigned, offline and exposed" is its own group at the top: wipe it or patch it is one decision.
+      ...data.causes.where((c) => c.category == 'Exposed'),
+      ...data.causes.where((c) => c.measured && c.category != 'Exposed').toList()..sort((a, b) => b.deviceDays.compareTo(a.deviceDays)),
       ...data.causes.where((c) => !c.measured),
     ];
 
@@ -779,6 +782,7 @@ class _Causes extends StatelessWidget {
                 padding: const EdgeInsets.only(top: 12),
                 child: _CauseCard(cause: cause, open: open == cause.key, onToggle: () => onToggle(cause.key), onPatchNow: () => onPatchNow(cause)),
               ),
+            if (data.stockRetiring.count > 0) Padding(padding: const EdgeInsets.only(top: 12), child: StockRetiringRow(stock: data.stockRetiring)),
           ],
         ),
       ),

@@ -58,6 +58,30 @@ class AutonomyMonth extends Equatable {
   List<Object?> get props => [month, own, admin];
 }
 
+/// IT stock waiting for a wipe or disposal, mirroring `AutonomyStockDto`: [count] is every such PC, [items] the first 200.
+class AutonomyStock extends Equatable {
+  const AutonomyStock({required this.count, required this.items});
+
+  static const none = AutonomyStock(count: 0, items: []);
+
+  final int count;
+  final List<AutonomyStockHost> items;
+
+  @override
+  List<Object?> get props => [count, items];
+}
+
+class AutonomyStockHost extends Equatable {
+  const AutonomyStockHost({required this.hostId, required this.hostname, this.lastSeenUtc});
+
+  final String hostId;
+  final String hostname;
+  final DateTime? lastSeenUtc;
+
+  @override
+  List<Object?> get props => [hostId, hostname, lastSeenUtc];
+}
+
 class AutonomyCause extends Equatable {
   const AutonomyCause({
     required this.key,
@@ -73,11 +97,11 @@ class AutonomyCause extends Equatable {
     required this.patchNowOffline,
   });
 
-  /// Fixed: "disconnected", "restart", "maintenance", "held-battery", "held-disk", "patch-now-unclaimed", "feature-upgrade-retry", or "failure:" plus the cause.
+  /// Fixed: "disconnected", "restart", "maintenance", "held-battery", "held-disk", "patch-now-unclaimed", "feature-upgrade-retry", "stock-ready", "dead-agent", "unassigned-exposed", or "failure:" plus the cause.
   final String key;
   final String title;
 
-  /// "Disconnected", "Restart", "Maintenance" or "Failure".
+  /// "Disconnected", "Restart", "Maintenance", "Failure", "Stock" (IP-1343) or "Exposed" (IP-1343, shown first).
   final String category;
 
   /// False when Kintsugi cannot see this kind, so an empty row is not read as good news.
@@ -322,6 +346,7 @@ class Autonomy extends Equatable {
     required this.events,
     this.deviceHealth = AutonomyDeviceHealth.none,
     this.aiCost,
+    this.stockRetiring = AutonomyStock.none,
   });
 
   final AutonomyPeriod period;
@@ -345,6 +370,9 @@ class Autonomy extends Equatable {
   /// Null from a server that does not report it; the report then leaves its cost section out.
   final AutonomyAiCost? aiCost;
 
+  /// IT stock waiting for a wipe or disposal (IP-1343): in no figure on the page, shown in one collapsed row.
+  final AutonomyStock stockRetiring;
+
   List<AutonomyKpiPoint> historyOf(String kpiId) =>
       kpiHistory.where((h) => h.id == kpiId).expand((h) => h.points).toList();
 
@@ -353,7 +381,7 @@ class Autonomy extends Equatable {
   @override
   List<Object?> get props => [
         period, fromUtc, toUtc, month, historyStartsUtc, hostsWithEvents, totalHosts, devicesDelayed,
-        totalDeviceDays, patches, buckets, months, causes, kpis, kpiHistory, events, deviceHealth, aiCost,
+        totalDeviceDays, patches, buckets, months, causes, kpis, kpiHistory, events, deviceHealth, aiCost, stockRetiring,
       ];
 }
 

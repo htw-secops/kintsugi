@@ -59,9 +59,12 @@ public class ChaseBehindWindowsHostsTests
     private void SetLastSeen(DateTimeOffset at) =>
         typeof(Host).GetProperty(nameof(Host.LastSeenUtc))!.SetValue(_pc, at);
 
+    private readonly List<SnipeItAssetSnapshot> _snipe = [];
+
     private Task<int> Run() =>
         new ChaseBehindWindowsHostsCommandHandler(
-            _hosts.Object, _baselines.Object, _failures.Object, _runs.Object, _collections.Object, _investigations.Object, _events.Object, _unitOfWork.Object)
+            _hosts.Object, _baselines.Object, _failures.Object, _runs.Object, _collections.Object, _investigations.Object, _events.Object, _unitOfWork.Object,
+            CoverageTestSupport.SnipeAssets(_snipe.ToArray()))
             .Handle(new ChaseBehindWindowsHostsCommand(), CancellationToken.None);
 
     private static ForcedPatchRun WindowsRun(DateTimeOffset requested, DateTimeOffset? collected = null)
@@ -137,6 +140,38 @@ public class ChaseBehindWindowsHostsTests
         Assert.Equal(0, await Run());
         Assert.Empty(_added);
         _unitOfWork.Verify(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    // ---- IP-1343: stock
+
+    [Fact]
+    public async Task DueTwoDaysAfterTheBaseline_ReadyStockIsRaisedAtOnce()
+    {
+        _effective = Now.AddDays(-2);
+        _snipe.Add(SnipeItAssetSnapshot.Create(1, "SERIAL", "TAG-1", "Model", "A status", "deployable", false, 12, false, Now));
+
+        Assert.Equal(1, await Run());
+        RaisedOne();
+    }
+
+    [Fact]
+    public async Task DueTwoDaysAfterTheBaseline_RetiringStockAndCheckedOutPcsKeepTheThreeDays()
+    {
+        _effective = Now.AddDays(-2);
+        _snipe.Add(SnipeItAssetSnapshot.Create(1, "SERIAL", "TAG-1", "Model", "A status", "pending", false, 12, false, Now));
+        Assert.Equal(0, await Run());
+
+        _snipe.Clear();
+        _snipe.Add(SnipeItAssetSnapshot.Create(1, "SERIAL", "TAG-1", "Model", "A status", "deployable", false, 12, true, Now));
+        Assert.Equal(0, await Run());
+    }
+
+    [Fact]
+    public async Task RetiringStock_IsChasedLikeAnyPcOnceItIsPastTheThreeDays()
+    {
+        _snipe.Add(SnipeItAssetSnapshot.Create(1, "SERIAL", "TAG-1", "Model", "A status", "archived", false, 12, false, Now));
+
+        Assert.Equal(1, await Run());
     }
 
     [Fact]

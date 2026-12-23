@@ -105,6 +105,7 @@ class FleetCoverage extends Equatable {
     this.notInSnipe = const CoverageList(),
     this.retiredButOnline = const CoverageList(),
     this.deployedNotInKintsugi = const CoverageList(),
+    this.onlineInCrowdStrikeSilentInKintsugi = const CoverageList(),
   });
 
   final bool crowdStrikeAvailable;
@@ -115,6 +116,10 @@ class FleetCoverage extends Equatable {
   final CoverageList<CoverageHost> notInSnipe;
   final CoverageList<CoverageRetiredHost> retiredButOnline;
   final CoverageList<CoverageSnipeAsset> deployedNotInKintsugi;
+
+  /// IP-1343: hosts CrowdStrike saw in the last day, 24 hours or more after they last checked in to Kintsugi: the agent is not
+  /// reaching the server. The sixth number; empty (and "—") with [crowdStrikeAvailable] false.
+  final CoverageList<CoverageHost> onlineInCrowdStrikeSilentInKintsugi;
 
   bool get snipeAvailable => snipePulledUtc != null;
 
@@ -128,5 +133,6 @@ class FleetCoverage extends Equatable {
         notInSnipe,
         retiredButOnline,
         deployedNotInKintsugi,
+        onlineInCrowdStrikeSilentInKintsugi,
       ];
 }

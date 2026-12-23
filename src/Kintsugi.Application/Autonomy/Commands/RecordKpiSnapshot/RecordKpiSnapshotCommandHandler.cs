@@ -15,6 +15,7 @@ public class RecordKpiSnapshotCommandHandler : IRequestHandler<RecordKpiSnapshot
     private readonly IHostEventRepository _events;
     private readonly IKpiSnapshotRepository _snapshots;
     private readonly IUnitOfWork _unitOfWork;
+    private readonly FleetHygieneReader? _hygieneReader;
 
     public RecordKpiSnapshotCommandHandler(
         IHostRepository hosts,
@@ -25,8 +26,10 @@ public class RecordKpiSnapshotCommandHandler : IRequestHandler<RecordKpiSnapshot
         IWindowsPatchBaselineRepository baselines,
         IHostEventRepository events,
         IKpiSnapshotRepository snapshots,
-        IUnitOfWork unitOfWork)
+        IUnitOfWork unitOfWork,
+        FleetHygieneReader? hygieneReader = null)
     {
+        _hygieneReader = hygieneReader;
         _hosts = hosts;
         _failures = failures;
         _upgradePaths = upgradePaths;
@@ -47,7 +50,7 @@ public class RecordKpiSnapshotCommandHandler : IRequestHandler<RecordKpiSnapshot
             return 0;
         }
 
-        var inputs = await AutonomyInputs.LoadAsync(_hosts, _failures, _upgradePaths, _downloads, _forcedRuns, _baselines, cancellationToken, _events);
+        var inputs = await AutonomyInputs.LoadAsync(_hosts, _failures, _upgradePaths, _downloads, _forcedRuns, _baselines, cancellationToken, _events, hygieneReader: _hygieneReader);
         if (inputs.Hosts.Count == 0)
         {
             return 0;

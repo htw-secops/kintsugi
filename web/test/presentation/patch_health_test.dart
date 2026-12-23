@@ -21,6 +21,7 @@ HostSummary _host(
   HostStatus status = HostStatus.online,
   bool? osUpdate,
   int appUpdates = 0,
+  String membership = 'inUse',
 }) =>
     HostSummary(
       id: id,
@@ -37,6 +38,7 @@ HostSummary _host(
       unpatchedCveCount: 0,
       patchedCveCount: 0,
       removalRequested: false,
+      membership: membership,
     );
 
 PatchFailure _failure(
@@ -237,6 +239,17 @@ void main() {
 
       expect(items.map((i) => i.hostname), ['asleep']);
       expect(items.single.kind, HealthKind.offline);
+    });
+
+    test('IT stock waiting for a wipe or disposal is left out of the fleet and the rows; ready stock is not (IP-1343)', () {
+      final hosts = [
+        _host('h1', 'wipe-me', status: HostStatus.offline, osUpdate: true, membership: 'stockRetiring'),
+        _host('h2', 'ready', status: HostStatus.offline, osUpdate: true, membership: 'stockReady'),
+        _host('h3', 'mine', status: HostStatus.offline, osUpdate: true),
+      ];
+
+      expect(endUserDevices(hosts).map((h) => h.hostname), ['ready', 'mine']);
+      expect(buildHealthItems(failures: const [], hosts: hosts).map((i) => i.hostname), ['ready', 'mine']);
     });
 
     test('a host already listed for an OS failure is not listed again as offline', () {

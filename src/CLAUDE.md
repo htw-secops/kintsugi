@@ -4164,3 +4164,35 @@ filter" fields (the existing Security agents filter is still the device view's),
 **Two things for after deploy** (both gated): Settings > CrowdStrike must still be filled in and **Enabled** (#428 may have left it
 off) with the API client holding "Hosts: Read"; and the first pull and next Snipe sync should be compared with a manual count in the
 Falcon console, because the source is unconfirmed against a live tenant.
+
+## Fleet hygiene: IT stock, dead agents and unassigned devices (IP-1343)
+
+Compliance counts and "who to chase" lists hold only devices someone uses. Four rules, all read from the Coverage snapshots
+(`snipe_it_assets`, `falcon_devices`), all **read-only**, no Workspace read.
+
+- **Membership** (`FleetMembershipRules.Of(host, SnipeMatchResult)`, pure): `InUse` (checked out, or a server), `StockReady`
+  (status *type* deployable, not archived, not checked out), `StockRetiring` (type pending, archived or undeployable, or the asset
+  archived; not checked out), `Unknown` (no snapshot, not in Snipe-IT, duplicate). **The label text is never read**: it is the
+  administrator's to name, and this is a public repo. A checked-out asset is `InUse` whatever its status. `HostDto.Membership` carries
+  the word to the browser (null before the first sync, read as in use).
+- **Retiring stock is in no figure.** `AutonomyInputs.LoadAsync` (given a `FleetHygieneReader`) drops `StockRetiring` hosts from `Hosts`,
+  so the headline numbers, the KPI snapshots, every cause list and Patch now by cause leave them out; `AutonomyInputs.RetiringStock`
+  and `AutonomyDto.StockRetiring` (count plus the first 200) feed the one collapsed row. The Horizon compliance feed
+  (`GetHorizonComplianceQueryHandler`) drops them too; Horizon's *fleet* feed (a separate reader) is unchanged. They are still patched if
+  they check in: `ChaseBehindWindowsHostsCommand` treats them like any PC.
+- **Ready stock stays counted** and, when not up to date (an OS or application update waiting, or behind its baseline), is in cause
+  `stock-ready` ("In stock: patch before it is issued", category `Stock`). The chase raises its DUE Patch now **at once**, without the
+  three-day wait (`ChaseBehindWindowsHostsCommand`, optional `ISnipeItAssetSnapshotRepository`).
+- **Stock never reaches a "call the user" list.** Any `StockReady`/`StockRetiring` host is left out of `disconnected` (and of `dead-agent`).
+  An `Unknown` host is *not* treated as stock, because without a Snipe-IT snapshot every host would vanish from those lists.
+- **`dead-agent`** (category `Disconnected`, ranked above `disconnected`): CrowdStrike saw the device in the last 24 hours and 24 hours or
+  more after the host last checked in (`FleetHygiene.IsDeadAgent`, shared with the sixth Coverage number
+  `OnlineInCrowdStrikeSilentInKintsugi`). #499's `notSeen` is the opposite direction (CrowdStrike silent), so nothing covered this. A
+  host in `dead-agent` or `unassigned-exposed` is not also listed under `disconnected` (one cause per host, the first that applies).
+- **`unassigned-exposed`** (category `Exposed`, first in the list, its own group in the UI): membership not `InUse` (a Snipe-IT snapshot
+  must exist), last check-in more than 7 days ago, and a KEV exposure (`host_kev_exposures`) or more than 1,000 unpatched CVE matches
+  (the Hosts list's own count). Retiring stock is listed here, though in no other cause: "wipe it or patch it" is one decision.
+  `FleetHygieneReader` reads exposure only for hosts that could qualify.
+
+`AutonomyCauseAnalyzer.Analyze` takes the inputs as one optional last parameter, `hygiene`, so open pieces merge cleanly: call it by name.
+

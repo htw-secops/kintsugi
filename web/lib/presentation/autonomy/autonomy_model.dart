@@ -35,6 +35,9 @@ String howItSlows(AutonomyCause cause) => switch (cause.category) {
           'and starts the moment it checks in.',
       'Restart' => 'The patch is not in effect until the device restarts, so it still counts as exposed even '
           'though the install succeeded.',
+      'Exposed' => 'Nobody is using these devices, so nobody notices they are behind, and they are off, so nothing can be tried. '
+          'They are the most exposed devices that no one is chasing.',
+      'Stock' => 'The device is ready to be issued but is not up to date, so it would go to a person already behind.',
       'Maintenance' => 'Kintsugi gives these devices no patch work and refuses Patch now until maintenance ends, so '
           'nothing lands on them while it lasts. Operating-system updates, baselines and agent updates still run.',
       _ => 'It fails on every cycle, so each retry costs time and the update does not land until the cause is '
@@ -46,6 +49,8 @@ String fixFor(AutonomyCause cause) =>
     cause.suggestedFix ??
     switch (cause.category) {
       'Disconnected' => 'Nothing to repair. Ask owners of devices offline for a long time to reconnect.',
+      'Exposed' => 'Decide once for each: wipe or dispose of it, or switch it on so it patches.',
+      'Stock' => 'Switch it on and let it patch before it is issued.',
       'Restart' => 'Ask the person to restart. A shorter delay budget in the Patching Policy forces a postponed restart sooner.',
       _ => 'Open Failed Updates and read the error.',
     };

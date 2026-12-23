@@ -61,6 +61,13 @@ FleetCoverage _full() => fleetCoverageFromJson({
           {'hostId': 'h2', 'hostname': 'PC-0002', 'serial': 'SERIAL0002', 'snipeStatus': 'Retired', 'assetTag': 'TAG-2', 'link': 'https://snipe.example.com/hardware/2'},
         ],
       },
+      'onlineInCrowdStrikeSilentInKintsugi': {
+        'count': 1,
+        'truncated': false,
+        'items': [
+          {'hostId': 'h4', 'hostname': 'PC-0004', 'serial': 'SERIAL0004', 'platform': 'Windows', 'word': 'deadAgent', 'reason': "Seen by CrowdStrike 20 minutes ago, last checked in to Kintsugi 3 days ago: the agent isn't reaching the server."},
+        ],
+      },
       'deployedNotInKintsugi': {
         'count': 1,
         'truncated': false,
@@ -99,12 +106,13 @@ void main() {
     await tester.pump();
   }
 
-  testWidgets('shows five tiles, each with its number', (tester) async {
+  testWidgets('shows six tiles, each with its number', (tester) async {
     await pump(tester, _Repo(_full()));
 
-    for (var i = 0; i < 5; i++) {
+    for (var i = 0; i < 6; i++) {
       expect(find.byKey(Key('coverage-tile-$i')), findsOneWidget);
     }
+    expect(find.text('ONLINE IN CROWDSTRIKE, SILENT IN KINTSUGI'), findsOneWidget);
     expect(find.text('IN CROWDSTRIKE, NOT IN KINTSUGI'), findsOneWidget);
     expect(find.text('IN KINTSUGI, NOT IN CROWDSTRIKE'), findsOneWidget);
     expect(find.text('NOT IN SNIPE-IT'), findsOneWidget);
@@ -118,8 +126,8 @@ void main() {
   testWidgets('with no CrowdStrike view or Snipe-IT read, a tile shows a dash and the hint, and does not open', (tester) async {
     await pump(tester, _Repo(const FleetCoverage(crowdStrikeAvailable: false)));
 
-    expect(find.text('—'), findsNWidgets(5));
-    expect(find.text('CrowdStrike device list not read yet: Settings > CrowdStrike'), findsNWidgets(2));
+    expect(find.text('—'), findsNWidgets(6));
+    expect(find.text('CrowdStrike device list not read yet: Settings > CrowdStrike'), findsNWidgets(3));
     expect(find.text('Snipe-IT not read yet: Settings > Snipe-IT'), findsNWidgets(3));
     await tester.tap(find.byKey(const Key('coverage-tile-0')));
     await tester.pump();
@@ -192,5 +200,16 @@ void main() {
 
     expect(find.text('boom'), findsOneWidget);
     expect(find.byKey(const Key('coverage-tile-0')), findsNothing);
+  });
+
+  testWidgets('the sixth tile opens the hosts whose agent is silent, with the reason', (tester) async {
+    await pump(tester, _Repo(_full()));
+
+    await tester.tap(find.byKey(const Key('coverage-tile-5')));
+    await tester.pump();
+
+    expect(find.byKey(const Key('coverage-list-5')), findsOneWidget);
+    expect(find.text('PC-0004'), findsOneWidget);
+    expect(find.textContaining("the agent isn't reaching the server"), findsOneWidget);
   });
 }

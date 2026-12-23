@@ -86,7 +86,14 @@ public record AutonomyDto(
     IReadOnlyList<AutonomyKpiHistoryDto> KpiHistory,
     AutonomyDeviceHealthDto DeviceHealth,
     IReadOnlyList<AutonomyEventDto> Events,
-    AutonomyAiCostDto? AiCost = null);
+    AutonomyAiCostDto? AiCost = null,
+    AutonomyStockDto? StockRetiring = null);
+
+/// <summary>IT stock waiting for a wipe or disposal (IP-1343): <paramref name="Count"/> is every such PC, <paramref name="Items"/> the first
+/// <see cref="GetAutonomyQueryHandlerLimits.StockRows"/>. Not in any other figure on the page.</summary>
+public record AutonomyStockDto(int Count, IReadOnlyList<AutonomyStockHostDto> Items);
+
+public record AutonomyStockHostDto(Guid HostId, string Hostname, DateTimeOffset? LastSeenUtc);
 
 /// <summary>What the AI cost over the report's period, small enough for one report section.</summary>
 /// <param name="TotalUsd">Estimated cost of every AI call in the period (see <c>AiUsageRecord</c>).</param>
@@ -113,4 +120,5 @@ public record AutonomyPatchNowResult(int Started, int QueuedOffline, IReadOnlyLi
 public static class GetAutonomyQueryHandlerLimits
 {
     public const int HealthRows = 25;
+    public const int StockRows = 200;
 }

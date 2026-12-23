@@ -15,7 +15,7 @@ import '../../domain/entities/fleet_coverage.dart';
 import '../../domain/usecases/autonomy_usecases.dart';
 import '../hosts/hosts_format.dart';
 
-/// The Autonomy page's "Coverage: CrowdStrike and Snipe-IT" panel (IP-1320): five numbers, and the devices behind each one.
+/// The Autonomy page's "Coverage: CrowdStrike and Snipe-IT" panel (IP-1320): six numbers, and the devices behind each one (the sixth, IP-1343, is the dead agent: online in CrowdStrike, silent in Kintsugi).
 ///
 /// It loads itself, in a request of its own after the page, so a slow Snipe-IT or CrowdStrike read never holds up the patching
 /// figures. **It counts servers in the two CrowdStrike numbers**, unlike the rest of this page (IP-1129): "all devices should be in
@@ -32,7 +32,7 @@ class _CoveragePanelState extends State<CoveragePanel> {
   FleetCoverage? _data;
   String? _error;
 
-  /// The tile whose list is open, 0 to 4. One at a time.
+  /// The tile whose list is open, 0 to 5. One at a time.
   int? _open;
 
   @override
@@ -83,6 +83,11 @@ class _CoveragePanelState extends State<CoveragePanel> {
         title: 'Deployed in Snipe-IT, not in Kintsugi',
         count: sn ? d.deployedNotInKintsugi.count : null,
         hint: sn ? 'checked-out PCs with no Kintsugi host${_asOf(d.snipePulledUtc)}' : _snipeHint,
+      ),
+      _Tile(
+        title: 'Online in CrowdStrike, silent in Kintsugi',
+        count: cs ? d.onlineInCrowdStrikeSilentInKintsugi.count : null,
+        hint: cs ? 'CrowdStrike saw it in the last day, a day or more after it last checked in here${_asOf(d.crowdStrikePulledUtc)}' : _crowdStrikeHint,
       ),
     ];
   }
@@ -170,7 +175,7 @@ class _TileRow extends StatelessWidget {
       );
     }
 
-    // One row of five when they fit; otherwise as many to a row as the width holds.
+    // One row of six when they fit; otherwise as many to a row as the width holds.
     return LayoutBuilder(
       builder: (context, box) {
         if (box.maxWidth >= 1100) {
@@ -277,6 +282,18 @@ class _OpenList extends StatelessWidget {
             hint(h.assetTag, flex: 2),
             hint(seen(h.lastSeenUtc)?.replaceFirst('seen', 'checked in'), flex: 3),
           ], Row(mainAxisSize: MainAxisSize.min, children: [hostLink(h.serial), const SizedBox(width: 10), snipeLink(h.link)])));
+        }
+      case 5:
+        final l = data.onlineInCrowdStrikeSilentInKintsugi;
+        count = l.count;
+        truncated = l.truncated;
+        for (var i = 0; i < l.items.length; i++) {
+          final h = l.items[i];
+          rows.add(row(i, [
+            cell(h.hostname),
+            cell(h.serial, mono: true),
+            hint(h.reason, flex: 6),
+          ], hostLink(h.serial)));
         }
       default:
         final l = data.deployedNotInKintsugi;

@@ -199,9 +199,10 @@ List<HealthItem> buildHealthItems({
   return items;
 }
 
-/// [hosts] without the servers: what Patch Health counts as the fleet (IP-1129).
+/// [hosts] without the servers, and without IT stock waiting for a wipe or disposal: what Patch Health counts as the fleet
+/// (IP-1129, IP-1343).
 List<HostSummary> endUserDevices(List<HostSummary> hosts) =>
-    [for (final host in hosts) if (host.role == HostRole.endUserDevice) host];
+    [for (final host in hosts) if (host.role == HostRole.endUserDevice && !host.isRetiringStock) host];
 
 /// Hosts with at least one row — the headline number, since a host failing twice is one machine to
 /// look at.

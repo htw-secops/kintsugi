@@ -30,6 +30,7 @@ public class GetAutonomyQueryHandler : IRequestHandler<GetAutonomyQuery, Autonom
     private readonly IAiUsageRepository _aiUsage;
 
     private readonly IFalconRepairRouteRepository? _falconRoutes;
+    private readonly FleetHygieneReader? _hygieneReader;
 
     public GetAutonomyQueryHandler(
         IHostRepository hosts,
@@ -41,8 +42,10 @@ public class GetAutonomyQueryHandler : IRequestHandler<GetAutonomyQuery, Autonom
         IWindowsPatchBaselineRepository baselines,
         IKpiSnapshotRepository snapshots,
         IAiUsageRepository aiUsage,
-        IFalconRepairRouteRepository? falconRoutes = null)
+        IFalconRepairRouteRepository? falconRoutes = null,
+        FleetHygieneReader? hygieneReader = null)
     {
+        _hygieneReader = hygieneReader;
         _falconRoutes = falconRoutes;
         _hosts = hosts;
         _events = events;
@@ -60,7 +63,7 @@ public class GetAutonomyQueryHandler : IRequestHandler<GetAutonomyQuery, Autonom
         var now = DateTimeOffset.UtcNow;
         var (from, to, month) = Window(request, now);
 
-        var inputs = await AutonomyInputs.LoadAsync(_hosts, _failures, _upgradePaths, _downloads, _forcedRuns, _baselines, cancellationToken, _events, _falconRoutes);
+        var inputs = await AutonomyInputs.LoadAsync(_hosts, _failures, _upgradePaths, _downloads, _forcedRuns, _baselines, cancellationToken, _events, _falconRoutes, _hygieneReader);
         var names = inputs.Hosts.ToDictionary(h => h.Id, h => h.Hostname);
 
         // One lean read for the whole chart range, plus a day before it so a pickup just ahead of the first
@@ -134,7 +137,11 @@ public class GetAutonomyQueryHandler : IRequestHandler<GetAutonomyQuery, Autonom
             activity.Where(a => a.Kind != HostEventKind.PatchNowRequested).Select(a => a.HostId).Where(names.ContainsKey).Distinct().Count(),
             inputs.Hosts.Count, delayed, Math.Round(totalDays, 1),
             new AutonomyPatchesDto(inPeriod.Count, inPeriod.Count(p => !p.AdminStarted), inPeriod.Count(p => p.AdminStarted)),
-            buckets, months, causeDtos, kpis, history, BuildHealth(inputs), feed, aiCost);
+            buckets, months, causeDtos, kpis, history, BuildHealth(inputs), feed, aiCost,
+            new AutonomyStockDto(
+                inputs.RetiringStock.Count,
+                inputs.RetiringStock.OrderBy(h => h.Hostname, StringComparer.OrdinalIgnoreCase).Take(GetAutonomyQueryHandlerLimits.StockRows)
+                    .Select(h => new AutonomyStockHostDto(h.Id, h.Hostname, h.LastSeenUtc)).ToList()));
     }
 
     private static List<AutonomyKpiDto> BuildKpis(

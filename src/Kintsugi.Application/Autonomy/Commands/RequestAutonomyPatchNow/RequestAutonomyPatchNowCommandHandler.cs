@@ -20,6 +20,7 @@ public class RequestAutonomyPatchNowCommandHandler : IRequestHandler<RequestAuto
     private readonly ISender _sender;
 
     private readonly IFalconRepairRouteRepository? _falconRoutes;
+    private readonly FleetHygieneReader? _hygieneReader;
 
     public RequestAutonomyPatchNowCommandHandler(
         IHostRepository hosts,
@@ -29,8 +30,10 @@ public class RequestAutonomyPatchNowCommandHandler : IRequestHandler<RequestAuto
         IForcedPatchRunRepository forcedRuns,
         IWindowsPatchBaselineRepository baselines,
         ISender sender,
-        IFalconRepairRouteRepository? falconRoutes = null)
+        IFalconRepairRouteRepository? falconRoutes = null,
+        FleetHygieneReader? hygieneReader = null)
     {
+        _hygieneReader = hygieneReader;
         _falconRoutes = falconRoutes;
         _hosts = hosts;
         _failures = failures;
@@ -43,7 +46,7 @@ public class RequestAutonomyPatchNowCommandHandler : IRequestHandler<RequestAuto
 
     public async Task<AutonomyPatchNowResult> Handle(RequestAutonomyPatchNowCommand request, CancellationToken cancellationToken)
     {
-        var inputs = await AutonomyInputs.LoadAsync(_hosts, _failures, _upgradePaths, _downloads, _forcedRuns, _baselines, cancellationToken, null, _falconRoutes);
+        var inputs = await AutonomyInputs.LoadAsync(_hosts, _failures, _upgradePaths, _downloads, _forcedRuns, _baselines, cancellationToken, null, _falconRoutes, _hygieneReader);
         var cause = inputs.Causes(DateTimeOffset.UtcNow).FirstOrDefault(c => c.Key == request.Key)
             ?? throw new NotFoundException($"No cause '{request.Key}' is holding patching up.");
 
