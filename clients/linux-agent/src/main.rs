@@ -1,4 +1,5 @@
 mod api_address;
+mod apt_repair;
 mod checkin_schedule;
 mod config;
 mod dialogs;
@@ -7,6 +8,7 @@ mod forced_patch_run;
 mod health;
 mod identity;
 mod input_injection;
+mod kernel_cleanup;
 mod lock;
 mod log_collection;
 mod logging;
@@ -162,6 +164,11 @@ struct RegisterHostRequest {
     /// whether a run's restart happened. Omitted when it could not be read, which keeps the stored value.
     #[serde(rename = "lastBootUtc", skip_serializing_if = "Option::is_none")]
     last_boot_utc: Option<String>,
+    /// The kernel this host is running, `uname -r` (`/proc/sys/kernel/osrelease`) — mirrors `CreateHostCommand.RunningKernel`
+    /// (IP-1340). The server counts a kernel package of any other ABI as "installed, not running". Omitted when it could not be
+    /// read, which keeps the stored value.
+    #[serde(rename = "runningKernel", skip_serializing_if = "Option::is_none")]
+    running_kernel: Option<String>,
 }
 
 /// Mirrors the backend's `CreateHostResult` — see
@@ -616,6 +623,7 @@ fn register_and_report(config: &Config, checkin_minute: u8, trigger: CheckInTrig
         is_server: server_answer,
         server_run_finished_utc: server_patch::load_finished(&config::server_run_finished_path()),
         last_boot_utc: system_info::last_boot_utc(),
+        running_kernel: system_info::running_kernel(),
     };
     // To the configured address, or the fallback when that cannot be reached; then to the address the server names,
     // if it names another. Everything after this uses whichever answered. See `api_address`.
@@ -657,6 +665,15 @@ fn register_and_report(config: &Config, checkin_minute: u8, trigger: CheckInTrig
     // What this host's own log says about it shutting down by itself or logging hardware errors. Best-effort
     // and read-only: it never fails the check-in.
     health::report_new_events(&client, config, &serial_number);
+
+    // Known-bad apt sources and vendor keys (IP-1340): refresh the signed repair list, and send what past repairs did.
+    // Root half only, with an identity (the list's signature is checked against the key pinned at enrolment).
+    if let Some(identity) = agent_identity.as_ref() {
+        if os_update::detect().is_some_and(|(manager, _)| manager == os_update::PackageManager::Apt) {
+            apt_repair::fetch(&client, config, &serial_number, identity);
+        }
+    }
+    apt_repair::report_pending(&client, config, &serial_number);
 
     // An administrator's on-demand request for this host's log, if one is pending. Best-effort and
     // read-only (journalctl only), time-boxed, and never fails the check-in.
@@ -2007,6 +2024,7 @@ mod tests {
             is_server: None,
             server_run_finished_utc: None,
             last_boot_utc: None,
+            running_kernel: None,
         };
         let json = |disk_encryption| serde_json::to_value(request(disk_encryption)).unwrap();
 
@@ -2036,6 +2054,7 @@ mod tests {
             is_server,
             server_run_finished_utc: None,
             last_boot_utc: None,
+            running_kernel: None,
         };
         assert_eq!(serde_json::to_value(request(Some(true))).unwrap()["isServer"], serde_json::json!(true));
         assert_eq!(serde_json::to_value(request(Some(false))).unwrap()["isServer"], serde_json::json!(false));
@@ -2065,6 +2084,7 @@ mod tests {
             is_server: Some(true),
             server_run_finished_utc: finished.map(str::to_string),
             last_boot_utc: booted.map(str::to_string),
+            running_kernel: None,
         };
         let sent = serde_json::to_value(request(Some("2026-12-10T06:00:00Z"), Some("2026-12-10T06:02:00Z"))).unwrap();
         assert_eq!(sent["serverRunFinishedUtc"], serde_json::json!("2026-12-10T06:00:00Z"));

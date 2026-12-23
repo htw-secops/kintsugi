@@ -2,6 +2,7 @@ using System.Data;
 using Microsoft.EntityFrameworkCore;
 using Kintsugi.Infrastructure.Vulnerabilities;
 using Kintsugi.Application.Common.Interfaces;
+using Kintsugi.Application.Vulnerabilities;
 using Kintsugi.Domain.Entities;
 using Kintsugi.Domain.Enums;
 
@@ -123,7 +124,7 @@ public sealed class KevExposureRepository(
                 host.OperatingSystemVersionId, receipt, host.DiskEncryptionReadUtc, host.LastBootUtc,
                 host.WuScanResultCode == 2 && host.WuScanUpdatesFound == 0 && host.OperatingSystemUpdateAvailable == false &&
                     host.RestartRequiredSinceUtc == null ? host.WuScanAtUtc : null,
-                host.LastFrameworkOfferUtc)).ToListAsync(cancellationToken);
+                host.LastFrameworkOfferUtc, host.RunningKernel)).ToListAsync(cancellationToken);
         if (hosts.Count == 0) return null;
         var byId = hosts.ToDictionary(h => h.Id);
         var previous = await db.HostKevExposures.AsNoTracking()
@@ -285,6 +286,16 @@ public sealed class KevExposureRepository(
                     t.OriginalDpkg == t.Count, markers?[t.HostId] ?? []);
                 inventory.PackageTotals(t.HostId, t.Count, t.Ready, t.Failed, t.Stale, t.Oldest, t.Unsupported);
             }
+            // IP-1340: a kernel package is hidden as "installed, not running" only on a host whose own packages show the running
+            // kernel's ABI (KernelPackages.IsHidden); on Debian the source version never does, so all are counted.
+            var kernelHosts = platform.Where(h => h.RunningKernel != null).Select(h => h.Id).ToArray();
+            var kernelRows = kernelHosts.Length == 0 ? [] : await installed
+                .Where(p => kernelHosts.Contains(p.HostId) && p.Name.StartsWith("linux"))
+                .Select(p => new { p.HostId, p.Name, p.Version }).ToListAsync(cancellationToken);
+            var kernelVersions = kernelRows.Where(p => KernelPackages.IsKernelPackage(p.Name))
+                .ToLookup(p => p.HostId, p => (string?)p.Version);
+            bool Hidden(Guid host, string name, string version) =>
+                KernelPackages.IsHidden(name, version, byId[host].RunningKernel, kernelVersions.Contains(host) ? kernelVersions[host] : []);
             var matches = await (
                 from p in packages
                 join m in db.PackageVulnerabilityMatches on p.AssessmentId equals m.PackageAssessmentId
@@ -293,6 +304,9 @@ public sealed class KevExposureRepository(
                 select new { p.HostId, p.Name, p.Version, p.Source, p.Observed, p.Assessed, v.CveId }).ToListAsync(cancellationToken);
             foreach (var p in matches)
             {
+                // A kernel package of another ABI than the running kernel is installed, not running (IP-1340): not an open KEV.
+                // Left out here, the ordinary closure below (PackageChecked) retires a finding it held before.
+                if (Hidden(p.HostId, p.Name, p.Version)) continue;
                 inventory.PackageMatch(p.HostId, p.Name, p.Version, p.CveId);
                 inventory.ObservedPackage(byId[p.HostId], p.Name, p.Version, p.Source, p.CveId, p.Observed, p.Assessed!.Value);
             }
@@ -314,7 +328,7 @@ public sealed class KevExposureRepository(
                 select new { p.HostId, p.Name, p.Version, p.Source, a.PartialEvidenceUtc, a.PartialCveIds,
                     Observed = p.UpdatedAtUtc == null ? (DateTimeOffset?)p.CreatedAtUtc : null })
                 .ToListAsync(cancellationToken);
-            foreach (var p in partial)
+            foreach (var p in partial.Where(p => !Hidden(p.HostId, p.Name, p.Version)))
                 foreach (var cve in p.PartialCveIds!.Where(catalogueIds.Contains))
                 {
                     inventory.PartialPackageMatch(p.HostId, p.Name, p.Version, cve, p.PartialEvidenceUtc!.Value);

@@ -2078,6 +2078,28 @@ no current key (`HostDto.RecoveryKeyEscrowOf`, the one rule), `escrowed` when it
 Linux are never asked, since FileVault and LUKS are reported, not escrowed. The Hosts list reads the current-key host ids in
 one query per poll.
 
+## The signed apt repair list (IP-1340)
+
+`GET /api/apt-repair-list` (`AptRepairListController`, `[RequireAgentIdentity]`, in nginx's agent regex) serves
+`AptRepair/apt-repair-list.json`, a **file in the repository**, signed on each request with the artifact-signing key
+(`AptRepairListDto`: `content` exactly as signed, `signature`). The file has `kind` (`apt-repair-list`) and `version`; **raise `version` with every change**, because an agent refuses a lower one than it holds. An admin cannot edit it in the UI: what it names is what an agent
+rewrites under `/etc/apt` and trusts as a package signer, so a change is a pull request. Each key carries the pinned primary-key
+fingerprint(s), fetched once from the vendor and written into the file. `AptRepairListTests` checks the seed's shape (https
+sources, 40-hex fingerprints, a key's `url` on its own `host`), that the agent would accept the signature, and the route's two
+gates. The agent's side is "Known-bad apt sources and vendor keys" in `clients/linux-agent/CLAUDE.md`. The agent reports what it
+did as `AptRepair` host events through the health-events route (`HostEventKind.AptRepair`, in `AllowedKinds`; not a health
+event).
+
+## Installed, not running: old kernels are not open KEVs (IP-1340)
+
+`Host.RunningKernel` (nullable, `varchar(128)`, `RecordRunningKernel` keeps the stored value when a check-in sends none) is what the
+Linux agent reports as `CreateHostCommand.RunningKernel`. `KernelPackages` (Application/Vulnerabilities) is the one rule: a package
+named like a kernel whose version's ABI differs from the running kernel's is installed, not running, **but is hidden only on a host whose own installed kernel packages include one carrying the running ABI** (`KernelPackages.IsHidden`): Debian's source `linux` is "6.1.119-1" against a running 6.1.0-28, so there nothing is hidden. `KevExposureRepository`
+leaves such a package out of both the full and the partial package matches, so the ordinary closure (`PackageChecked`) retires a
+finding it held before. Only a certain difference removes a finding: an unknown running kernel (every host until its agent is
+updated, and Windows and macOS) or an unreadable version counts as before. **Not done**: the admin UI does not list the
+installed-not-running packages (they are simply not counted); `HostDto.RunningKernel` is on the wire for it.
+
 ## Device health: a device that is failing, noticed early
 
 `POST /api/host-health-events` (`HostHealthController`, `[RequireAgentIdentity]`, inside nginx's agent
