@@ -92,12 +92,25 @@ pub fn check() -> Result<OsUpdateStatus> {
         String::from_utf8_lossy(&output.stderr)
     );
 
+    // Text that is neither "nothing found" nor a listing is an error, not "nothing pending": reporting
+    // it as nothing pending clears the server's record of when this Mac's update first showed as
+    // waiting, and the "behind after 24 hours" count starts over (GetSystemUpdateStatusQueryHandler).
+    if !is_readable_listing(&combined) {
+        anyhow::bail!("softwareupdate -l printed something this agent cannot read (exit {:?})", output.status.code());
+    }
+
     let status = parse_check_output(&combined);
     crate::logging::info(&format!(
         "checked for macOS updates: available={} latest_version={:?}",
         status.available, status.latest_version
     ));
     Ok(status)
+}
+
+/// Whether `softwareupdate -l` said either thing this agent understands: nothing is available, or a
+/// listing follows. The same two phrases [`parse_check_output`] reads, so the two cannot drift.
+fn is_readable_listing(combined: &str) -> bool {
+    combined.contains("No new software available") || combined.contains("Software Update found") || combined.contains("* Label:")
 }
 
 /// The pure text-parsing half of [`check`], split out so it can be exercised directly against
@@ -1257,6 +1270,14 @@ mod tests {
         "* Label: macOS 27-26A428\n",
         "\tTitle: macOS 27, Version: 27, Size: 11727573KiB, Recommended: YES, Action: restart, \n",
     );
+
+    #[test]
+    fn an_unreadable_listing_is_not_nothing_pending() {
+        assert!(!is_readable_listing("softwareupdate: Could not connect to the update server\n"));
+        assert!(!is_readable_listing(""));
+        assert!(is_readable_listing("Software Update Tool\n\nNo new software available.\n"));
+        assert!(is_readable_listing(SAMPLE_LISTING));
+    }
 
     #[test]
     fn parse_check_output_no_updates_available() {
