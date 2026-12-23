@@ -208,7 +208,7 @@ public class NextSecurityAgentInstallCommandHandler : IRequestHandler<NextSecuri
         var host = await InstallHandlerSupport.HostAsync(_hosts, request.SerialNumber, cancellationToken);
         var now = _time.GetUtcNow();
         var policy = await _repository.GetPolicyAsync(cancellationToken);
-        if (policy is null || SecurityAgentInstallPlanner.WhyNot(host, policy, now) is not null)
+        if (policy is null)
         {
             return none;
         }
@@ -222,6 +222,13 @@ public class NextSecurityAgentInstallCommandHandler : IRequestHandler<NextSecuri
         var job = (await _repository.GetJobsForHostAsync(host.Id, cancellationToken))
             .FirstOrDefault(j => j.Status == SecurityInstallStatus.Queued && j.NotBeforeUtc <= now);
         if (job is null)
+        {
+            return none;
+        }
+
+        // The CrowdStrike repair route's reinstall ignores the kill switch and the pin, and only those (IP-1342).
+        var repairRoute = job.BypassReason is not null;
+        if (SecurityAgentInstallPlanner.WhyNot(host, policy, now, repairRoute) is not null)
         {
             return none;
         }
@@ -242,7 +249,7 @@ public class NextSecurityAgentInstallCommandHandler : IRequestHandler<NextSecuri
             return none;
         }
 
-        var version = policy.PinnedVersionFor(platform)!;
+        var version = repairRoute ? job.Version : policy.PinnedVersionFor(platform)!;
         InstallerOffer? offer;
         try
         {
@@ -333,7 +340,7 @@ public class ClaimSecurityAgentInstallCommandHandler : IRequestHandler<ClaimSecu
 
         // The kill switch is checked here too: a job queued before it was thrown must not start.
         if (job.Status != SecurityInstallStatus.Queued || job.NotBeforeUtc > now
-            || policy is null || SecurityAgentInstallPlanner.WhyNot(host, policy, now) is not null)
+            || policy is null || SecurityAgentInstallPlanner.WhyNot(host, policy, now, job.BypassReason is not null) is not null)
         {
             return ClaimInstallDto.Wait;
         }

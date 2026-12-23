@@ -32,6 +32,7 @@ pub fn run(client: &reqwest::blocking::Client, config: &Config, serial_number: &
     remove_ui_task();
     // Before remove_files, which deletes the record of what to put back.
     crate::windows_update_policy::release();
+    crate::reserved_storage::release();
     remove_files();
     report_removed(client, config, serial_number);
 

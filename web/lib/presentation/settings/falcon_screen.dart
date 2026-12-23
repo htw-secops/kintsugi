@@ -9,6 +9,7 @@ import '../../core/widgets/page_scaffold.dart';
 import '../../core/widgets/text_bits.dart';
 import '../../domain/entities/settings.dart';
 import '../../domain/usecases/settings_usecases.dart';
+import '../autonomy/falcon_repair_route_panel.dart';
 import '../hosts/hosts_format.dart' show hostRelativeAgo;
 import 'falcon_bloc.dart';
 import 'settings_state.dart';
@@ -121,6 +122,7 @@ class _FalconFormState extends State<_FalconForm> {
             children: [
               if (state.error != null) AlertBox.error(state.error!),
               if (state.saved) const AlertBox.success('CrowdStrike settings saved.'),
+              const FalconRepairScopeNote(),
               const SizedBox(height: 20),
               SettingsColumns(
                 form: SettingsFormPanel(

@@ -13,14 +13,16 @@ public record AutonomyInputs(
     IReadOnlyList<Host> Hosts,
     IReadOnlyList<PatchFailureDto> OpenFailures,
     IReadOnlyDictionary<Guid, int> AppUpdates,
-    IReadOnlyList<HostHealthAssessment> Health)
+    IReadOnlyList<HostHealthAssessment> Health,
+    IReadOnlyList<FalconRepairRoute>? OpenFalconRoutes = null)
 {
     public static async Task<AutonomyInputs> LoadAsync(
         IHostRepository hosts,
         IPatchFailureRepository failures,
         IUpgradePathRepository upgradePaths,
         CancellationToken cancellationToken,
-        IHostEventRepository? events = null)
+        IHostEventRepository? events = null,
+        IFalconRepairRouteRepository? falconRoutes = null)
     {
         // End-user devices only (IP-1129): a server is left out of every figure here, so its failures, updates
         // and health events are too, and Patch now by cause never reaches one. See FleetFigures.
@@ -45,8 +47,10 @@ public record AutonomyInputs(
                 .AssessAll((await events.GetHealthEventsSinceAsync(now.AddDays(-30), cancellationToken)).Where(e => known.Contains(e.HostId)), now);
         }
 
-        return new AutonomyInputs(all, open, appUpdates, health);
+        // The CrowdStrike repair route (IP-1342): a PC with one open is a cause of its own, only while it is open.
+        var routes = falconRoutes is null ? null : (await falconRoutes.GetOpenAsync(cancellationToken)).Where(r => ids.Contains(r.HostId)).ToList();
+        return new AutonomyInputs(all, open, appUpdates, health, routes);
     }
 
-    public IReadOnlyList<CauseEntry> Causes(DateTimeOffset now) => AutonomyCauseAnalyzer.Analyze(Hosts, OpenFailures, AppUpdates, now);
+    public IReadOnlyList<CauseEntry> Causes(DateTimeOffset now) => AutonomyCauseAnalyzer.Analyze(Hosts, OpenFailures, AppUpdates, now, OpenFalconRoutes);
 }
