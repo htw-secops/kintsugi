@@ -780,7 +780,7 @@ pub fn diagnose() -> String {
         };
         let _ = writeln!(out, "Next, if Windows Update offers nothing and the server says this is {label}: {next}");
     }
-    let _ = writeln!(out, "(The hourly holds still apply first: maintenance mode, Windows Server, waiting updates, a pending restart, another install, mains power, disk and a metered line.)");
+    let _ = writeln!(out, "(The hourly holds still apply first: maintenance mode, Windows Server, waiting updates, a pending restart, another install, mains power and disk.)");
     out
 }
 
