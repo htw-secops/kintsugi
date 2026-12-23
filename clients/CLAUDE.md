@@ -269,7 +269,11 @@ a host from the admin UI's Installed Applications screen; the server's half is i
   instruction to install the OS update: Patch Health's Patch now, and the server's known-exploited pass
   (`PatchKnownExploitedCommand`). Windows puts the update back in `run_forced`; macOS in `forced_work`,
   and only when `presence::obstruction` finds somebody at the screen, since on Apple silicon the install
-  waits on its owner's password prompt, which has no timeout. Linux has no such run.
+  waits on its owner's password prompt, which has no timeout. **Linux keeps it in `Plan::narrowed_to`
+  itself** (IP-1339): a run named `Linux` keeps `os_update_available` and drops every application, and
+  `split_for_retry` still clears the flag, so a retry never installs the OS. Only Patch now sends that name
+  (the KEV pass stays Windows and macOS, IP-1263), and a person's Patch now on a desktop gets the
+  same five-minute warning as any forced run; a server collects it at its next check-in.
 - **`register_completed` is not called.** A forced run patches one application; the scheduled cycle
   patches everything. Counting it as the cycle would push the real one a whole interval out, so an
   emergency patch would silently cost the host its next ordinary one. `execute`'s `reschedule`
@@ -667,7 +671,7 @@ before the output is logged, put into an error, returned, or uploaded to Failed 
 log also reaches journald and so log collections. `ScriptSecret`'s `Debug` is hand-written so a
 `{status:?}` cannot print one.
 
-**An action script is killed at `ACTION_TIMEOUT` (90 minutes); an upgrade still has no bound.**
+**An action script is killed at `ACTION_TIMEOUT` (90 minutes); an upgrade still has no bound.** *Windows, IP-1336: an action script runs in a Job Object, so the timeout ends everything it started, and **anything an action leaves running (`Start-Process` without `-Wait`, a detached helper) is killed when the script returns**. Write an action to finish its own work before it exits.*
 Without one, a hung installer stops the check-in for good, and `self_update` with it — the only way a
 fix could arrive. `run_bounded` spawns and polls `try_wait` (no new crate) and kills the whole tree:
 a process group and `kill(-pgid)` on macOS and Linux, `taskkill /T /F` on Windows, because what hangs
@@ -999,6 +1003,17 @@ what its platform forced.
   8443, so a fleet on 8443 could not reach the server from them. It also covers the opposite case, a network that
   inspects TLS on 443 and so breaks the client certificate, which is why 8443 stays open as the fallback. The rewrite
   is line-based, so the enrollment token and the comments survive it.
+  **A fresh install has no stored fallback** (it has never had a check-in answer to learn one from), so on a network
+  that blocks 8443 it never enrolled or checked in until a Ninja script rewrote `api_base_url` (IP-1337).
+  `api_address::fallback_for` therefore derives one when none is stored: the same address with its port swapped between
+  8443 and 443 (https only; any other port derives nothing; `PATCHING_AGENT_API_BASE_URL` set derives nothing). It is
+  used wherever a stored one is, and for enrolment too (`identity::enroll` through `api_address::enrol_send`): a connect
+  failure or timeout is retried once at the fallback, but only at an https address on the same host (`same_server`), because the
+  enrolment token goes with it: a hand-written `http://` or other-host `fallback_api_base_url` is never used for enrolment.
+  An HTTP answer, including a rejection, is not retried, since the server answered. A TLS handshake failure is a connect
+  error in `reqwest`, so a certificate error on 8443 is retried on 443; accepted on purpose, as the retry runs the same
+  certificate checks. When
+  the fallback answers, both addresses are stored as after a check-in.
 
 ## Operating-system facts for the vulnerability assessment
 
@@ -1025,6 +1040,25 @@ merging with it, so taking `VERSION_ID` from the second while `ID` came from the
 distribution with another's version.
 
 ## Linux operating-system packages
+
+**The OS update installs the whole backlog, kernels included** (IP-1339, `os_update.rs`). The apt command is
+`apt-get -y -o DPkg::Lock::Timeout=900 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o
+APT::Get::Always-Include-Phased-Updates=true upgrade --with-new-pkgs` (`apt_upgrade_args`, a pure function a test
+pins). Plain `upgrade` never installs a package that is new, and a new kernel ABI is a new package, so kernels never
+moved. `--with-new-pkgs` still removes nothing; **`dist-upgrade`, `full-upgrade` and `autoremove` are never used**
+(a test asserts none appears). The dry run that counts what is pending (`apt_list_args`) takes the same two options,
+so a host whose only waiting update is a kernel is not reported as current. Before the refresh the run does
+`dpkg --configure -a`, then `apt-get -y -f install --no-remove` (`fix_broken_packages`): best-effort, its failure is logged and the
+upgrade reports the real one. Every lock wait is 900 seconds (apt's and the dpkg repair's, kept equal by a test): the
+install has no other time budget. The agent never restarts a desktop for any of this; a server keeps `server_patch`'s
+restart. **A desktop back after a gap catches up** (`os_catch_up.rs`): when the last successful OS update run is over
+7 days old (or never recorded on an agent that has checked in before), the timer's check-in runs the OS update right
+after registering and before the application cycle, at most once in 24 hours whatever the result. **A signed-in person
+gets Patch now's five minutes' notice first** (a `notify-send` the root service raises on each user's own desktop through
+`runuser`, then a wait: no Delay, no question); nobody signed in installs at once. The unattended
+cycle does not cover this: it runs only where nobody is logged in and on the schedule, and a logged-in desktop's
+cycle asks first. State is `os-update.json` in the state directory; `ServiceHandler::install_os_updates` records every
+success, so any OS run resets the clock.
 
 **The Linux agent reports its dpkg or rpm inventory, and it is not part of the application
 inventory.** `system_info::scan_os_packages` fills `RegisterApplicationsRequest.packages`, a

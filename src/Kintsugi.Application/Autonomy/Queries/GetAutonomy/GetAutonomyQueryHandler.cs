@@ -27,6 +27,8 @@ public class GetAutonomyQueryHandler : IRequestHandler<GetAutonomyQuery, Autonom
     private readonly IAiUsageRepository _aiUsage;
     private readonly Vulnerabilities.HostVendorVerdictReader? _verdicts;
 
+    private readonly IFalconRepairRouteRepository? _falconRoutes;
+
     public GetAutonomyQueryHandler(
         IHostRepository hosts,
         IHostEventRepository events,
@@ -34,8 +36,10 @@ public class GetAutonomyQueryHandler : IRequestHandler<GetAutonomyQuery, Autonom
         IUpgradePathRepository upgradePaths,
         IKpiSnapshotRepository snapshots,
         IAiUsageRepository aiUsage,
+        IFalconRepairRouteRepository? falconRoutes = null,
         Vulnerabilities.HostVendorVerdictReader? verdicts = null)
     {
+        _falconRoutes = falconRoutes;
         _verdicts = verdicts;
         _hosts = hosts;
         _events = events;
@@ -50,7 +54,7 @@ public class GetAutonomyQueryHandler : IRequestHandler<GetAutonomyQuery, Autonom
         var now = DateTimeOffset.UtcNow;
         var (from, to, month) = Window(request, now);
 
-        var inputs = await AutonomyInputs.LoadAsync(_hosts, _failures, _upgradePaths, cancellationToken, _events, _verdicts);
+        var inputs = await AutonomyInputs.LoadAsync(_hosts, _failures, _upgradePaths, cancellationToken, _events, _falconRoutes, _verdicts);
         var names = inputs.Hosts.ToDictionary(h => h.Id, h => h.Hostname);
 
         // One lean read for the whole chart range, plus a day before it so a pickup just ahead of the first

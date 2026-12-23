@@ -61,7 +61,12 @@ public class LogCollection : BaseEntity
     /// settings say not to. Never asked for by an investigation; it rides a log collection so it needs no route of its own.</summary>
     public const string DiskCleanupAction = "disk-cleanup";
 
-    private static readonly string[] KnownActions = [MemoryTestAction, DeviceUpdatesAction, MakerBiosAction, SystemRepairAction, RepairInstallAction, DiskCleanupAction];
+    /// <summary>The CrowdStrike repair route's uninstall (IP-1342, <c>falcon_uninstall.rs</c>): the agent runs Falcon's own cached
+    /// uninstaller and arms the repair install again. Asked for only by <c>FalconRepairRoute</c>, after an administrator's click and
+    /// once Falcon has uninstall protection off for that one host.</summary>
+    public const string FalconUninstallAction = "falcon-uninstall";
+
+    private static readonly string[] KnownActions = [MemoryTestAction, DeviceUpdatesAction, MakerBiosAction, SystemRepairAction, RepairInstallAction, DiskCleanupAction, FalconUninstallAction];
 
     /// <summary>Longest <see cref="HardwareJson"/> kept, matching the agent's own 32 KB cap with room for escaping.</summary>
     public const int MaxHardwareLength = 40_000;
@@ -114,7 +119,7 @@ public class LogCollection : BaseEntity
 
     public static LogCollection Request(
         Guid hostId, string requestedBy, int periodDays, LogCollectionDetail detail, DateTimeOffset now,
-        bool hardwareCheck = false, IReadOnlyCollection<string>? actions = null)
+        bool hardwareCheck = false, IReadOnlyCollection<string>? actions = null, DateTimeOffset? notAfter = null)
     {
         if (hostId == Guid.Empty)
         {
@@ -136,7 +141,8 @@ public class LogCollection : BaseEntity
             HostId = hostId,
             RequestedBy = requestedBy.Length > MaxRequestedByLength ? requestedBy[..MaxRequestedByLength] : requestedBy,
             RequestedUtc = now,
-            ExpiresUtc = now + RequestLifetime,
+            // An administrator-started route caps it at the route's own deadline, so the request can never outlive the route (IP-1342).
+            ExpiresUtc = notAfter is { } cap && cap < now + RequestLifetime ? cap : now + RequestLifetime,
             PeriodDays = periodDays,
             Detail = detail,
             HardwareCheck = hardwareCheck,

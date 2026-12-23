@@ -205,6 +205,44 @@ drivers, repair installs, printers, the Windows Update policy and restart-policy
 registration, server or not, which the Servers view shows as uptime, so an administrator can see whether a run restarted.
 
 
+## Watchdog: jobs for children, a restart for a stuck loop (IP-1336)
+
+**Scripts and installers the agent times out run in a Windows Job Object (`job.rs`), on chosen paths only.** At the timeout
+`job::kill_job` ends the whole job *and then* `kill_tree` does what it always did. A job holds every descendant whatever
+happens to its parent; `taskkill /T` walks from the process the agent started and cannot reach a grandchild whose parent
+has gone (IP-1273 item 16: a PC sat 1 h 45 min behind an orphaned third-party uninstaller). `KILL_ON_JOB_CLOSE` means
+**anything the script leaves running is killed when the script returns, and when the agent exits** (a self-update restart,
+a crash, the watchdog's own exit). So an action script (`upgrade::run_bounded` with a timeout) must finish its own work:
+`Start-Process` without `-Wait`, or a detached helper, does not survive it. Upgrades (timeout `None`) are
+`Command::output` with no job and are unaffected.
+
+*In a job:* `upgrade::run_bounded` with a timeout (action scripts and `run_package_manager`), and the opt-in
+`os_update::run_powershell_within_job`, used only for `update_state::collect` and `security_install::crowdstrike_signature_ok` (the CrowdStrike
+installer's signature and, since IP-1342, Falcon's cached uninstaller's), which start nothing. *Never in a job:* `os_update::run_within` and so `run_powershell_within` and the file form, which carry
+servicing work that is meant to outlive its script: the repair install's setup (SetupHost, which "carries on by itself" after
+its timeout and survives a service stop), DISM repairs, `wusa`, and the disk clean-up's `DISM /StartComponentCleanup`
+(`disk_cleanup.rs`, IP-1210). Put a new caller in a job only if it starts no servicing child. If the job cannot be made or the
+child cannot be assigned, that is logged and the child runs as before. Limits: the child is assigned just after it starts, so a
+grandchild started in that instant is outside; an MSI install runs in the Windows Installer service, which is nobody's
+descendant.
+
+**A service loop that stops moving restarts the service (`watchdog.rs`).** `service::run_loop` records each pass
+(`watchdog::mark_pass`, beside the location scheduler's); a thread checks every 5 minutes and, when no pass has been made
+for more than **3 hours**, logs "watchdog: the service loop has not moved for <n> minutes; restarting the service" and
+calls `process::exit(1)` without reporting Stopped, which the service control manager counts as a failure. The three hours
+count from the latest of the last pass, the last time the watchdog's own one-second tick saw a gap over 120 seconds (the PC
+slept, the loop's own wake rule; unsure means wait), and the last time `restart_watch::servicing_under_way` was true: a
+four-hour feature upgrade is not a hang, so the watchdog never restarts while Windows servicing runs. The decision is the
+pure `watchdog::stuck`.
+
+**The failure actions that make that a restart are set by the agent too** (`watchdog::ensure_failure_actions`, every
+service start, after the watchdog thread is running so a hung `sc.exe` is itself watched, idempotent through `sc.exe qfailure`, logged once when changed): `reset= 86400`, restart after 60 s, 60 s and
+300 s, the very values `install.ps1` sets, so a PC installed before it gets them and the two never disagree.
+
+**The tray's own forced-run poll is not watched.** Somebody is signed in then, the server's "Patch now not picked up" cause
+(IP-1333) tells a person, and this restart takes the tray's helpers with it. Not built: killing a `Restart-Service` that
+hangs (the agent's own stop already reports StopPending).
+
 ## Self-update and restarting the service
 
 **The Windows service cannot restart itself, and the hand-off that does it has to be watched.** A
@@ -359,6 +397,17 @@ modern API fails precisely on the hosts an administrator is already logged into 
 from the desktop DC works in both. The costs are named in `screen_capture`: no hardware video
 overlays, some layered windows missed, and the cursor has to be drawn in by hand because `BitBlt`
 does not include it.
+
+**The remote shell's environment is a named list, not the service's block and not near-empty.** The
+ConPTY shell starts from an empty block (so it inherits nothing the SCM started the service with),
+then `remote_control::shell_environment` adds `SystemRoot`, `SystemDrive`, `ProgramFiles`, `PATH` and
+each name in `SHELL_ENV_PASSTHROUGH` that the service has set (`COMPUTERNAME`, `windir`, `TEMP`,
+`TMP`, `ProgramData`, `PATHEXT`, `ComSpec`, `PSModulePath` and so on). Windows' own tools need them:
+`shutdown.exe` reads `COMPUTERNAME` and exits 203 without it, ordering nothing (it looked like a
+restart that never happened), and `reg.exe` would not run until `PATHEXT` was set. Not the whole
+block, because the service's environment can carry Kintsugi's own variables
+(`PATCHING_AGENT_API_BASE_URL` and the like) that a person in the shell has no need of. Add a name to
+the list, not a pass-through of everything.
 
 
 ## Remote control: Ctrl+Alt+Del, pasted text and the support chat
@@ -751,13 +800,44 @@ decision (1 Dec 2026).
   (`Test-InVendorFolder`: `drivers\CrowdStrike\CSBoot.sys`) is copied; one directly in `drivers` is `skipped` ("in the drivers
   folder itself, which setup carries or leaves out on purpose"), and so is one signed by exactly `Microsoft Windows` (signer
   common name, `Test-WindowsComponent`: Windows' own components, such as Defender's `drivers\wd`; a vendor's ELAM driver carries a
-  different Microsoft publisher name and is still copied). Setup excludes WESP (`wesp.sys`, `wesp_elam.sys`, "a system
+  different Microsoft publisher name and is still copied). **Defender's own `drivers\wd\` is the exception** (IP-1334,
+  `Test-DefenderDriver`): a Start 0 driver there is copied although Microsoft-signed, with the same validly-signed, SHA-256 and
+  never-overwrite rules and the same "never stop the run" handling, because one PC's rollback was fixed only by copying Defender's
+  `wd` drivers into NewOS by hand (IP-1273 item 2). Everything else stays: other Microsoft-signed drivers skipped, and drivers directly
+  in `drivers\` (WinSetupMon, wesp, wespelam, HpPair) skipped. Setup excludes WESP (`wesp.sys`, `wesp_elam.sys`, "a system
   object") deliberately: a run that copied them as well rolled back (two PCs), and with only CSBoot.sys copied the repair
   completed. **A CSBoot rollback is retried once by this agent** (`State::give_back_csboot_rollback`, run in `State::load`
   beside the unexplained give-back): when `tried_because` names `CSBoot.sys`, the last medium comes off `tried`, the note says
   it is tried again with the same ISO, and `boot_driver_rule_retry` stays true, so a second CSBoot rollback is final. Never for
   a medium setup refused, nor when the last run was an upgrade (`purpose`: its medium never touches `tried_because`). The Falcon skip on the ISO upgrade is unchanged: lifting it waits for a real PC completing with this
   rule and for the fleet results (IP-1133).
+- **A rollback with a setup code and no driver named is tried once more after 24 hours** (IP-1334,
+  `State::give_back_setup_code_once`, `SETUP_CODE_RETRY_SECS`, run in `State::load` beside the other two give-backs). When
+  `tried_because` has "setup result 0x" and none of CSBoot.sys, "could not copy" or "missing from the new Windows"
+  (`is_setup_code_rollback`), the last medium comes off `tried` after a day, the note says it is tried again with the same ISO,
+  and `State::setup_code_retry` stays true, so a second such rollback is final: its note says it rolled back twice and the PC
+  needs a person (replace or reimage) (`rollback_note`). Evidence: four PCs rolled back with 0xC1900101-0x20017 and no driver
+  named, and every second try with the same media worked (IP-1273 T2, 3). Before this, `has_named_cause` counted a setup code
+  as a named cause, so neither the CSBoot give-back nor the 7-day one ever retried it. A CSBoot rollback keeps its own rule, an
+  unexplained one its 7 days, and a refusal or an upgrade is never given back here.
+- **The PC stays awake from the start of `prepare_and_run` until setup has staged or failed** (IP-1334): the `KeepAwake` guard
+  (`keep_awake.rs`) is held across the ISO download and `SETUP_BUDGET`, and dropped on every return. Evidence: a Surface that
+  slept between short wakes for a day only progressed while awake (IP-1273 T7). Setup starts only on mains power, so the guard's
+  own refusal to hold a request on battery never applies.
+- **Not beside a setup somebody else started** (IP-1334, `other_setup_running`): before setup starts, a running `SetupHost.exe`
+  or `setupprep.exe` (any folder, by file name) that is not one of this agent's own children makes it wait, `Outcome::Waiting`
+  "Windows setup is already running on this PC". A process listing that fails waits too. Nothing of this agent's is running at that
+  point (a setup it started earlier is `Stage::Running`, which `tick` handles), so the list of its own pids is empty there.
+- **After a REPAIRED, the pending Windows updates install at once** (IP-1334): `repair_install::tick` returns true on the tick
+  whose restart recorded the repair as having taken (an upgrade does not count), and `service::tick_repair_install` then runs
+  `install_os_updates_after_repair`: a search, and if anything is pending `RequestHandler::install_os_updates`, the install a collected
+  Windows forced run does. It keeps the PC awake, puts priority updates first, repairs and retries a failure, reports either outcome
+  and never takes a feature upgrade, so the feature upgrade tick after it runs as usual. **It never orders a restart**: the restart
+  policy does that on its hourly schedule (`reboot_pending` stays true). A restart refusal or a failure that left a restart is only
+  logged. It runs only where the silent pass would (`install_straight_after_repair`: an identity, not a server, no self-update
+  waiting) and never in maintenance mode. The tray's update progress card shows, as for any install: it is progress, not a warning.
+  (The first version used the silent pass's no-restart entry point, which never installs the cumulative update items 1 and 11 were
+  about, and used up the pass's one try per revision.)
 - **What waits.** Windows update installs (`blocks_updates`) and self-update (`busy`) wait while setup runs or is
   staged. A service restart would lose setup's result, and an update would fight it.
 - **How it ends.** After the restart, `InstallDate` decides: an in-place install resets it. Unchanged means Windows
@@ -1094,6 +1174,32 @@ say the rest; what is easy to break:
   (or `freeSpaceGb` GiB when empty) and `hiberfil.sys` exists, it runs `powercfg.exe /hibernate off` and prepends "Hibernation was turned off to
   free <size>, because a Windows update repair needed <needed> and the clean-up left <free>" to the event's detail (`hibernation_to_turn_off`, pure and
   tested). Kintsugi never turns it back on. Same `held` guards as the clean-up: never on Windows Server, never in maintenance.
+- **More room for an update that is short of space (IP-1335).** Three additions, from IP-1273 item 9 (a PC short of room got
+  about 3 GB from Windows' own leftovers and 5.6 GB from turning reserved storage off; another went from 10.3 to 36.2 GB):
+  - **Reserved storage** (`reserved_storage.rs`, after the hour's pre-download). When an update is held for space (the
+    pre-download's `Blocked::LowDisk` this pass, or the repair's request below) and `DISM /Online
+    /Get-ReservedStorageState` says it is on, `DISM /Online /Set-ReservedStorageState /State:Disabled` (System32, fixed
+    arguments) turns it off and `reserved-storage.json` `{ turned_off_at }` records it. It goes back on (`/State:Enabled`) at
+    once what it was off for is over (below), after 7 days at most, and on removal (`self_removal::run`).
+    **Only what Kintsugi turned off**: no record, no change. DISM refusing (servicing pending) is logged and tried again next
+    hour, not a failure. Never on a server. `decide` is pure and tested; DISM's reserved-storage calls were **not run off
+    Windows**. **"Installed" is not "no low-disk hold"** (review, findings 1 to 3): freeing room lifts the drive over 10 GB, so
+    the update is then merely Ready. The record keeps the ids of the updates held for space (`held_ids`), and it comes back
+    on only when none of them is in this hour's *finished* pre-download list (`begin_pass` clears it at the start, so a pass
+    that times out is "unknown" and changes nothing) and `os_update::reboot_pending()` is false, or at 7 days. The repair's
+    shortage is its own request file, `reserved-storage-request`, written by `update_repair::mark_short_of_space` and removed
+    by `clear_gave_up`: never `repair-short-of-space`, which `disk_cleanup::run_live` deletes every run.
+  - **`C:\$WinREAgent`** is removed by the script once its newest file is over a day old (a Windows RE update writes there),
+    through `Remove-Safely` and never through a junction. **Before `takeown /R` and `icacls /T`, for it and for the upgrade
+    leftovers** (`Get-UnsafeToTakeOver`, review finding 4): the folder and every directory under it must not be a reparse
+    point (walked without descending into one) and its owner must be SYSTEM, TrustedInstaller or Administrators, else it is
+    skipped with the reason in the output. A folder a standard user made at the drive root is owned by them.
+  - **A 5-minute limit per step**: each `Measure-Bytes` call and each removal loop (`Remove-Junk`, Downloads, `$WinREAgent`)
+    stops at `$stepLimitSeconds` (300) on a `Stopwatch`, prints "stopped after 5 minutes" and lists it in the result's
+    `stoppedSteps`. A single `rd /s /q` already running is not interrupted. The script's own 60-minute budget is unchanged.
+  - **Decided, not built: capping a grown page file** (13 GB on one PC). It needs a restart and changes memory settings, and
+    reserved storage plus the clean-up covered every PC in the push. A DISM repair cut off by its own timeout (item 32)
+    needs nothing: IP-1188's resume carries it on at the next rung (`update_repair.rs`, `Rung`).
 - **Held, both ways**: on Windows Server, in maintenance, while a feature upgrade, a repair install, a Windows update or a
   `wusa` runs. A requested run held for a reason that passes reports `deferred`, so the action is asked again; a server
   reports `skipped`. Setup's folders are kept while a restart is pending or an upgrade or repair install is staged.
@@ -1391,6 +1497,52 @@ and the same run as SYSTEM installed them. The service is SYSTEM, so the agent i
 
 **Real-machine tests.** `log_collection::real_windows`, `hardware_check::real_windows` (it prints the
 report it read) and `health::real_windows` run the real PowerShell scripts through `run_powershell` and parse what `Get-WinEvent` really returns. They are `cfg(windows)`, so they run on CI's Windows runner but not under Wine (Wine has no PowerShell: use `-- --skip real_windows` there). They check the format, not failures.
+
+## CrowdStrike out of the way of a repair install (`falcon_uninstall.rs`, IP-1342)
+
+The `falcon-uninstall` log-collection action, one step of the server's CrowdStrike repair route (`FalconRepairRoute*` in
+`src/CLAUDE.md`): a repair install that rolled back on a CrowdStrike boot driver (`CSBoot.sys`, 0xC1900101) is run again
+with Falcon off the PC, then Kintsugi's own security-agent install puts Falcon back. **Only an administrator's click on one
+PC starts it**; the agent never decides. Done by hand for two PCs on 21 and 22 Dec 2026 (IP-1273), and this is that route.
+
+- **Falcon's own cached uninstaller, as a direct child of the service.** `pick_uninstaller` reads the CrowdStrike Windows
+  Sensor's Add/Remove Programs entry (both HKLM views) and takes `BundleCachePath`, else the program in `UninstallString`, but
+  the registry only *names* a file and the service runs it as SYSTEM, so `validated_uninstaller` checks it again right before
+  it runs (IP-1342 review): it is resolved (`canonicalize`), must be `FalconSensor_Windows.x64.exe` directly inside a bundle folder
+  of **this machine's `%ProgramData%\Package Cache`** (`is_in_package_cache`; a user's `%LOCALAPPDATA%\Package Cache` or another drive is
+  refused), neither it nor its folder may be a link, junction or other reparse point, and Windows must report a valid
+  **CrowdStrike, Inc.** Authenticode signature on it (`security_install::crowdstrike_signature_ok`, the check the downloaded installer
+  already gets). Any failure is `skipped` with the reason, and nothing runs. It then runs `/uninstall /quiet /norestart /log
+  <falcon-uninstall.log in the state directory>` through `upgrade::run_bounded` (15 minutes, tree killed on timeout). **Not
+  a scheduled task**: from Task Scheduler it failed 0x80070005, and on battery a scheduled task never started (IP-1273
+  items 25, 26). IP-1336's job object was not merged when this was written; move to it when it is.
+- **It does not switch uninstall protection off.** The server does that through the Falcon API, for that one host, before
+  it sends the action. With protection on, the uninstaller refuses and the action fails with the last 20 lines of its log.
+- **Done means `CSAgent` is gone** (its Services key), however the uninstaller ended: after the 15-minute kill with `CSAgent` already absent the action stamps the flag, arms the repair and answers `done`, not `failed` (`verdict`). Otherwise `failed`: the repair would roll back on the same driver. Then
+  `repair_install::request` arms the repair install as a `repair-install` action does (one already wanted or running is
+  fine). `skipped`: a server, Windows setup running, Falcon not installed, no uninstall entry, installer not on the disk.
+- **The per-device security-install flag** (`security-agent-install-enabled`) is written with `falcon-repair-route` before
+  the uninstaller runs, so the install pass will run the reinstall job the server queues. **Only when absent**: an
+  administrator's own flag is left as it is. When the uninstall has finished the flag gains a second line,
+  `uninstalled=<epoch>` (`stamp_uninstalled`). `falcon_uninstall::after_probe`, called after each security-agent report, deletes
+  the flag only on a **fresh** check: one whose `checked_at` is after that stamp, that says Falcon is ok, with the `CSAgent`
+  service key really present (`check_ends_the_hold`). **Why:** the security-agent check is cached for 55 minutes, so a check made
+  before the uninstall still said ok and deleted the flag in the same cycle as the uninstall, and the reinstall job was never asked for
+  (IP-1342 review). A flag with no stamp is left alone. After that the install pass goes back to off, as it was by hand on 22 Dec.
+  **A failed uninstall removes the flag this call made** (`abandon_flag`: start error, timeout, `CSAgent` still there), since the stamp-only `after_probe` would never clear an unstamped one;
+  a flag already there is not this call's to remove. **A second request after a lost answer says `done`** (`already_uninstalled`: flag ours, stamped, `CSAgent` gone),
+  not "not installed": the first answer may never have reached the server, because removing the sensor can drop the network.
+- **The rollback report already names the driver**: `rollback_reason` says "setup could not copy CrowdStrike\CSBoot.sys
+  into the new Windows" with "setup result 0xC1900101-0x20017", which is what the server matches to offer the button.
+- **The repair install's outcome is reported, for the server** (`repair_install::report`, `windowsUpdateState.repairInstall`):
+  `{stage: idle|wanted|running|staged, outcome: repaired|gaveUp, outcomeUtc}`, in the check-in's existing `windowsUpdateState`, no new
+  route. `repaired` is the restart that showed `InstallDate` moved; `gaveUp` is a rollback, a setup refusal, a failed copy or every medium
+  on offer already tried (said once per request, so its time stays the first). Only a repair's, never an upgrade's. The route
+  waits on it before Falcon goes back, instead of guessing from a restart. Pinned by `the_repair_install_goes_under_the_name_the_server_reads`
+  here and `RepairInstallReportTests` on the server.
+- Tests: the ARP pick (`the_sensors_cached_uninstaller_is_picked_from_its_entry`, `nothing_but_falcons_installer_...`),
+  the command line, the log tail and the flag round trip. **The uninstall itself has not run against a real sensor from
+  here**; `hardware_check`'s Fake covers the action's wiring.
 
 ## The maker's BIOS (`maker_bios.rs`, 0.65.0)
 
@@ -1857,6 +2009,26 @@ The `REPAIR_BLOCKED` text says "It runs on the metered connection once it has wa
 **The two files go in checkpoint first, and "not applicable" is success.** The catalog returns a 24H2-and-later update's two files in no stable order, so `in_install_order` sorts them by the KB number in the file name (the checkpoint is the lower one, Microsoft's own order). `wusa` answers a checkpoint that the installed cumulative update has superseded with 0x80240017 ("not applicable", exit 2149842967), on almost every PC this ladder runs on; `msu_result` counts it as done for that file, like 2359302 ("already installed"), and the main package goes on. Only the first install after it, which runs the real check, can fail the step.
 
 **A restart that wusa asked for is not lost with a later failure.** wusa's 3010 means installed, restart wanted. If the install after it then fails, the `NEEDS_REPAIR` text carries `os_update::REBOOT_REQUIRED_MARKER` (and so does a failure of the second `.msu` after the first one's 3010, through `install_all`), which `os_update::failure_needs_restart` reads, so a forced run still restarts the host; the registry's own pending-restart keys report it to the server either way.
+
+**A second 0x80240034 for one update clears the download cache and tries again at once** (IP-1334,
+`os_update::retry_after_repeated_download_failure`, `DownloadFailures`). `download-failures.json` keeps, per update id, the last download failure's code and time, read from the install script's own
+`download failed <id> 0x<code>` line (beside the unchanged `download result code` one the server classifies). A 0x80240034 line whose previous failure, within three days, had the same code runs `run_clear_download_cache` and the install once more, for the
+ordinary install (`install_and_repair`, after `repair_for` finds nothing) and for a feature upgrade (`install_feature_upgrade`, inside
+its running mark). The first one is retried the ordinary way; once cleared, the same run of failures does not clear again, and a gap of
+three days makes the next a first. 0x80240034 is not in `DOWNLOAD_CACHE_CODES` on purpose: only the repeat clears. Evidence: a feature
+upgrade failed to download twice with it on a healthy PC and clearing `SoftwareDistribution\Download` fixed it (IP-1273 items 24, 11).
+
+**An update that rolled back at restart says which step** (IP-1334, `os_update::settle_pending_after_restart`). When an install
+says a restart is required, `run_install` saves `pending-after-restart.json` (`restarting_updates_in`: the ids and KBs of the updates that
+restart, from `installed update <id> restart=<n> kb=<KBs>` lines the install script now prints; the build; the time; never a Defender
+definitions update, which keeps its id and is offered every day). At the first check-in after a later boot, if the search (which now
+prints `ID=` for every update it offers) lists any of those ids again and the build has not moved, it rolled back (a feature upgrade's id is left out: `feature_update` reports its own): the newest
+`CbsPersist_*.log` and the last 4 MB of `CBS.log` are read as plain files (`cbs_failure_in`: the last `Failed execution of queue item
+Installer: <name> (` and the first HRESULT in its line or the next) and "<KB> rolled back at restart: Windows' '<installer>' step failed
+(<HRESULT>)." is filed under `OS_FAILURE_APPLICATION_NAME` (or "...; the CBS log names no failing step."). `rolled-back-updates.json`
+counts rollbacks per KB, so the second ends "It has rolled back twice."; an install that took forgets the count. The file is deleted once read
+and the next install retries as usual. Evidence: Kintsugi showed only "InProgress 0x80242014" while CBS named the failing advanced
+installer and 0x800F0922 (IP-1273 T1). Not testable off Windows: the CBS files themselves (the parser has tests on synthetic excerpts).
 
 **Hand-over to the in-place repair install (`repair_install.rs`, #176).** `NEEDS_REPAIR` is the cue, and nothing here starts the repair install: `repair_install::note_failure` is told every failed install's text and schedules one only after the same servicing breakage in two different boots, which this ladder's repeated `NEEDS_REPAIR` (also while backed off) satisfies. While setup runs or is staged `os_update::install` returns before the ladder starts. The other way round, `repair_install::tick` does not start a wanted repair install while `os_update::install_running()` is true (the ladder included, and also after a caller such as the tray has given up waiting); the stage stays Wanted and the next tick tries again. After a repair install the next install that works clears the give-up.
 

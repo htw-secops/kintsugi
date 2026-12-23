@@ -11,9 +11,12 @@ public class GetAutonomyCauseDevicesQueryHandler : IRequestHandler<GetAutonomyCa
     private readonly IUpgradePathRepository _upgradePaths;
     private readonly Vulnerabilities.HostVendorVerdictReader? _verdicts;
 
+    private readonly IFalconRepairRouteRepository? _falconRoutes;
+
     public GetAutonomyCauseDevicesQueryHandler(IHostRepository hosts, IPatchFailureRepository failures, IUpgradePathRepository upgradePaths,
-        Vulnerabilities.HostVendorVerdictReader? verdicts = null)
+        IFalconRepairRouteRepository? falconRoutes = null, Vulnerabilities.HostVendorVerdictReader? verdicts = null)
     {
+        _falconRoutes = falconRoutes;
         _verdicts = verdicts;
         _hosts = hosts;
         _failures = failures;
@@ -22,7 +25,7 @@ public class GetAutonomyCauseDevicesQueryHandler : IRequestHandler<GetAutonomyCa
 
     public async Task<AutonomyDevicesPageDto> Handle(GetAutonomyCauseDevicesQuery request, CancellationToken cancellationToken)
     {
-        var inputs = await AutonomyInputs.LoadAsync(_hosts, _failures, _upgradePaths, cancellationToken, verdicts: _verdicts);
+        var inputs = await AutonomyInputs.LoadAsync(_hosts, _failures, _upgradePaths, cancellationToken, null, _falconRoutes, _verdicts);
         var cause = inputs.Causes(DateTimeOffset.UtcNow).FirstOrDefault(c => c.Key == request.Key)
             ?? throw new NotFoundException($"No cause '{request.Key}' is holding patching up.");
 

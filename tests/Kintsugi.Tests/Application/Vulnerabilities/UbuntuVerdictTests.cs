@@ -298,7 +298,7 @@ public class UbuntuVerdictTests
             [linux.Id] = new("22.04", "24.04", [new("CVE-2024-9680", "ignored", "not-affected", "t")], "s")
         };
 
-        var causes = AutonomyCauseAnalyzer.Analyze([linux], [], new Dictionary<Guid, int>(), DateTimeOffset.UtcNow, upgrades);
+        var causes = AutonomyCauseAnalyzer.Analyze([linux], [], new Dictionary<Guid, int>(), DateTimeOffset.UtcNow, releaseUpgrades: upgrades);
 
         var cause = causes[^1];
         Assert.Equal(AutonomyCauseAnalyzer.ReleaseUpgrade, cause.Key);

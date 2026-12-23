@@ -50,4 +50,8 @@ public interface IHostEventRecorder
     /// <summary>A revealed BitLocker recovery password was replaced on the host (IP-1160). <paramref name="detail"/> names the
     /// old key ID, never a password. No actor: the agent did it, because a reveal asked.</summary>
     Task BitLockerKeyRotatedAsync(Guid hostId, string detail, DateTimeOffset at, CancellationToken cancellationToken);
+
+    /// <summary>A step of the CrowdStrike repair route (IP-1342). <paramref name="actor"/> is the administrator who clicked, on the first
+    /// step, and null after: the server's own background run moved it.</summary>
+    Task FalconRepairRouteAsync(Guid hostId, string? actor, string detail, DateTimeOffset at, CancellationToken cancellationToken);
 }

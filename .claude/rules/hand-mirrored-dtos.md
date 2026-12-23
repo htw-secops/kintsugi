@@ -106,12 +106,15 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   JSON object and kept by the server as the text it arrived as (`Host.WindowsUpdateStateJson`, 4000 characters, a
   longer one ignored rather than refused). Nothing judges it, and the build and revision are deliberately not in
   it: they travel as `operatingSystemVersionId`, which `WindowsPatchCompliance` reads. Renaming a field in the Rust
-  struct changes what a later reader of the JSON finds; nothing cross-checks the two. **Two parts of it are read by
-  name.** `featureUpgrade` (`feature_repair::Report`) is `FeatureUpgradeStatus.Describe`'s (see `src/CLAUDE.md`).
+  struct changes what a later reader of the JSON finds; nothing cross-checks the two. **Three parts of it are read by
+  name** (the third is `repairInstall`, below). `featureUpgrade` (`feature_repair::Report`) is `FeatureUpgradeStatus.Describe`'s (see `src/CLAUDE.md`).
   `pendingFeatureUpgrade` (`feature_update::Report`: `target`, `title`, `waiting`, `installing`) becomes the
   "Feature upgrade" row on a host's Pending updates in `GetHostActivityQueryHandler.FeatureUpgradeRow`, which the admin UI
   reads as `PendingUpdateDto`'s `kind` `FeatureUpgrade`, `note` and `installing` (`pendingUpdateFromJson`). Pinned on the
   agent by `the_pending_feature_upgrade_goes_under_the_name_the_server_reads` and on the server by `HostActivityTests`.
+- **`windowsUpdateState.repairInstall` (IP-1342) is read by the CrowdStrike repair route**: `repair_install::Report` (`stage`, `outcome`
+  `repaired|gaveUp`, `outcomeUtc`, camelCase) against `RepairInstallReport` in `Kintsugi.Application/FalconRepair/`. Pinned on the agent by
+  `the_repair_install_goes_under_the_name_the_server_reads` and on the server by `RepairInstallReportTests`. A word the server does not know reads as no outcome.
 - **`CreateHostCommand.HardwareInventory` is Windows-only too, and typed** (IP-1135). The `HardwareInventory` record
   (`Kintsugi.Application/Hosts/HardwareInventory.cs`: `machine`, `cellular`, `monitors`, camelCase) mirrors
   `clients/windows-agent/src/hardware_inventory.rs` field for field, and the admin UI reads it back from `HostDto` in
@@ -198,8 +201,8 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   a contract with the server's analyzer: `notify` (`MCE|CMC|NMI|PCIe|BOOT|INIT|other`), section `kind`
   (`processor|memory|pcie|firmware-crashlog|other`), section `severity` (`recoverable|fatal|corrected|
   informational`), action `outcome` (`done|skipped|deferred|failed`; `deferred` is not counted as tried by `DeviceRepairLadder.StepResult`) and the action names `memory-test`,
-  `device-updates`, `maker-bios`, `system-repair` and `repair-install` (`hardware_check::MEMORY_TEST`/`DEVICE_UPDATES`/`MAKER_BIOS`/
-  `SYSTEM_REPAIR`/`REPAIR_INSTALL`, against `LogCollection`'s `…Action` constants and the writer's switch in
+  `device-updates`, `maker-bios`, `system-repair`, `repair-install` and `falcon-uninstall` (`hardware_check::MEMORY_TEST`/`DEVICE_UPDATES`/`MAKER_BIOS`/
+  `SYSTEM_REPAIR`/`REPAIR_INSTALL`/`FALCON_UNINSTALL`, against `LogCollection`'s `…Action` constants and the writer's switch in
   `DeviceInvestigationWriter.Automated`). The size coupling: the agent holds
   `hardware` under `hardware_check::MAX_HARDWARE_BYTES` (32 KB), and `LogPayload.Sanitise` drops a larger
   one, so raise the server's figure first.

@@ -205,15 +205,25 @@ returns and calling `Handle::update` from inside one would wait on itself; `repo
 
 `os_update::install` is fixed Rust, not a signed script: it takes no input and runs only the package
 manager's own upgrade verb, so there is nothing to sign and nothing an AI could change. On apt it does
-four things beyond the upgrade itself, all in `os_update.rs`:
+six things beyond the upgrade itself, all in `os_update.rs`:
 
-- **Waits for the dpkg lock** (`-o DPkg::Lock::Timeout=300` on `update` and `upgrade`). Without it a host
+- **The upgrade is `upgrade --with-new-pkgs`, phased updates included** (IP-1339, `apt_upgrade_args`). A plain
+  `upgrade` never installs a package that is new, so a new kernel (`linux-image-<abi>`) never installed. Still
+  never `dist-upgrade` or `full-upgrade`, which can remove packages. The dry run that counts pending updates
+  uses the same two options. A desktop gone more than a week catches up at its next check-in (`os_catch_up.rs`,
+  see "Linux operating-system packages" in `clients/CLAUDE.md`).
+- **Repairs a broken package state** (`apt-get -y -f install --no-remove`, `fix_broken_packages`) after the dpkg repair and
+  before the index refresh. **`--no-remove` is required**: with `-y`, `-f install` removes whatever the resolver proposes
+  (a vendor `.deb` with an unmet dependency, a security sensor, this agent), and with it apt aborts instead. It also
+  carries the two `--force-conf*` options. Best-effort: a failure is logged and the upgrade reports the real one. A test
+  requires every apt argument list in the module to say `--no-remove` or use a verb that cannot remove.
+- **Waits for the dpkg lock** (`-o DPkg::Lock::Timeout=900` on `update`, `-f install` and `upgrade`). Without it a host
   busy with `unattended-upgrades` failed at once with "Could not get lock" and filed a failed update
   for something that cleared itself in a minute. It is a `-o` option, so an `apt` older than 1.9.11
   ignores it and behaves as before.
 - **Repairs an interrupted install** (`dpkg --configure -a`, with the same `--force-conf*` options)
   before anything else, **waiting for the dpkg lock first**. dpkg has no `Lock::Timeout` of its own, so
-  `run_waiting_for_dpkg_lock` retries it every 5 s for the same 300 s while — and only while — dpkg says
+  `run_waiting_for_dpkg_lock` retries it every 5 s for the same 900 s while — and only while — dpkg says
   the lock is held; it never removes a lock file or signals the holder. It used to run once, before
   anything waited, so a busy host skipped the repair. Best-effort; a failure is logged and the install
   then fails with dpkg's own message, which the server turns into "dpkg was interrupted".

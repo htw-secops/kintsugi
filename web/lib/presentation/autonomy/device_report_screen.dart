@@ -24,6 +24,7 @@ import 'device_report_logs.dart';
 import 'device_report_model.dart';
 import 'device_report_pdf_model.dart';
 import 'device_report_timeline.dart';
+import 'falcon_repair_route_panel.dart';
 
 /// One device: what happened to it, whether Kintsugi was involved, what it could be, and the log an
 /// administrator asked its agent to collect. One device at a time; it never lists a group.
@@ -278,6 +279,8 @@ class _DeviceReportScreenState extends State<DeviceReportScreen> {
             saving: _saving,
           ),
           const SizedBox(height: 14),
+          // CrowdStrike's repair route (IP-1342): nothing at all unless the repair was blocked by a CrowdStrike driver.
+          if (report.host.platform == DevicePlatform.windows) FalconRepairRoutePanel(hostId: widget.hostId),
           _WhatHappened(report: report),
           if (report.autoInvestigation != null) ...[
             const SizedBox(height: 14),

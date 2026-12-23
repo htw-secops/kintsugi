@@ -94,6 +94,7 @@ public class SecurityAgentInstallJobConfiguration : IEntityTypeConfiguration<Sec
         builder.Property(j => j.Status).HasConversion<string>().HasMaxLength(16).IsRequired();
         builder.Property(j => j.Reason).HasMaxLength(SecurityAgentInstallJob.MaxReasonLength);
         builder.Property(j => j.Error).HasMaxLength(SecurityAgentInstallJob.MaxErrorLength);
+        builder.Property(j => j.BypassReason).HasMaxLength(300);
         builder.HasIndex(j => new { j.HostId, j.CreatedAtUtc });
         builder.HasIndex(j => j.Status);
         // The job is the audit record, so it outlives nothing it should not: it goes with its host and with nothing else.
