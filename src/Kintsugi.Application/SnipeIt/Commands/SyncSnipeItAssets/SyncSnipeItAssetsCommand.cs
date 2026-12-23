@@ -87,10 +87,13 @@ public class SyncSnipeItAssetsCommandHandler : IRequestHandler<SyncSnipeItAssets
     private readonly ISnipeItClient _snipe;
     private readonly IUnitOfWork _unitOfWork;
     private readonly IPrinterRepository _printers;
+    private readonly ISnipeItAssetSnapshotRepository _snapshot;
 
     public SyncSnipeItAssetsCommandHandler(
-        ISnipeItSettingsRepository settings, IHostRepository hosts, ISnipeItClient snipe, IUnitOfWork unitOfWork, IPrinterRepository printers)
+        ISnipeItSettingsRepository settings, IHostRepository hosts, ISnipeItClient snipe, IUnitOfWork unitOfWork, IPrinterRepository printers,
+        ISnipeItAssetSnapshotRepository snapshot)
     {
+        _snapshot = snapshot;
         _settings = settings;
         _hosts = hosts;
         _snipe = snipe;
@@ -145,6 +148,18 @@ public class SyncSnipeItAssetsCommandHandler : IRequestHandler<SyncSnipeItAssets
                 cancellationToken);
         }
 
+        // IP-1320: keep what Snipe said for the Hosts page and the Coverage panel, before anything is planned or written.
+        // Only a read, so a dry run and a tripped breaker keep it too. With the archived list unread the table is left
+        // alone: it would otherwise drop every archived asset. A failed save is a warning, never a failed sync.
+        var snapshotWarning = archivedError is null
+            ? await SnipeItSnapshotWriter.WriteAsync(_snapshot, _unitOfWork, assets, archived, now, cancellationToken)
+            : null;
+
+        // A failed snapshot save calls DiscardChanges, which clears the whole change tracker and so detaches the settings row
+        // loaded above: SpendAllowNextRun and the run report below would then change an entity nobody saves. Read it again
+        // (the same tracked row when nothing was detached).
+        settings = await _settings.GetAsync(cancellationToken) ?? settings;
+
         // The office internet addresses are the Printers page's (SnipeItOffice): one list, read once per run.
         var offices = await _printers.GetSettingsAsync(cancellationToken);
         var plan = Planner.Build(settings, hosts, assets, models, manufacturers, offices, archived);
@@ -174,7 +189,7 @@ public class SyncSnipeItAssetsCommandHandler : IRequestHandler<SyncSnipeItAssets
         var skipped = plan.Skipped.Take(SnipeItSync.MaxListEntries).ToList();
         var notInSnipe = plan.NotInSnipe.Take(SnipeItSync.MaxListEntries).ToList();
         var statusHosts = plan.StatusHosts?.Take(SnipeItSync.MaxListEntries).ToList();
-        var warnings = plan.Warnings.Concat(archivedError is null ? [] : [archivedError]).Take(SnipeItSync.MaxListEntries).ToList();
+        var warnings = plan.Warnings.Concat(archivedError is null ? [] : [archivedError]).Concat(snapshotWarning is null ? [] : [snapshotWarning]).Take(SnipeItSync.MaxListEntries).ToList();
         var truncated = plan.Writes.Count > SnipeItSync.MaxPlanEntries;
 
         if (dryRun || (tripped && !allowOnce))

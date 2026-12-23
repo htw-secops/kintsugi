@@ -9,6 +9,9 @@ public class RecordKpiSnapshotCommandHandler : IRequestHandler<RecordKpiSnapshot
     private readonly IHostRepository _hosts;
     private readonly IPatchFailureRepository _failures;
     private readonly IUpgradePathRepository _upgradePaths;
+    private readonly IHostUpdateDownloadRepository _downloads;
+    private readonly IForcedPatchRunRepository _forcedRuns;
+    private readonly IWindowsPatchBaselineRepository _baselines;
     private readonly IHostEventRepository _events;
     private readonly IKpiSnapshotRepository _snapshots;
     private readonly IUnitOfWork _unitOfWork;
@@ -17,6 +20,9 @@ public class RecordKpiSnapshotCommandHandler : IRequestHandler<RecordKpiSnapshot
         IHostRepository hosts,
         IPatchFailureRepository failures,
         IUpgradePathRepository upgradePaths,
+        IHostUpdateDownloadRepository downloads,
+        IForcedPatchRunRepository forcedRuns,
+        IWindowsPatchBaselineRepository baselines,
         IHostEventRepository events,
         IKpiSnapshotRepository snapshots,
         IUnitOfWork unitOfWork)
@@ -24,6 +30,9 @@ public class RecordKpiSnapshotCommandHandler : IRequestHandler<RecordKpiSnapshot
         _hosts = hosts;
         _failures = failures;
         _upgradePaths = upgradePaths;
+        _downloads = downloads;
+        _forcedRuns = forcedRuns;
+        _baselines = baselines;
         _events = events;
         _snapshots = snapshots;
         _unitOfWork = unitOfWork;
@@ -38,7 +47,7 @@ public class RecordKpiSnapshotCommandHandler : IRequestHandler<RecordKpiSnapshot
             return 0;
         }
 
-        var inputs = await AutonomyInputs.LoadAsync(_hosts, _failures, _upgradePaths, cancellationToken, _events);
+        var inputs = await AutonomyInputs.LoadAsync(_hosts, _failures, _upgradePaths, _downloads, _forcedRuns, _baselines, cancellationToken, _events);
         if (inputs.Hosts.Count == 0)
         {
             return 0;

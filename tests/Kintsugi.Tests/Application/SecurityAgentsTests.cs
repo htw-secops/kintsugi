@@ -271,7 +271,7 @@ public class SecurityAgentsTests
         var result = await new GetHostsQueryHandler(
                 hosts, upgradePaths.Object, vulnerabilities.Object, new Mock<IInstalledPackageRepository>().Object, packages.Object,
                 failures.Object, events.Object, baselines.Object,
-                SecurityAgentTestSupport.Repository(rows, changed), SecurityAgentTestSupport.Expecting(Falcon), Mock.Of<IAssetRecordRepository>(), Mock.Of<IBitLockerKeyRepository>())
+                SecurityAgentTestSupport.Repository(rows, changed), SecurityAgentTestSupport.Expecting(Falcon), Mock.Of<IAssetRecordRepository>(), Mock.Of<IBitLockerKeyRepository>(), CoverageTestSupport.Devices(), CoverageTestSupport.FalconSettings(), CoverageTestSupport.SnipeAssets(), CoverageTestSupport.SnipeSettings())
             .Handle(new GetHostsQuery(), CancellationToken.None);
         return result.ToDictionary(h => h.Hostname);
     }

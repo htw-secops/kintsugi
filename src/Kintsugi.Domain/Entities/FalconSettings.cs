@@ -54,6 +54,9 @@ public class FalconSettings : BaseEntity
     public int? LastSyncFindings { get; private set; }
     public int? LastSyncUnmatched { get; private set; }
     public int? LastSyncStale { get; private set; }
+
+    /// <summary>How many devices the last good device-list pull held (IP-1320). Null until one has worked.</summary>
+    public int? LastSyncDevices { get; private set; }
     public string? LastError { get; private set; }
 
     /// <summary>When <see cref="LastError"/> was recorded. Null when there is no error.</summary>
@@ -171,6 +174,31 @@ public class FalconSettings : BaseEntity
 
         FailedPasses = 0;
         ConnectionAlertSent = false;
+        MarkUpdated();
+    }
+
+    /// <summary>The hourly device-list pull worked (IP-1320, "Coverage: CrowdStrike and Snipe-IT against Kintsugi" in
+    /// src/CLAUDE.md). Writes the fields the removed findings sync left without a writer, so they now describe this pull.</summary>
+    public void RecordDevicePull(int devices, DateTimeOffset at)
+    {
+        LastSyncUtc = at;
+        LastSuccessUtc = at;
+        LastSyncStatus = StatusOk;
+        LastSyncDevices = devices;
+        // A pull is a Falcon call too (IP-1338): the stored connection error and its time go together.
+        LastError = null;
+        LastErrorUtc = null;
+        LastConnectedUtc = at;
+        MarkUpdated();
+    }
+
+    /// <summary>A pull that failed changes nothing else: the device rows already held stay.</summary>
+    public void RecordDevicePullFailure(string error, DateTimeOffset at)
+    {
+        LastSyncUtc = at;
+        LastSyncStatus = StatusError;
+        LastError = string.IsNullOrWhiteSpace(error) ? "The device list pull failed." : (error.Length > MaxErrorLength ? error[..MaxErrorLength] : error);
+        LastErrorUtc = at;
         MarkUpdated();
     }
 

@@ -133,6 +133,40 @@ class AssetWorkflow extends Equatable {
   List<Object?> get props => [kind, state, since, url];
 }
 
+/// What Snipe-IT says about a host, mirroring `HostDto.snipe` (IP-1320). [state] is `matched`, `notInSnipe`, `duplicate` or
+/// `unmatchableSerial`. Null on the host until the first Snipe-IT sync has run, and on an older server. Not [HostAsset.status],
+/// which is the asset register's own word. No person: [checkedOut] is only whether Snipe has it checked out.
+class HostSnipe extends Equatable {
+  const HostSnipe({
+    required this.state,
+    this.statusName,
+    this.statusType,
+    this.assetTag,
+    this.modelName,
+    this.link,
+    this.archived = false,
+    this.checkedOut = false,
+    this.pulledUtc,
+  });
+
+  final String state;
+  final String? statusName;
+
+  /// Snipe's status type: `deployable`, `pending`, `undeployable` or `archived`.
+  final String? statusType;
+  final String? assetTag;
+  final String? modelName;
+
+  /// The asset's page in Snipe-IT: set only when the saved address is https.
+  final String? link;
+  final bool archived;
+  final bool checkedOut;
+  final DateTime? pulledUtc;
+
+  @override
+  List<Object?> get props => [state, statusName, statusType, assetTag, modelName, link, archived, checkedOut, pulledUtc];
+}
+
 /// What the asset register says about a host, mirroring `HostDto.asset`. Null on the host when the
 /// register does not list its serial, or no register is configured; every field here may be null too.
 ///
@@ -241,6 +275,9 @@ class HostSummary extends Equatable {
     this.securityAgents,
     this.securityAgentsReason,
     this.securityAgentDeviceIdChanged = false,
+    this.crowdStrike,
+    this.crowdStrikeReason,
+    this.snipe,
     this.securityTools = const [],
     this.diskEncryption,
     this.recoveryKeyEscrow,
@@ -362,6 +399,18 @@ class HostSummary extends Equatable {
   /// Which provider caused [securityAgents] and why, in a sentence.
   final String? securityAgentsReason;
 
+  /// The Hosts page's CrowdStrike word (IP-1320), mirroring `HostDto.CrowdStrike`: the worse of what the Kintsugi agent sees
+  /// on the device and what CrowdStrike's own cloud says. One of `contained`, `notInstalled`, `stopped`, `notInCrowdStrike`,
+  /// `notSeen`, `reducedFunctionality`, `degraded`, `unknown`, `ok`; null when Falcon is not expected here, and for an older
+  /// server. An unknown word from a later server is shown as unknown.
+  final String? crowdStrike;
+
+  /// Both views in plain words, for the tooltip.
+  final String? crowdStrikeReason;
+
+  /// What Snipe-IT says about this host (IP-1320); null before the first Snipe-IT sync.
+  final HostSnipe? snipe;
+
   /// A security agent has reported more than one device id for this host, so the vendor's tool probably holds an
   /// old duplicate record to clean up.
   final bool securityAgentDeviceIdChanged;
@@ -457,6 +506,9 @@ class HostSummary extends Equatable {
         trayRunning,
         securityAgents,
         securityAgentsReason,
+        crowdStrike,
+        crowdStrikeReason,
+        snipe,
         securityAgentDeviceIdChanged,
         diskEncryption,
         recoveryKeyEscrow,

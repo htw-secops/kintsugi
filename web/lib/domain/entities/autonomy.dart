@@ -73,7 +73,7 @@ class AutonomyCause extends Equatable {
     required this.patchNowOffline,
   });
 
-  /// Fixed: "disconnected", "restart", "maintenance", or "failure:" plus the cause.
+  /// Fixed: "disconnected", "restart", "maintenance", "held-battery", "held-disk", "patch-now-unclaimed", "feature-upgrade-retry", or "failure:" plus the cause.
   final String key;
   final String title;
 

@@ -661,6 +661,20 @@ pub fn note_answered() {
     });
 }
 
+impl Warning {
+    /// Shown to the person and not answered yet: an OK pressed on any notice's card now would be read as its answer
+    /// (`restart_prompt::Command::NoticeAnswered` names no notice).
+    pub(crate) fn awaits_answer(&self) -> bool {
+        self.shown_at.is_some() && self.answered_at.is_none()
+    }
+}
+
+/// Whether the Downloads warning's card may be on the person's screen unanswered. The plug-in card (`battery_notice`) waits
+/// for it: one OK would answer both, and the answer decides when a person's files are deleted.
+pub(crate) fn warning_awaits_answer() -> bool {
+    read_state().warning.as_ref().is_some_and(Warning::awaits_answer)
+}
+
 /// The warning as the tray shows it: a card like the restart prompts, or the balloon on a tray too old for the card.
 fn notice() -> crate::restart_prompt::Notice {
     crate::restart_prompt::Notice {
@@ -673,6 +687,7 @@ fn notice() -> crate::restart_prompt::Notice {
             warning: NOTICE_WARNING.to_string(),
             open_downloads: true,
         }),
+        kind: Some(crate::restart_prompt::NoticeKind::Downloads),
     }
 }
 
@@ -1034,6 +1049,16 @@ mod tests {
         // A warning written before answers were counted reads as unanswered, so it can only fall back to the days rule.
         let state: State = serde_json::from_str(r#"{"last_run":5,"unsent":null,"warning":{"profile":"p","queued_at":1,"shown_at":2}}"#).unwrap();
         assert_eq!(state.warning.unwrap().answered_at, None);
+    }
+
+    #[test]
+    fn a_warning_awaits_its_answer_from_shown_until_answered() {
+        let mut warning = Warning { profile: "p".into(), queued_at: 1, shown_at: None, answered_at: None };
+        assert!(!warning.awaits_answer(), "not yet shown");
+        warning.shown_at = Some(2);
+        assert!(warning.awaits_answer());
+        warning.answered_at = Some(3);
+        assert!(!warning.awaits_answer());
     }
 
     #[test]

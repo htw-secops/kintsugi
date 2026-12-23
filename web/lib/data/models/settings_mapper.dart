@@ -381,4 +381,5 @@ FalconSettings falconSettingsFromJson(Map<String, dynamic> json) => FalconSettin
       lastErrorUtc: dateTimeFromJson(json['lastErrorUtc']),
       lastConnectedUtc: dateTimeFromJson(json['lastConnectedUtc']),
       browserUpdateApps: stringListFromJson(json['browserUpdateApps']),
+      lastSyncDevices: (json['lastSyncDevices'] as num?)?.toInt(),
     );
