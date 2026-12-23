@@ -18,4 +18,8 @@ public interface IUbuntuCveClient
 
 /// <param name="FixedVersion">Ubuntu's <c>description</c> field, which is the fixed version only when
 /// <paramref name="Status"/> is <c>released</c>; null otherwise.</param>
-public record UbuntuCveStatus(string SourcePackage, string Release, string Status, string? FixedVersion);
+/// <param name="Pocket">The archive pocket (<c>security</c>, <c>esm-infra</c>…), when Ubuntu names one.</param>
+public record UbuntuCveStatus(string SourcePackage, string Release, string Status, string? FixedVersion, string? Pocket = null);
+
+/// <summary>ubuntu.com answered 429: it is asking for fewer requests. The pass stops and the rest waits for the next one.</summary>
+public class UbuntuRateLimitedException() : Exception("ubuntu.com asked for fewer requests (HTTP 429).");

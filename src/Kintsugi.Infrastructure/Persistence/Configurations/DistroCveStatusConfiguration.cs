@@ -17,6 +17,8 @@ public class DistroCveStatusConfiguration : IEntityTypeConfiguration<DistroCveSt
         builder.Property(s => s.SourcePackage).IsRequired().HasMaxLength(255);
         builder.Property(s => s.Status).IsRequired().HasMaxLength(32);
         builder.Property(s => s.FixedVersion).HasMaxLength(128);
+        builder.Property(s => s.Pocket).HasMaxLength(32);
+        builder.Ignore(s => s.IsEsm);
 
         builder.HasIndex(s => new { s.CveId, s.Distro, s.Release, s.SourcePackage }).IsUnique();
     }

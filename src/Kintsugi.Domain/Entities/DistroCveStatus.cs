@@ -32,13 +32,23 @@ public class DistroCveStatus : BaseEntity
     /// <summary>The fixed package version, only when <see cref="Status"/> is <c>released</c>.</summary>
     public string? FixedVersion { get; private set; }
 
+    /// <summary>The archive pocket Ubuntu lists the status under: <c>security</c>, <c>updates</c>, <c>esm-infra</c>,
+    /// <c>esm-apps</c>. Null on a row stored before the column existed.</summary>
+    public string? Pocket { get; private set; }
+
+    /// <summary>An ESM pocket (<c>esm-infra</c>, <c>esm-apps</c>…): a fix there reaches only devices attached to
+    /// Ubuntu Pro, so it is not the normal fix a patch run delivers.</summary>
+    public bool IsEsm => IsEsmPocket(Pocket);
+
+    public static bool IsEsmPocket(string? pocket) => pocket?.StartsWith("esm", StringComparison.OrdinalIgnoreCase) == true;
+
     public DateTimeOffset FetchedAtUtc { get; private set; }
 
     private DistroCveStatus() { }
 
     public static DistroCveStatus Create(
         string cveId, string distro, string release, string sourcePackage, string status, string? fixedVersion,
-        DateTimeOffset fetchedAtUtc) =>
+        DateTimeOffset fetchedAtUtc, string? pocket = null) =>
         new()
         {
             CveId = cveId.ToUpperInvariant(),
@@ -47,6 +57,7 @@ public class DistroCveStatus : BaseEntity
             SourcePackage = sourcePackage,
             Status = status,
             FixedVersion = string.Equals(status, "released", StringComparison.Ordinal) ? fixedVersion : null,
+            Pocket = pocket,
             FetchedAtUtc = fetchedAtUtc
         };
 }

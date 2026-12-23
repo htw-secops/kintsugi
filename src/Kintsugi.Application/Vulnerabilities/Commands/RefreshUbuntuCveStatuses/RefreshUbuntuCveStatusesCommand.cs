@@ -18,7 +18,9 @@ public record RefreshUbuntuCveStatusesCommand : IRequest<RefreshUbuntuCveStatuse
 
 /// <param name="Problems">One line per failure, in the words the Vulnerabilities settings screen
 /// shows. A failure changes nothing that was already held.</param>
-public record RefreshUbuntuCveStatusesResult(int Fetched, IReadOnlyList<string> Problems);
+/// <param name="RateLimited">ubuntu.com answered 429, so the pass stopped early and the rest waits for the next one. Not a
+/// problem line: the caller logs it once as a warning.</param>
+public record RefreshUbuntuCveStatusesResult(int Fetched, IReadOnlyList<string> Problems, bool RateLimited = false);
 
 public class RefreshUbuntuCveStatusesCommandHandler : IRequestHandler<RefreshUbuntuCveStatusesCommand, RefreshUbuntuCveStatusesResult>
 {
@@ -27,6 +29,9 @@ public class RefreshUbuntuCveStatusesCommandHandler : IRequestHandler<RefreshUbu
 
     /// <summary>A verdict younger than this is not asked for again.</summary>
     public static readonly TimeSpan MaxAge = TimeSpan.FromHours(24);
+
+    /// <summary>A pause before each call after the first, so a pass of 200 is polite to ubuntu.com.</summary>
+    public static readonly TimeSpan PauseBetweenCalls = TimeSpan.FromMilliseconds(250);
 
     private const string Stage = "Reading Ubuntu's verdicts on exploited and critical CVEs";
 
@@ -67,17 +72,24 @@ public class RefreshUbuntuCveStatusesCommandHandler : IRequestHandler<RefreshUbu
         foreach (var cve in due)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (fetched + failed > 0) await Task.Delay(PauseBetweenCalls, cancellationToken);
             _progress.Report(Stage, cve, fetched + failed, due.Count);
             try
             {
                 var now = _time.GetUtcNow();
                 var answer = await _client.GetAsync(cve, cancellationToken);
                 var rows = answer
-                    .Select(s => DistroCveStatus.Create(cve, DistroCveStatus.Ubuntu, s.Release, s.SourcePackage, s.Status, s.FixedVersion, now))
+                    .Select(s => DistroCveStatus.Create(cve, DistroCveStatus.Ubuntu, s.Release, s.SourcePackage, s.Status, s.FixedVersion, now, s.Pocket))
                     .ToList();
                 await _repository.ReplaceAsync(cve, DistroCveStatus.Ubuntu, rows, cancellationToken);
                 await _unitOfWork.SaveChangesAsync(cancellationToken);
                 fetched++;
+            }
+            catch (UbuntuRateLimitedException)
+            {
+                // ubuntu.com asked for fewer requests: stop here, once, and leave the rest for the next pass.
+                _unitOfWork.DiscardChanges();
+                return new(fetched, problems, RateLimited: true);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {

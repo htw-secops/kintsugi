@@ -881,8 +881,7 @@ class _KevSectionState extends State<_KevSection> {
                     if (item.installedVersion != null) HintText('Installed ${item.installedVersion}'),
                     if (item.vendorVerdict != null) ...[
                       Text(item.vendorVerdict!.line),
-                      if (item.vendorVerdict!.noVendorFix)
-                        const HintText('No fix available from the vendor: a patch run cannot clear this.'),
+                      if (item.vendorVerdict!.hint case final hint?) HintText(hint),
                     ],
                     if (item.neededByLine() case final needed?) HintText(needed),
                     if (item.detectedUtc != null)

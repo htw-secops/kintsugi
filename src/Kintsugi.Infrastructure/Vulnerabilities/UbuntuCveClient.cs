@@ -2,6 +2,7 @@ using System.Net;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Kintsugi.Application.Common.Interfaces;
+using Kintsugi.Domain.Entities;
 
 namespace Kintsugi.Infrastructure.Vulnerabilities;
 
@@ -24,6 +25,8 @@ public partial class UbuntuCveClient : IUbuntuCveClient
     {
         _httpClient = httpClient;
         _httpClient.Timeout = TimeSpan.FromSeconds(15);
+        // A plain product name, with no contact details: the repository is public and so is ubuntu.com's access log.
+        _httpClient.DefaultRequestHeaders.UserAgent.ParseAdd("Kintsugi");
     }
 
     [GeneratedRegex(@"^CVE-\d{4}-\d{4,10}$", RegexOptions.CultureInvariant)]
@@ -37,6 +40,7 @@ public partial class UbuntuCveClient : IUbuntuCveClient
 
         using var response = await _httpClient.GetAsync(BaseUrl + cveId + ".json", HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         if (response.StatusCode == HttpStatusCode.NotFound) return [];
+        if (response.StatusCode == HttpStatusCode.TooManyRequests) throw new UbuntuRateLimitedException();
         response.EnsureSuccessStatusCode();
 
         await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
@@ -61,7 +65,7 @@ public partial class UbuntuCveClient : IUbuntuCveClient
             throw new InvalidOperationException("Ubuntu's CVE answer has no package list.");
 
         // One row per (package, release). Ubuntu lists a package once per pocket (security, esm...),
-        // so a duplicate keeps a fix over an absence of one.
+        // so a duplicate keeps a normal fix over an ESM-only one over anything else.
         var rows = new Dictionary<(string, string), UbuntuCveStatus>();
         foreach (var package in packages.EnumerateArray())
         {
@@ -76,16 +80,23 @@ public partial class UbuntuCveClient : IUbuntuCveClient
                 if (string.IsNullOrEmpty(release) || string.IsNullOrEmpty(state) || release == UpstreamRelease) continue;
 
                 var description = status.TryGetProperty("description", out var d) && d.ValueKind == JsonValueKind.String ? d.GetString() : null;
+                var pocket = status.TryGetProperty("pocket", out var pk) && pk.ValueKind == JsonValueKind.String ? pk.GetString() : null;
                 var fixedVersion = state == "released" && !string.IsNullOrWhiteSpace(description) ? description!.Trim() : null;
-                var row = new UbuntuCveStatus(Truncate(name, 255), Truncate(release, 32), Truncate(state, 32), fixedVersion is null ? null : Truncate(fixedVersion, 128));
+                var row = new UbuntuCveStatus(Truncate(name, 255), Truncate(release, 32), Truncate(state, 32),
+                    fixedVersion is null ? null : Truncate(fixedVersion, 128), pocket is null ? null : Truncate(pocket, 32));
                 var key = (row.SourcePackage, row.Release);
-                if (!rows.TryGetValue(key, out var existing) || (existing.Status != "released" && row.Status == "released"))
+                if (!rows.TryGetValue(key, out var existing) || Preference(row) < Preference(existing))
                     rows[key] = row;
             }
         }
 
         return rows.Values.ToList();
     }
+
+    /// <summary>Which of two rows for one (package, release) to keep: released in a normal pocket, then released in an
+    /// ESM pocket (Ubuntu Pro only), then anything else (the first one seen).</summary>
+    private static int Preference(UbuntuCveStatus row) =>
+        row.Status != "released" ? 2 : DistroCveStatus.IsEsmPocket(row.Pocket) ? 1 : 0;
 
     private static string Truncate(string value, int max) => value.Length <= max ? value : value[..max];
 }

@@ -27,7 +27,7 @@ public class UbuntuReleaseTests
     [Theory]
     [InlineData("deferred", true)]
     [InlineData("ignored", true)]
-    [InlineData("not-affected", true)]
+    [InlineData("not-affected", false)]
     [InlineData("needed", false)]
     [InlineData("released", false)]
     public void NoVendorFix_IsTrueForTheStatusesThatMeanNoFixIsComing(string status, bool expected) =>
@@ -50,6 +50,9 @@ public class UbuntuReleaseTests
         return File.ReadAllBytes(Path.Combine(
             directory!.FullName, "tests", "Kintsugi.Tests", "Infrastructure", "Fixtures", "ubuntu-cve-2024-9680.json"));
     }
+
+    private static DistroCveStatus Esm(string release, string package = "mozjs91") =>
+        DistroCveStatus.Create("CVE-2024-9680", "ubuntu", release, package, "released", "1.0+esm1", DateTimeOffset.UtcNow, "esm-infra");
 
     private static DistroCveStatus Row(string release, string status, string package = "mozjs91") =>
         DistroCveStatus.Create("CVE-2024-9680", "ubuntu", release, package, status, null, DateTimeOffset.UtcNow);
@@ -108,4 +111,28 @@ public class UbuntuReleaseTests
 
         Assert.Null(UbuntuRelease.UpgradeThatClears("jammy", rows));
     }
+
+    [Theory]
+    [InlineData("esm-infra", true)]
+    [InlineData("esm-apps", true)]
+    [InlineData("ESM-Infra", true)]
+    [InlineData("security", false)]
+    [InlineData("updates", false)]
+    [InlineData(null, false)]
+    public void AnEsmPocketIsOneWhoseNameStartsWithEsm(string? pocket, bool expected) =>
+        Assert.Equal(expected, DistroCveStatus.Create("CVE-1", "ubuntu", "jammy", "p", "released", "1", DateTimeOffset.UtcNow, pocket).IsEsm);
+
+    [Fact]
+    public void Describe_SaysPlainlyThatAnEsmOnlyFixNeedsUbuntuPro() =>
+        Assert.Equal(
+            "Ubuntu: fixed in 1.0+esm1 through Ubuntu Pro (ESM) only: a patch run clears it only on a device attached to Ubuntu Pro",
+            UbuntuRelease.Describe("released", "1.0+esm1", esm: true));
+
+    [Fact]
+    public void AFixReleasedOnlyInEsmOnALaterRelease_IsNotALaterReleaseFixingTheCve() =>
+        Assert.Null(UbuntuRelease.UpgradeThatClears("jammy", [Row("jammy", "ignored", "foo"), Esm("noble", "foo")]));
+
+    [Fact]
+    public void ANormalFixOnALaterRelease_StillCounts_EvenBesideAnEsmOne() =>
+        Assert.Equal("24.04", UbuntuRelease.UpgradeThatClears("jammy", [Row("jammy", "ignored", "foo"), Esm("noble", "bar"), Row("noble", "released", "foo")])?.Version);
 }
