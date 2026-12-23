@@ -1536,8 +1536,9 @@ the flasher refuses with 1602), and an alert for a PC that never comes back from
 something it did not ask for.** The Installed Applications screen's "Patch now" raises one
 `ForcedPatchRun` per host: run this application's upgrade script at your next opportunity, rather
 than at your own next scheduled cycle. Five things about it are decisions rather than mechanics.
-Two are raised with nobody pressing anything: the Windows update retried once the disk has room again
-(see "Windows updates downloaded ahead of the install"), and a known-exploited application (below).
+Three are raised with nobody pressing anything: the Windows update retried once the disk has room again
+(see "Windows updates downloaded ahead of the install"), a known-exploited application (below), and a Windows PC
+that is behind on updates (`ChaseBehindWindowsHostsCommand`, see "Chasing a Windows PC that is behind").
 
 **The server still never pushes.** Nothing here opens a connection to a host — the one standing
 socket in the system (remote control) is held by the per-user process, so it is absent on exactly
@@ -1912,7 +1913,7 @@ current state: `InstalledApplication` keeps the version it has now, `PatchFailur
 application with a counter, and a forced run did not say who asked for it.
 
 **Written in the same transaction as the change it describes.** `IHostEventRecorder` only adds to
-the unit of work; the calling handler saves. Eight places write: `RequestForcedPatchRunsCommandHandler`
+the unit of work; the calling handler saves. Nine places write: `ChaseBehindWindowsHostsCommandHandler` (Patch now for a Windows PC that is behind, or the repair install, by its `Requester` or `RepairRequester`), `RequestForcedPatchRunsCommandHandler`
 (Patch now, with the administrator), `ReportUpdateDownloadsCommandHandler` (Patch now once the disk has room,
 by `DiskFreedRequester`), `PatchKnownExploitedCommandHandler` (Patch now for a known-exploited or Critical application, by
 its `Requester` or `CriticalRequester`), `RequestCvePatchNowCommandHandler` (Patch now for one CVE, with the administrator), `ClaimForcedPatchRunsCommandHandler` (the host picked it up),
@@ -2227,6 +2228,42 @@ sources "Kintsugi agent" and "Kintsugi tray", so nothing here changed for it.
 - Reading the log filters on the server (`GetLogEntriesQuery`: severity, text, around a moment, paged), so the
   browser never receives a whole log. The status poll uses a projection without the content.
 - The agents' half (what each OS reads, the 5-minute budget, the caps) is in each agent's `CLAUDE.md`.
+
+## Chasing a Windows PC that is behind
+
+**Nobody presses Patch now for a PC that is behind (IP-1332).** `ChaseBehindWindowsHostsCommand`, run every 15 minutes by
+`BehindHostChaseBackgroundService` (first run three minutes after start), raises a `Windows` forced run for each Windows
+PC that is behind the patch baseline and checking in, on the timeline as "Kintsugi (automatic: Windows is behind)". It was
+done by hand in the December push: DETECTION_MISMATCH and DUE PCs sat until someone pressed the button, and a PC that was off
+when the update shipped never failed, so nothing listed it. The known-exploited pass (`PatchKnownExploitedCommand`) cannot
+catch those: it needs a matching CVE and the agent saying an update is waiting.
+
+A run is raised when all of these hold, each for a reason:
+
+- **A Windows client**, not a server (`ForcedRunRules.IsServer`): servers keep their patch windows.
+- **Reachable** (`ForcedRunRules.IsReachable`: not in maintenance, seen within 24 hours). A PC back after weeks is reachable at
+  its first check-in, so it is chased within 15 minutes of returning.
+- **Its verdict is NON_COMPLIANT, DETECTION_MISMATCH, or DUE for 3 days or more**, from the same `WindowsPatchCompliance.Of`
+  call and inputs as `HostDto`, so the Hosts screen and this pass agree. DUE waits three days after the baseline row's
+  `EffectiveFromUtc` for the agent's own cycle, then is forced well before the 14-day grace ends. REBOOT_REQUIRED is the
+  restart pass's (IP-1331); STALE, UNKNOWN, UNSUPPORTED_OS and COMPLIANT have nothing a run would fix.
+- **No unexpired `Windows` run for the host, collected or not.** That is the 24-hour re-send: a run that did not fix it
+  expires after a day and the next pass raises another. It is also why this pass and the known-exploited pass never raise two.
+- **No outstanding disk-space failure** (`OperatingSystemUpdateFailure.IsDiskSpace`): a retry before there is room fails the
+  same way, and `ReportUpdateDownloadsCommandHandler` retries it once there is.
+- **The agent is not waiting out a failed feature upgrade's three days** (`GetHostActivityQueryHandler.FeatureUpgradeRow(host)?.RetryPausedSince`
+  is null). The agent treats any collected `Windows` run as Patch now and lifts that wait (IP-1177), so a daily automatic lift
+  would retry a broken upgrade every day. That wait stays a person's Patch now (the Autonomy page's "Feature upgrade waiting
+  three days" cause).
+
+**A PC that Windows Update offers nothing to gets the repair install (item 17).** In the same pass, a DETECTION_MISMATCH PC gets
+a `LogCollection` carrying `LogCollection.RepairInstallAction` (the investigation ladder's rung 4), on the timeline as "Kintsugi
+(automatic: Windows Update offers nothing although Windows is behind)", when: a `Windows` run was **collected** at least 24
+hours ago and after the baseline date, and a later scan (`WuScanAtUtc`) still found 0; nothing on the PC explains it (a WSUS
+server, a quality-update deferral, a pause); no feature upgrade is offered or installing (it moves the build by itself); and no
+repair install was requested for it in 14 days; and no log collection is open for it (one open collection per PC; the next pass, 15 minutes later, tries again). It runs only while Device Investigation is on and **Reinstall Windows** is on,
+the administrator's one switch for automatic repair installs. It is a separate request from the Patch now, and both can
+come from one pass.
 
 ## Automatic investigation: a failing device, written up without anyone asking
 
