@@ -95,4 +95,17 @@ public class HostsListCoverageTests
         Assert.Equal(CrowdStrikeStatus.Ok, noCloud["PC-0001"].CrowdStrike);
         Assert.Contains("CrowdStrike's own view is not available", noCloud["PC-0001"].CrowdStrikeReason);
     }
+
+    [Fact]
+    public async Task AServerHasNoSnipeStatus_WhileAnEndUserDeviceWithNoAssetIsNotInSnipe()
+    {
+        var server = AHost("SRV-0001", "SERIAL0001", server: true);
+        var pc = AHost("PC-0001", "SERIAL0002");
+
+        var list = await List([server, pc], [], CoverageTestSupport.Devices(), CoverageTestSupport.FalconSettings(),
+            CoverageTestSupport.SnipeAssets(AnAsset(9, "SERIAL0099")), CoverageTestSupport.SnipeSettings());
+
+        Assert.Null(list["SRV-0001"].Snipe);
+        Assert.Equal(SnipeMatch.NotInSnipe, list["PC-0001"].Snipe!.State);
+    }
 }

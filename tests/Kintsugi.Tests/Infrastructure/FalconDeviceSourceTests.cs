@@ -125,4 +125,41 @@ public class FalconDeviceSourceTests
         Assert.False(Parse("unknown")!.ReducedFunctionality);
         Assert.Null(FalconDeviceSource.Parse(JsonDocument.Parse("{}").RootElement));
     }
+
+    /// <summary>A body with no Content-Length (a non-seekable stream, so chunked), as a server streaming its answer sends.</summary>
+    private sealed class NonSeekable(Stream inner) : Stream
+    {
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => inner.Read(buffer, offset, count);
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    private static HttpResponseMessage Streamed(byte[] body)
+    {
+        var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new NonSeekable(new MemoryStream(body))) };
+        Assert.Null(response.Content.Headers.ContentLength);
+        return response;
+    }
+
+    [Fact]
+    public async Task AnUnboundedBody_IsRefusedOnceItPassesTheCap_AndOneUnderItIsRead()
+    {
+        var limit = (int)Kintsugi.Infrastructure.SecurityAgentInstall.FalconApi.MaxResponseBytes;
+
+        var over = new string('a', limit + 1);
+        await Assert.ThrowsAsync<ExternalServiceException>(() =>
+            Kintsugi.Infrastructure.SecurityAgentInstall.FalconApi.ReadBodyAsync(Streamed(Encoding.UTF8.GetBytes(over)), CancellationToken.None));
+
+        var exactly = new string('a', limit);
+        Assert.Equal(limit, (await Kintsugi.Infrastructure.SecurityAgentInstall.FalconApi.ReadBodyAsync(Streamed(Encoding.UTF8.GetBytes(exactly)), CancellationToken.None)).Length);
+
+        Assert.Equal("{\"é\":1}", await Kintsugi.Infrastructure.SecurityAgentInstall.FalconApi.ReadBodyAsync(Streamed(Encoding.UTF8.GetBytes("{\"é\":1}")), CancellationToken.None));
+    }
 }
