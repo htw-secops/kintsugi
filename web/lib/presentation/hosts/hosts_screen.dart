@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
+import 'package:intl/intl.dart';
 
 import '../../core/di/locator.dart';
 import '../../core/platform/page_navigator.dart';
@@ -73,9 +74,9 @@ class HostsScreen extends StatelessWidget {
       );
 }
 
-/// The inset of every cell, each side. Half the default: twelve columns is more than the page has room for
-/// at the default, and a column pays it twice.
-const _tableGutter = 6.0;
+/// The inset of every cell, each side. A third of the default: thirteen columns (IP-1320 added Snipe-IT beside CrowdStrike) is more
+/// than the page has room for at the default, and a column pays it twice.
+const _tableGutter = 4.0;
 
 /// A column that never goes below [min] (the width its cell needs on one line) and shares what is left
 /// over with the others, in proportion to [flex]. At the page's width that is every column visible
@@ -256,7 +257,7 @@ class _HostsViewState extends State<_HostsView> {
       TableColumnSpec(
         label: 'Hostname',
         // Never below the width of a long hostname with the copy icon beside it; one line.
-        width: _ColumnWidth(156, 1.5),
+        width: _ColumnWidth(132, 1.5),
         sortKey: HostSortKey.hostname,
         // Under the Hostname header, where the Applications table keeps its own search, though it
         // matches serials, users, addresses and operating systems too — see
@@ -270,16 +271,16 @@ class _HostsViewState extends State<_HostsView> {
       ),
       // Monospace, one line, an ellipsis rather than a wrap: a serial that breaks onto a second line
       // makes every row taller and cannot be read as a unit.
-      TableColumnSpec(label: 'Serial', width: _ColumnWidth(100, 1.0), sortKey: HostSortKey.serial),
+      TableColumnSpec(label: 'Serial', width: _ColumnWidth(96, 1.0), sortKey: HostSortKey.serial),
       // The model, with the operating system on the line beneath it. **The model is blank until an import
       // or a future agent report supplies it**: no agent reports one yet, so for now it comes only from the
       // Snipe-IT import, and a host without one shows no dash and no "not set" here, just its system.
-      TableColumnSpec(label: 'Model', width: _ColumnWidth(140, 1.5), sortKey: HostSortKey.model),
+      TableColumnSpec(label: 'Model', width: _ColumnWidth(96, 1.5), sortKey: HostSortKey.model),
       if (!servers) ...[
-        TableColumnSpec(label: 'Department', width: _ColumnWidth(150, 1.0), sortKey: HostSortKey.department),
-        TableColumnSpec(label: 'Location', width: _ColumnWidth(126, 1.0), sortKey: HostSortKey.location),
+        TableColumnSpec(label: 'Department', width: _ColumnWidth(120, 1.0), sortKey: HostSortKey.department),
+        TableColumnSpec(label: 'Location', width: _ColumnWidth(108, 1.0), sortKey: HostSortKey.location),
       ],
-      TableColumnSpec(label: 'Health', width: _ColumnWidth(120, 1.4), sortKey: HostSortKey.health),
+      TableColumnSpec(label: 'Health', width: _ColumnWidth(100, 1.4), sortKey: HostSortKey.health),
       // Servers only: the OS update state and a restart the host is waiting for (`HostOsUpdate`, the details panel's
       // widget), which on a server is the question, since a server is patched on its own terms, with its uptime beneath
       // (IP-1131), which says whether a server run's restart happened. One column, as Mode is, so the Servers table stays
@@ -288,11 +289,13 @@ class _HostsViewState extends State<_HostsView> {
       // Servers only (IP-1130): the patch mode, with Last patched and a waiting Do now beneath it, in one column so the
       // Servers table stays inside the End-user devices table's width. Set in the details panel.
       if (servers) TableColumnSpec(label: 'Mode', width: _ColumnWidth(150, 1.0)),
-      // Whether the security agents the server expects (CrowdStrike Falcon today) are running, as the host's own
-      // agent last found them. Filter it from the bar above the table: Missing, Stopped, Degraded, Unknown and
-      // "Device ID changed".
-      TableColumnSpec(label: 'Security agents', width: _ColumnWidth(130, 1.2)),
-      const TableColumnSpec(label: 'Updates', width: FixedColumnWidth(114), alignRight: true, sortKey: HostSortKey.updates),
+      // CrowdStrike Falcon (IP-1320; it was "Security agents"): one word, the worse of what the Kintsugi agent sees on the
+      // device and what CrowdStrike's own cloud says. The filter above the table is still the device view's (Missing,
+      // Stopped, Degraded, Unknown and "Device ID changed"), under its old name.
+      TableColumnSpec(label: 'CrowdStrike', width: _ColumnWidth(124, 1.2)),
+      // Snipe-IT's status label for the host's asset, by serial, from the hourly sync's own read (IP-1320).
+      TableColumnSpec(label: 'Snipe-IT', width: _ColumnWidth(92, 1.0)),
+      const TableColumnSpec(label: 'Updates', width: FixedColumnWidth(108), alignRight: true, sortKey: HostSortKey.updates),
       // ONE column for CVEs, where there were two. The badge is the count *not confirmed fixed* (see
       // `HostSummary.unpatchedCveCount`): the one that is an alert, the same number and tooltip the old
       // alert column had. The count confirmed already up to date is in its tooltip and, with the rest of
@@ -316,7 +319,7 @@ class _HostsViewState extends State<_HostsView> {
       ),
       // "Connected" for a host that has checked in within the last interval, else how long ago it did.
       // Sorting it is the page's default order.
-      TableColumnSpec(label: 'Last uptime', width: _ColumnWidth(102, 1.0), sortKey: HostSortKey.lastUptime),
+      TableColumnSpec(label: 'Last uptime', width: _ColumnWidth(98, 1.0), sortKey: HostSortKey.lastUptime),
       // Three icons (Connect, Terminal and Remove): three 40px buttons and two 8px gaps is 136, and the
       // gutters take 12 more. A `Wrap` that cannot fit its children does not shrink them, it breaks to a
       // second line and makes every row taller, so this is exactly the room they need and no less.
@@ -517,6 +520,7 @@ class _HostsViewState extends State<_HostsView> {
           ),
         if (state.role == HostRole.server) ServerPatchModeCell(key: Key('patch-mode-${host.id}'), host: host),
         _SecurityAgentsCell(host: host),
+        _SnipeCell(key: Key('snipe-${host.id}'), host: host),
         host.appUpdatesAvailableCount > 0
             ? CountBadge(
                 host.appUpdatesAvailableCount,
@@ -808,8 +812,9 @@ class _HealthCell extends StatelessWidget {
       );
 }
 
-/// The Security agents cell: a chip for the worst expected agent, the reason as its tooltip, and a note when a
-/// security agent has reported a new device id.
+/// The CrowdStrike cell (IP-1320): a chip for the worse of the device's and CrowdStrike's own view, both in the tooltip, and a
+/// note when a security agent has reported a new device id. A server older than IP-1320 sends no word, and then the chip is
+/// the device view alone, as this column showed before.
 class _SecurityAgentsCell extends StatelessWidget {
   const _SecurityAgentsCell({required this.host});
 
@@ -817,18 +822,66 @@ class _SecurityAgentsCell extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final word = host.crowdStrike;
     final state = host.securityAgents;
-    if (state == null) return const HintText('not expected');
+    if (word == null && state == null) return const HintText('not expected');
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Tooltip(
-          message: host.securityAgentsReason ?? '',
-          child: StatusChip(securityAgentsLabel(host), statusKey: securityAgentsChipKey(state)),
+          message: (word == null ? host.securityAgentsReason : host.crowdStrikeReason) ?? '',
+          child: word == null
+              ? StatusChip(securityAgentsLabel(host), statusKey: securityAgentsChipKey(state!))
+              : StatusChip(crowdStrikeLabel(word), statusKey: crowdStrikeChipKey(word)),
         ),
         if (host.securityAgentDeviceIdChanged)
           const Padding(padding: EdgeInsets.only(top: 3), child: HintText('Device ID changed')),
       ],
+    );
+  }
+}
+
+/// The Snipe-IT cell (IP-1320): the asset's status label coloured by its type, "Not in Snipe-IT" red, "Duplicate" amber, and a dash
+/// for a serial that cannot be matched. Clicking a chip with a link opens the asset in Snipe-IT in a new tab. Empty until the
+/// first Snipe-IT sync has run.
+class _SnipeCell extends StatelessWidget {
+  const _SnipeCell({super.key, required this.host});
+
+  final HostSummary host;
+
+  @override
+  Widget build(BuildContext context) {
+    final snipe = host.snipe;
+    if (snipe == null) return const SizedBox.shrink();
+    switch (snipe.state) {
+      case 'unmatchableSerial':
+        return const Tooltip(
+          message: "This host's serial number is a placeholder or too short to look up in Snipe-IT.",
+          child: NoValue(),
+        );
+      case 'notInSnipe':
+        return const Tooltip(message: 'No asset with this serial number in Snipe-IT.', child: StatusChip('Not in Snipe-IT', statusKey: 'patch-failed'));
+      case 'duplicate':
+        return const Tooltip(
+          message: 'More than one live asset in Snipe-IT has this serial number.',
+          child: StatusChip('Duplicate', statusKey: 'update-available'),
+        );
+    }
+
+    final at = snipe.pulledUtc == null ? null : DateFormat('d MMM HH:mm').format(snipe.pulledUtc!.toLocal());
+    final chip = StatusChip(snipe.archived && (snipe.statusName ?? '').isEmpty ? 'Archived' : (snipe.statusName ?? 'Unknown'), statusKey: snipeStatusChipKey(snipe));
+    final tip = [
+      if (snipe.assetTag != null) 'Asset tag ${snipe.assetTag}',
+      if (snipe.modelName != null) snipe.modelName!,
+      snipe.checkedOut ? 'checked out' : 'not checked out',
+      if (at != null) 'as of $at',
+    ].join(' · ');
+    final link = snipe.link;
+    return Tooltip(
+      message: tip,
+      child: link == null
+          ? chip
+          : InkWell(key: Key('snipe-link-${host.id}'), onTap: () => locator<PageNavigator>().openInNewTab(link), child: chip),
     );
   }
 }

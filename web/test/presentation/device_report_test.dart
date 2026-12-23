@@ -22,6 +22,7 @@ import 'package:kintsugi_web/data/models/device_report_mapper.dart';
 import 'package:kintsugi_web/data/models/host_activity_mapper.dart';
 import 'package:kintsugi_web/data/repositories/device_report_repository_impl.dart';
 import 'package:kintsugi_web/domain/entities/autonomy.dart';
+import 'package:kintsugi_web/domain/entities/fleet_coverage.dart';
 import 'package:kintsugi_web/domain/entities/device_report.dart';
 import 'package:kintsugi_web/domain/entities/host_activity.dart';
 import 'package:kintsugi_web/domain/entities/vulnerability.dart';
@@ -290,6 +291,9 @@ class _NoVulns extends Fake implements VulnerabilityRepository {
 }
 
 class _AutonomyRepo implements AutonomyRepository {
+  @override
+  Future<FleetCoverage> coverage() async => const FleetCoverage(crowdStrikeAvailable: false);
+
   @override
   Future<Autonomy> get(AutonomyPeriod period, {String? month}) async => _autonomy();
 
