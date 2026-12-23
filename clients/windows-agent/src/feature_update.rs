@@ -17,7 +17,7 @@
 //! **It waits for the ordinary work first.** Not while a Windows update is waiting (they go in first, so a PC is fully
 //! patched on its old release before it moves), not while a restart is already pending (an upgrade staged on top of
 //! another restart is two changes in one boot), not while any other install of Windows runs, never in maintenance mode or
-//! on Windows Server, only on mains power, and not on a metered line or with too little disk or battery
+//! on Windows Server, only on mains power, and not with too little disk or battery
 //! (`update_repair::repair_blocked`, the same rules as the repair ladder's download). A failure waits three days
 //! ([`RETRY_AFTER_FAILURE_SECS`]): it is on Failed Updates, filed under `Windows` like any failed Windows update.
 //!
@@ -122,7 +122,7 @@ pub struct Inputs {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Decision {
-    /// Install this `(UpdateID, Title)`, subject to the host checks [`tick`] makes last (power, disk, metered).
+    /// Install this `(UpdateID, Title)`, subject to the host checks [`tick`] makes last (power, disk).
     Install(String, String),
     /// Left for now, for this reason, which is logged.
     Skip(String),
@@ -394,8 +394,8 @@ fn inputs(context: &Context, target: Release, current: Option<Release>) -> Input
     }
 }
 
-/// What on this PC holds back an upgrade [`decide`] would install: battery, then the repair ladder's disk, charge and
-/// metered-line rules. Asked last, because each costs a PowerShell run.
+/// What on this PC holds back an upgrade [`decide`] would install: battery, then the repair ladder's disk and charge rules.
+/// Asked last, because each costs a PowerShell run.
 fn host_blocks() -> Option<String> {
     if crate::update_download::battery().is_some_and(|(on_battery, _)| on_battery) {
         return Some("this PC is on battery".into());
@@ -802,7 +802,7 @@ mod tests {
         ] {
             assert!(matches!(decide(&held), Decision::Skip(_)), "{held:?}");
         }
-        // On battery, metered or short of disk is [`host_blocks`]' to say, after `decide`: the report says why it waits.
+        // On battery or short of disk is [`host_blocks`]' to say, after `decide`: the report says why it waits.
         let on_battery = summary(lifted(), Some("this PC is on battery")).unwrap();
         assert_eq!((on_battery.waiting.as_deref(), on_battery.installing), (Some("this PC is on battery"), false));
     }

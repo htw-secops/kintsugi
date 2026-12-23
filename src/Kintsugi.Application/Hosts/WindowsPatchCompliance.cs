@@ -139,10 +139,28 @@ public static class WindowsPatchCompliance
     /// When Microsoft released the monthly update this Windows host is missing: the <see cref="WindowsPatchBaseline.EffectiveFromUtc"/>
     /// of its running build's baseline row, when its revision is below that row's <see cref="WindowsPatchBaseline.MinUbr"/>.
     /// Null for a host that is not Windows, reports no revision, has no baseline row for its build, or is at or above the
-    /// minimum. The same parse and the same row as <see cref="Of"/>, with no check-in or restart test, so the restart policy's
-    /// "out of date a week or more" and Patch Health cannot disagree about which hosts are behind.
+    /// minimum. The same parse and the same row as <see cref="Of"/> and <see cref="Behind"/>, with no check-in or restart test,
+    /// so the restart policy's "out of date a week or more" and Patch Health cannot disagree about which hosts are behind.
     /// </summary>
-    public static DateTimeOffset? BehindSince(string? operatingSystem, string? operatingSystemVersionId, IReadOnlyList<WindowsPatchBaseline> baselines)
+    public static DateTimeOffset? BehindSince(string? operatingSystem, string? operatingSystemVersionId, IReadOnlyList<WindowsPatchBaseline> baselines) =>
+        BelowBaseline(operatingSystem, operatingSystemVersionId, baselines)?.Row.EffectiveFromUtc;
+
+    /// <summary>
+    /// The sentence "Windows 26200.9457 is behind 26200.9974" for a Windows host whose running build is below its baseline's minimum,
+    /// otherwise null. Judged without the stale check or the baseline's age, so a PC that has been off for weeks still says it is
+    /// behind: the Autonomy page's "behind and switched off" (IP-1333). <see cref="Of"/> says the same of a PC that has checked in.
+    /// </summary>
+    public static string? Behind(string? operatingSystem, string? operatingSystemVersionId, IReadOnlyList<WindowsPatchBaseline> baselines) =>
+        BelowBaseline(operatingSystem, operatingSystemVersionId, baselines) is { } below
+            ? $"Windows {below.Build}.{below.Ubr} is behind {below.Build}.{below.Row.MinUbr}"
+            : null;
+
+    public static bool IsBelowBaseline(string? operatingSystem, string? operatingSystemVersionId, IReadOnlyList<WindowsPatchBaseline> baselines) =>
+        BelowBaseline(operatingSystem, operatingSystemVersionId, baselines) is not null;
+
+    /// <summary>The one parse and row lookup <see cref="BehindSince"/> and <see cref="Behind"/> share.</summary>
+    private static (string Build, int Ubr, WindowsPatchBaseline Row)? BelowBaseline(
+        string? operatingSystem, string? operatingSystemVersionId, IReadOnlyList<WindowsPatchBaseline> baselines)
     {
         if (PlatformBucket.From(operatingSystem) != PlatformBucket.Windows || !TryParse(operatingSystemVersionId, out var build, out var ubr))
         {
@@ -150,7 +168,7 @@ public static class WindowsPatchCompliance
         }
 
         var baseline = baselines.FirstOrDefault(b => b.Build == build);
-        return baseline is not null && ubr < baseline.MinUbr ? baseline.EffectiveFromUtc : null;
+        return baseline is not null && ubr < baseline.MinUbr ? (build, ubr, baseline) : null;
     }
 
     /// <summary>

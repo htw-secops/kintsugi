@@ -79,4 +79,8 @@ public enum HostEventKind
     /// one, the server confirmed it holds it, and the old one is gone from the volume. <c>Detail</c> is the old key ID.
     /// Appended, never reordered: the admin UI reads this enum by name.</summary>
     BitLockerKeyRotated,
+    /// <summary>A step of the CrowdStrike repair route (IP-1342): requested, protection off, Falcon uninstalled, repair finished,
+    /// Falcon back, cleaned up or failed. <c>Actor</c> is who clicked, on the first one; <c>Detail</c> says the step.
+    /// Appended, never reordered: the admin UI reads this enum by name.</summary>
+    FalconRepairRoute,
 }

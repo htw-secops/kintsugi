@@ -717,6 +717,12 @@ pub fn security_install_flag_path() -> PathBuf {
     program_data_root().join("security-agent-install-enabled")
 }
 
+/// The log of Falcon's own uninstaller, run by `falcon_uninstall`. In the state directory, which only administrators and
+/// SYSTEM can write, because the uninstaller runs as SYSTEM and appends to whatever path it is given.
+pub fn falcon_uninstall_log_path() -> PathBuf {
+    program_data_root().join("falcon-uninstall.log")
+}
+
 /// Written when an install said a restart is needed to finish; [`crate::os_update::reboot_pending`] counts it until the
 /// host has restarted. Service only.
 pub fn restart_after_install_marker_path() -> PathBuf {
@@ -729,17 +735,15 @@ pub fn update_repair_state_path() -> PathBuf {
     program_data_root().join("update-repair.json")
 }
 
-/// When the update repair first found a PC on a metered connection for one update (`update_repair::MeteredSince`: the KB and
-/// the time, epoch seconds), so it can run on that line once it has waited `METERED_WAIT_SECS`. Removed when an install goes
-/// through. Written by the service only.
-pub fn repair_metered_since_path() -> PathBuf {
-    program_data_root().join("repair-metered-since.json")
-}
-
 /// Where `update_repair` keeps a standalone update package between downloading, checking and installing it. Inside the
 /// state directory so a standard user can read but not replace a file after it was checked.
 pub fn update_repair_dir() -> PathBuf {
     program_data_root().join("update-repair")
+}
+
+/// When Windows updates have been held by battery since, and when the person was last asked to plug in (`battery_notice`). Service only.
+pub fn battery_notice_state_path() -> PathBuf {
+    program_data_root().join("battery-notice.json")
 }
 
 /// When the disk clean-up last ran and the report of it the server has not taken yet (`disk_cleanup::State`). Service only.
@@ -863,6 +867,7 @@ mod tests {
             health_state_path(),
             self_update_restart_marker_path(),
             security_install_flag_path(),
+            falcon_uninstall_log_path(),
             restart_after_install_marker_path(),
         ] {
             assert!(path.starts_with(&root), "{} is not under {}", path.display(), root.display());

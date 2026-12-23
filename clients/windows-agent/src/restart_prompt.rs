@@ -35,6 +35,30 @@ const EYEBROW: &str = "Software updates";
 /// The one thing said in the final warning and the countdown that people running development tools must not miss.
 pub const CLOSES_LONG_RUNNING: &str = "WSL, Docker and virtual machines will close.";
 
+/// Which notice's card was answered. One OK is not every notice's: the Downloads warning's answer starts the hour before a
+/// person's Downloads is emptied (`disk_cleanup::note_answered`), so no other card may stand in for it (IP-1333 review).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NoticeKind {
+    /// "Your Downloads folder will be emptied" (`disk_cleanup`).
+    Downloads,
+    /// "Plug in your laptop" (`battery_notice`).
+    PlugIn,
+}
+
+impl NoticeKind {
+    fn word(self) -> &'static str {
+        match self {
+            NoticeKind::Downloads => "downloads",
+            NoticeKind::PlugIn => "plug-in",
+        }
+    }
+
+    fn parse(word: &str) -> Option<Self> {
+        [NoticeKind::Downloads, NoticeKind::PlugIn].into_iter().find(|kind| kind.word() == word)
+    }
+}
+
 /// What the person asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
@@ -44,8 +68,11 @@ pub enum Command {
     Snooze(Snooze),
     /// "I'm busy": the once-per-cycle extension.
     Busy,
-    /// The person answered a notice's card, which starts the disk clean-up's hour (`disk_cleanup::note_answered`).
-    NoticeAnswered,
+    /// The person answered a notice's card. Only the Downloads warning's starts the disk clean-up's hour
+    /// (`disk_cleanup::note_answered`). `None` is the bare word of a tray from before kinds existed, which only ever drew
+    /// that warning's card, and of a tray that was sent a notice with no kind by a service of that age (which reads the bare
+    /// word and not the kind's).
+    NoticeAnswered(Option<NoticeKind>),
 }
 
 impl Command {
@@ -55,7 +82,8 @@ impl Command {
             Command::RestartNow => "restart-now".to_string(),
             Command::Snooze(choice) => format!("snooze-{}", choice.as_str()),
             Command::Busy => "busy".to_string(),
-            Command::NoticeAnswered => "notice-answered".to_string(),
+            Command::NoticeAnswered(None) => "notice-answered".to_string(),
+            Command::NoticeAnswered(Some(kind)) => format!("notice-answered:{}", kind.word()),
         }
     }
 }
@@ -77,7 +105,9 @@ pub fn parse_request(body: &str) -> Option<(Command, bool)> {
         "poll" => Command::Poll,
         "restart-now" => Command::RestartNow,
         "busy" => Command::Busy,
-        "notice-answered" => Command::NoticeAnswered,
+        // Bare: a tray still running the build before kinds, whose only card was the Downloads warning's.
+        "notice-answered" => Command::NoticeAnswered(None),
+        other if other.starts_with("notice-answered:") => Command::NoticeAnswered(Some(NoticeKind::parse(&other["notice-answered:".len()..])?)),
         other => Command::Snooze(Snooze::parse(other.strip_prefix("snooze-")?)?),
     };
     let presenting = match words.next() {
@@ -155,6 +185,10 @@ pub struct Notice {
     /// An older tray ignores it and shows the balloon, so the notice still arrives.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub popup: Option<NoticePopup>,
+    /// Which card this is, so the tray says which one was answered ([`Command::NoticeAnswered`]). A service from before
+    /// kinds sends none; the tray then reports the bare answer, which counts as the Downloads warning's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<NoticeKind>,
 }
 
 /// What a notice's card says beyond its title ([`notice_card`]).
@@ -221,6 +255,12 @@ fn open_downloads() {
     }
 }
 
+/// What the tray reports when the card of a notice of this kind is answered. No kind (a service from before them) sends the
+/// bare word, the only one that service reads.
+fn answered_command(kind: Option<NoticeKind>) -> Command {
+    Command::NoticeAnswered(kind)
+}
+
 /// Shows a notice: its card on a thread of its own, so it is never queued behind a restart prompt the person has not
 /// answered and is never held while they present, or else the balloon. A button pressed tells the service the person
 /// read it ([`Command::NoticeAnswered`]); a timeout or the close box tells it nothing. A card that cannot be drawn falls
@@ -232,9 +272,10 @@ fn show_notice(notice: Notice) {
     };
     std::thread::spawn(move || {
         popup::enable_dpi_awareness();
+        let answered = answered_command(notice.kind);
         match popup::run_modal(notice_card(&notice.title, &popup), NOTICE_POPUP_TIMEOUT_SECS, &Branding::current()) {
             Ok(Some(button)) => {
-                if let Err(err) = with_retries(CHOICE_ATTEMPTS, Duration::from_secs(2), || ask(Command::NoticeAnswered, presenting_now())) {
+                if let Err(err) = with_retries(CHOICE_ATTEMPTS, Duration::from_secs(2), || ask(answered, presenting_now())) {
                     logging::warn(&format!("could not tell the service the notice was answered: {err:#}"));
                 }
                 if button == OPEN_DOWNLOADS_BUTTON && popup.open_downloads {
@@ -664,13 +705,31 @@ mod tests {
     }
 
     #[test]
+    fn the_words_for_a_notice_answered_name_its_kind_and_the_bare_one_is_the_old_trays() {
+        assert_eq!(request_body(Command::NoticeAnswered(Some(NoticeKind::Downloads)), false), "notice-answered:downloads");
+        assert_eq!(request_body(Command::NoticeAnswered(Some(NoticeKind::PlugIn)), false), "notice-answered:plug-in");
+        assert_eq!(request_body(Command::NoticeAnswered(None), false), "notice-answered");
+        assert_eq!(parse_request("notice-answered"), Some((Command::NoticeAnswered(None), false)));
+        // The kind rides on the notice as JSON, and a service from before kinds sends none.
+        let notice: Notice = serde_json::from_str(r#"{"title":"t","text":"x"}"#).unwrap();
+        assert_eq!(notice.kind, None);
+        assert_eq!(answered_command(notice.kind), Command::NoticeAnswered(None));
+        let json = serde_json::to_string(&crate::battery_notice::notice()).unwrap();
+        assert!(json.contains(r#""kind":"plug-in""#), "{json}");
+        assert_eq!(answered_command(serde_json::from_str::<Notice>(&json).unwrap().kind), Command::NoticeAnswered(Some(NoticeKind::PlugIn)));
+    }
+
+    #[test]
     fn a_request_body_round_trips_and_nothing_else_is_read() {
         for command in [Command::Poll, Command::RestartNow, Command::Busy, Command::Snooze(Snooze::OneHour), Command::Snooze(Snooze::FourHours), Command::Snooze(Snooze::Tonight)] {
             for presenting in [false, true] {
                 assert_eq!(parse_request(&request_body(command, presenting)), Some((command, presenting)), "{command:?}");
             }
         }
-        for bad in ["", "restart", "snooze-2h", "snooze-", "poll yes", "poll presenting extra", "restart-now; shutdown /s", "POLL"] {
+        for kind in [None, Some(NoticeKind::Downloads), Some(NoticeKind::PlugIn)] {
+            assert_eq!(parse_request(&request_body(Command::NoticeAnswered(kind), true)), Some((Command::NoticeAnswered(kind), true)), "{kind:?}");
+        }
+        for bad in ["notice-answered:", "notice-answered:memory-test", "notice-answered:Downloads", "notice-answered downloads", "notice-answered:downloads extra", "", "restart", "snooze-2h", "snooze-", "poll yes", "poll presenting extra", "restart-now; shutdown /s", "POLL"] {
             assert_eq!(parse_request(bad), None, "{bad:?}");
         }
     }
@@ -680,7 +739,7 @@ mod tests {
         let reply = Reply {
             view: PromptView::FinalWarning { restart_at: 1_800_000_000, can_extend: true, extension_hours: 12 },
             message: Some("ok".to_string()),
-            notice: Some(Notice { title: "t".to_string(), text: "x".to_string(), popup: None }),
+            notice: Some(Notice { title: "t".to_string(), text: "x".to_string(), popup: None, kind: None }),
             installing: true,
             update: Some(crate::update_notice::Notice { run: 7, phase: crate::update_notice::Phase::Installing, after_restart: false }),
         };

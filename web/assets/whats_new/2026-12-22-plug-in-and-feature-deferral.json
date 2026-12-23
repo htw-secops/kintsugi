@@ -1,0 +1,12 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "The next Windows agent tells the person at a laptop to plug in. When Windows updates have waited an hour for mains power, it shows a card, \"Plug in your laptop\", during working hours, at most once every four hours."
+    },
+    {
+      "kind": "improved",
+      "text": "With \"Kintsugi manages Windows Update\" on and a target release set, the next Windows agent removes a leftover feature-update deferral, or a pin to an older release, that stopped Windows Update offering the target release. It puts them back if you switch the setting off or clear the target release. A Group Policy that sets them again would undo this every hour."
+    }
+  ]
+}

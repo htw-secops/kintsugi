@@ -2883,6 +2883,8 @@ feed the Hosts details panel and the Autonomy device-health advice (claim, or re
 
 ## Snipe-IT: the asset sync
 
+*(IP-1320: each run also keeps what it read as `snipe_it_assets`, for the Hosts page and the Autonomy page's Coverage panel. See "Coverage: CrowdStrike and Snipe-IT against Kintsugi".)*
+
 `SyncSnipeItAssetsCommandHandler` keeps each Windows PC's Snipe-IT asset up to date from the hardware inventory its agent
 reports (IP-1136; the inventory is IP-1135 above), replacing NinjaOne's "Snipe bitbucket" script. Design A (IP-1134):
 agents only report facts and **this server alone writes Snipe**, so no PC holds a Snipe token. Windows only: gwtools'
@@ -3130,6 +3132,8 @@ there. Drop the days only once no agent before 0.78.0 is left.
 
 ## The Autonomy page: why patching is slow, and who started each patch
 
+*(IP-1320: below the tiles sits a Coverage panel that, unlike the rest of this page, counts servers in its CrowdStrike numbers. See "Coverage: CrowdStrike and Snipe-IT against Kintsugi".)*
+
 **Servers are not in any of it** (IP-1129). `AutonomyInputs.LoadAsync` keeps end-user devices only (`Hosts/FleetFigures`), so
 the page, its daily `KpiSnapshot` rows, a cause's devices and Patch now by cause never count or reach a server, and a server's
 failures, updates and health events go with it. A server is patched on its own terms (IP-1127). The KEV backlog still counts
@@ -3138,6 +3142,22 @@ every host: it reads `IHostRepository` itself.
 `GET /api/admin/autonomy?period=7d|30d|month&month=yyyy-MM` (admin session, under `api/admin`, so outside
 nginx's agent regex) builds the page from `host_events`, the hosts, the open failures and the daily KPI
 snapshots. It reads what the server already records, so it covers macOS, Linux and Windows hosts alike.
+
+**Why a PC is behind (IP-1333).** Nothing holds a Windows update silently. `AutonomyHolds` carries what the analyzer needs
+beyond the hosts, loaded by `AutonomyInputs.LoadAsync` (the analyzer stays pure): the stored `BLOCKED` download rows
+(`IHostUpdateDownloadRepository.GetBlockedAsync`), the hosts below their baseline (`WindowsPatchCompliance.Behind`, judged
+*without* the stale check, so a PC off for weeks still counts) and the unexpired forced runs. Four additions, the first three
+listed only while a PC is in them, like `feature-upgrade-retry`:
+`held-battery` ("Waiting for mains power": a `low_battery` row, or a feature-upgrade note saying "this PC is on battery"; the
+agent installs only on mains, so a never-plugged-in laptop is never updated, and the Windows agent now tells the person to plug
+in), `held-disk` ("Not enough disk space": a `low_disk` row; the free space is not stored on the host, so the detail gives how
+long the update has waited, not the figure), `patch-now-unclaimed` (a forced run requested over 2 hours ago, never collected,
+by a PC whose last check-in is over 2 hours after the request: its work poll is stuck; a host in maintenance mode and an automatic run (`AutomaticCve`) are left out, because `ClaimForcedPatchRunsCommandHandler` leaves those uncollected on purpose), and the widened `disconnected` (an
+offline PC below its baseline counts even with nothing reported waiting, because it was off before the update shipped; its
+Patch now stays eligible). None of the three new ones offers Patch now: it cannot charge a battery, free a disk or unstick a
+poll. Battery is checked before metered on the agent, so a battery hold used to hide a metered one. **The widened
+`disconnected` also feeds the KPI `reachability.unreachable_with_updates`**, which now counts such a PC (it is behind, so it has
+an update waiting in effect). The `restart` fix now says Kintsugi restarts the PC itself on the Restart Policy's schedule, after its notice and warnings.
 
 **Causes, not device lists.** `AutonomyCauseAnalyzer` (pure) decides what is holding patching up: devices
 that have not checked in with an update waiting (`disconnected`), installed-but-not-restarted
@@ -3851,6 +3871,8 @@ wire names are snake_case, `method` is an `Option`, and it carries no serial num
 
 ## Security agent health: what the server stores and expects
 
+*(IP-1320: the Hosts page's CrowdStrike column is no longer this word alone: it adds CrowdStrike's own cloud view. See "Coverage: CrowdStrike and Snipe-IT against Kintsugi".)*
+
 The agent reports which security agents (CrowdStrike Falcon first) it found on the host, to its own route
 `POST /api/security-agents` (agent route: in nginx's exact-match regex, `[RequireAgentIdentity]`). The body is
 `security_agents: [{provider, status, status_reason, version, device_id, cloud_connected, checked_at, detail?}]`
@@ -3935,6 +3957,88 @@ regex, `[RequireAgentIdentity]`); the wire is hand-mirrored in each agent's `ins
   (`LinuxOsTokens`). The policy and the jobs are admin-only (`/api/admin/security-agent-install-policy`,
   `/api/hosts/{id}/security-agent-installs`); there is no policy screen yet.
 
+## CrowdStrike out of the way of a repair install (the repair route, IP-1342)
+
+When a Windows repair install rolls back on a CrowdStrike boot driver (`0xC1900101` with `CSBoot`, `CSDeviceControl`,
+`CSFirmwareAnalysis` or `CSAgent` in the failure text: `FalconRepairTrigger`), an administrator can click once, on one PC, and
+Kintsugi does what was done by hand for two PCs on 21 and 22 Dec 2026 (IP-1273): switch uninstall protection off for that one host,
+uninstall Falcon, run the repair again, put Falcon back through its own security-agent install, verify it, and delete everything
+temporary. **Nothing starts a route but that click**: no setting, no background trigger (Shane, 22 Dec: "per pc click").
+
+- **The entity** `FalconRepairRoute` (`falcon_repair_routes`), states `Requested` → `Unprotected` → `ProtectionOff` → `Uninstalled` →
+  `Repairing` → `Reinstalling` → `Verified` → `CleanedUp`, and `Failed` from any of them. **A failed route stays open until all of three are
+  true** (`FalconRepairRoute.IsOpen`, `OpenExpression`): the uninstall request is settled, the Falcon objects are deleted (`CleanupDone`), and nothing is owed to the PC
+  (`ReinstallDone`: Falcon was never removed, or the reinstall job is Verified, or Falcon reported ok again after the uninstall). A PC without CrowdStrike is
+  never lost track of (IP-1342 review). At most one open route per host (**a unique partial index on `HostId` for open routes**, plus the lock below) and
+  `MaxOpenFleetWide` (3) across the fleet. `FalconRepairRouteBackgroundService` runs `AdvanceFalconRepairRoutesCommand` every two minutes.
+- **One click or pass at a time, by a session lock, not a transaction.** Both the start and the pass take `IFalconRepairRouteRepository.LockAsync`: a Postgres
+  **session** advisory lock (`pg_try_advisory_lock`, or the waiting form for a click) on a connection of its own that is not pooled, released with `pg_advisory_unlock` in a
+  `finally` and, failing that, by closing the connection. It is deliberately not `pg_advisory_xact_lock`: that made a pass one transaction, so a late failure (the Falcon
+  client's 60 s timeout, a pod shutdown, a `DbUpdateException`) rolled back the Falcon ids saved straight after each create, and the objects they named could never be deleted
+  (IP-1342 re-review). Now **every `SaveChanges` commits as it happens**. The pass handles each route on its own, read afresh by id: an unexpected failure on one is noted, its unsaved
+  changes dropped (`DiscardUnsavedChanges`), and the others carry on. The client turns `HttpClient`'s own timeout into an `ExternalServiceException`. Other providers (the tests'
+  InMemory) have no lock. **The waiting form is `SELECT pg_advisory_lock(@key)` run with `ExecuteNonQueryAsync`**: the first version read it as a scalar (void is null), took that for "not got" and let go of the lock it had just taken, so every click, cancel and close ran unlocked (IP-1342 third review). A `wait: true` that gets no lock returns null and the handlers refuse with a conflict rather than run unlocked. The lock's connection has TCP keepalive on, so a dead one is noticed in about a minute. **The lock and the token are tested against a real PostgreSQL** (`FalconRepairRoutePostgreSqlTests`, category `FalconRepairPostgreSql`, run by the same `pg_virtualenv` CI step as the KEV tests with `KINTSUGI_TEST_KEV_POSTGRES=1`; locally, point `PGPORT`, `PGUSER`, `PGPASSWORD` at any Postgres): InMemory has neither advisory locks nor `xmin`, which is how this one passed every test.
+- **`xmin` is the route's concurrency token** (a shadow property mapped to Postgres' system column; the migration adds nothing for it). A save after an administrator's cancel or close, made from a route read before it, fails; the pass reloads the route and decides again, so it can never overwrite one, whatever the lock did. **The two Falcon ids are saved by a conditional UPDATE that checks no token** (`SaveGroupIdAsync`/`SavePolicyIdAsync`: `WHERE Id = @id AND GroupId IS NULL`, then the route is reloaded), so a cancel that landed first can never make the save fail and lose the id of an object Falcon had just made; if the reloaded route is no longer `Requested` the step stops and the next attempt cleans up what is stored.
+- **Cancel.** `POST /api/admin/hosts/{id}/falcon-repair-route/cancel` (`CancelFalconRepairRouteCommand`) fails the open route with "Cancelled by <who>", and the
+  ordinary clean-up does the rest, putting CrowdStrike back if it had been removed. A route stuck in `Requested` fails by itself after 30 minutes (`RequestedWithin`):
+  the temporary policy may already be live, so Falcon calls are never retried for ever.
+- **The uninstall request cannot outlive the route.** Its `ExpiresUtc` is capped at `ProtectionOffUtc + 24 h` (`LogCollection.Request(notAfter)`). When a route fails
+  with one outstanding (`SettleUninstallRequestAsync`): one no PC has taken is **deleted**; one a PC is running (`Collecting`) is **waited for**, with the policy still in place, then
+  settled; one that finished with `done` is recorded (`RecordUninstalledAfterFailure`) so the reinstall is queued and the people told. Only then is the clean-up done.
+- **A lost uninstall answer is not a lost Falcon.** Removing the sensor can drop the network, so the agent's `done` may never arrive. Asked again, the agent answers `done` if its flag
+  is the route's, stamped `uninstalled=` and `CSAgent` is gone, and the server also counts a `skipped` "not installed" answer after a request was sent as removed (`FalconUninstallAnswers`):
+  recorded, the reinstall queued, the people told, on the normal path and on the failed one. On the failed path with no answer at all, a PC whose own security-agent report says Falcon
+  is missing, reported after the request, is treated the same.
+- **A claimed request is remembered** (`UninstallClaimedUtc`, the first time a PC took one). A failed route with a claim and no recorded uninstall is **never closed on a guess**
+  (`WatchUnknownUninstallAsync`): a security report made after the claim that says Missing is an uninstall (recorded, reinstall queued, alert); one that says Ok, more than 20 minutes after the
+  claim (the uninstaller's own time and the agent's cached check), closes it as never removed; with neither, it stays open and alerts after 24 hours, then daily.
+- **Two guards on the failed path** (IP-1342 fourth review). An unclaimed uninstall request is withdrawn by `ILogCollectionRepository.WithdrawIfUnclaimedAsync` (`DELETE ... WHERE Status = 'Requested'`);
+  no row deleted means a PC claimed it in between, so the collection is reloaded, the claim recorded and the route waits as for any running request. And an Ok report closes a failed route only if
+  the PC's own check time **and the server's receipt time** (`HostSecurityAgent.LastReportedUtc`) are both past the claim plus `UninstallSettleGrace`: a PC with a fast clock can date an old check as
+  newer, but cannot make the server receive it later.
+- **Close.** A failed route whose clean-up is done but whose CrowdStrike never comes back (the PC is retired or gone) would hold a fleet slot and block the host's removal for good. An
+  administrator closes it (`POST /api/admin/hosts/{id}/falcon-repair-route/close`, `CloseFalconRepairRouteCommand`): it sets `ReinstallDone` and records `ClosedBy` and `ClosedAtUtc`, and a
+  host event says the PC may still be without CrowdStrike. Only a Failed route with `CleanupDone` (`CanBeClosedByAdmin`); anything else is a conflict.
+- **A host with an open route is not removed**: `HostRepository.DeleteAsync` (ConfirmHostRemoval and the hostname merge) and `RequestHostRemoval` refuse with a conflict, and the
+  route's foreign key is `Restrict`, so a delete could never take the record of the Falcon objects with it. A finished route is deleted with its host.
+- **Kintsugi changes only the Falcon objects it made.** The group and policy are named `Kintsugi repair <route id> temporary`
+  (`GroupName`, `PolicyName`, no host name), their ids are stored from Falcon's own answer, and the client's delete calls read the object first and
+  refuse (`left alone`) when its name is anything else. The one change to something already there is Windows sensor update
+  precedence, which puts the temporary policy first and sends every other policy back in the order Falcon listed it.
+- **The Falcon client** (`IFalconRepairRouteClient`, `FalconRepairRouteClient`) needs **Host groups: Write** and **Sensor update
+  policies: Write** on the API client, which Shane grants in the Falcon console himself; Claude never handles the secret. A 403 is a
+  `FalconScopeMissingException` naming the scope in words, kept as the route's error and shown by `GET /api/admin/falcon-repair-route-scopes`
+  (for the Falcon settings screen). **Not confirmed against a live tenant**: the paths, bodies and field names are from Falcon's documentation, and every test uses
+  synthetic answers. **The policy's setting is `build`**, not `sensor_version` (Falcon's docs and its Terraform and Ansible providers name `build`), taken from the third part of the sensor's
+  reported version (`7.18.17106.0` is `17106`; `SensorBuild`); whether a bare number is accepted, rather than the tagged form its docs show (`20008|n-1|tagged|1`), is for the first real run.
+  **The reinstall job's version is the sensor's own four-part string** (`7.18.17106.0`), not the three-part form the install policy pins (`7.18.17106`), and nothing has shown the Sensor Download
+  filter accepts it: **unverified, check on the first real run** (a failure there ends as an alert, not silently).
+  **Precedence** is changed only after the combined policy list (`/policy/combined/sensor-update/v2`) is checked to be in `precedence` order, with the platform default left out of the
+  PATCH; the order is read back afterwards, and either mismatch is a `FalconPrecedenceException` that fails a route still in `Requested` at once (a `FalconRepairFatalException`, as a missing scope is).
+- **Protection off** is when Falcon reports the temporary policy applied to the device, **or** `uninstall_protection` `DISABLED`:
+  the second PC done by hand showed `applied=false` while protection was already off. Limit one hour.
+- **The uninstall** is a log collection carrying only the `falcon-uninstall` action (`LogCollection.FalconUninstallAction`), asked for
+  once protection is off, and read back from the upload's `hardware.actions`. `done` moves the route on (and alerts); `deferred` or a collection
+  nobody answered is asked again inside the 24 hours after protection went off (the PC may be switched off); anything else fails the route.
+- **When the repair has finished is what the agent says** (IP-1342 review). `Repairing` ends when `windowsUpdateState.repairInstall` (`RepairInstallReport`, from the
+  agent's `repair_install::report`) shows an outcome, `repaired` or `gaveUp`, later than the uninstall. A restart is not used: one before setup has started (it waits for mains power) would have put
+  Falcon back under the repair. The 3-day limit (`RepairWithin`) stays, and past it the route fails, still putting Falcon back.
+- **The reinstall** is a `SecurityAgentInstallJob` made by `ForRepairRoute` at the version the PC had (`SensorVersionBefore`), with
+  `BypassReason` set. It ignores the policy's `InstallsEnabled` kill switch and its pinned version, **and nothing else**:
+  a server, maintenance, a removed host and an excluded host still stop it (`SecurityAgentInstallPlanner.WhyNot(..., repairRouteJob)`, at `next` and `claim`).
+  While a route is open the planner makes no job of its own for the host. Installer fetch, caching and verification are the existing
+  flow, and the route follows the job: `Verified` is the job's.
+- **A failed route still cleans up, and still puts Falcon back** when it had already been uninstalled (a limit passed, the repair gave up), and is watched until it is back (`WatchReinstallAsync`):
+  an alert, at most once a day, when the reinstall job Failed or PrechecksFailed or is still not Verified after 3 days. A clean-up Falcon refuses is retried every pass, and the route stays open meanwhile.
+- **Alerts** go to the CVE alert webhook (else the investigation one) when Falcon is uninstalled, when it is verified back, and when a
+  route fails after the uninstall. Every state change is a `FalconRepairRoute` host event.
+- **Autonomy:** a PC with an open route is listed under the cause `falcon-repair` (`AutonomyCauseAnalyzer.FalconRepair`, `PatchNowEligible` false), while it is open only. `AutonomyInputs.LoadAsync`
+  takes the route repository as an optional last argument, so a handler built without it simply has no such cause.
+- **Routes:** `POST` and `GET /api/admin/hosts/{id}/falcon-repair-route` and `GET /api/admin/falcon-repair-route-scopes`, `[RequireAdminSession]`, no
+  nginx change. The POST refuses a host the trigger does not match, a server, a non-Windows host, a Falcon that is not reporting ok with a
+  device id and version, and Falcon not set up. The Windows agent's half is "CrowdStrike out of the way of a repair install" in
+  `clients/windows-agent/CLAUDE.md`.
+
 ## Tagging a host in Falcon while it is behind on patches
 
 When a host stays `NON_COMPLIANT` (see `WindowsPatchCompliance`) for a set time, Kintsugi adds one tag,
@@ -4006,3 +4110,70 @@ Windows agents (IP-1219) post position readings; the admin UI draws them. **Off 
   on `Host`: the latest per host is read on the `(HostId, CapturedUtc)` index.
 - **Who looked**: every read of a position (`AdminLocationsController`) writes one `ILogger` line with the administrator's verified
   email. shortcut: that is not an audit event, because nothing ships events yet; move it when the audit pipeline does.
+
+## Coverage: CrowdStrike and Snipe-IT against Kintsugi (IP-1320)
+
+The rule: "all devices should be in both" CrowdStrike and Kintsugi, and PCs should be in Snipe-IT. Two things show it: the Hosts
+page's CrowdStrike and Snipe-IT columns, and the Autonomy page's Coverage panel (`GET /api/admin/autonomy/coverage`, its own
+request so a slow read never holds up the patching figures). The UI's half is "The Hosts page" and "The Autonomy page" in
+`web/CLAUDE.md`; the shapes are in `.claude/rules/hand-mirrored-dtos.md`. Everything here is **read-only against both systems**.
+
+**Two snapshots, both written whole or not at all.** The rule is the asset register's ("The asset register"): an error, a short
+read, or a list holding fewer than half (`MinimumShare`) the rows held keeps every held row and records why.
+
+- **`falcon_devices`** is CrowdStrike's own device list, read hourly by `FalconDeviceBackgroundService` (5 minutes after start)
+  through `RefreshFalconDevicesCommand` and `FalconDeviceSource` (`devices-scroll` for the ids, `entities/devices/v2` in batches of
+  500, token and errors from `FalconApi`). The source compares the ids read with `meta.pagination.total` and the details returned
+  with the ids asked for, and throws `ExternalServiceException` on a mismatch, as `SnipeItClient` does. It is written from
+  CrowdStrike's documentation and **not confirmed against a live tenant**. It calls nothing while `FalconSettings` is missing, off
+  or not configured, and there is no "pull now" route. `FalconSettings.RecordDevicePull`/`RecordDevicePullFailure` write the fields
+  the removed findings sync (#428) left without a writer (`LastSyncUtc`, `LastSuccessUtc`, `LastSyncStatus`, `LastError`) plus
+  `LastSyncDevices`, so on Settings > CrowdStrike they now describe this pull.
+- **`snipe_it_assets`** is written inside `SyncSnipeItAssetsCommand` by `SnipeItSnapshotWriter`, from the two lists the run has
+  already read, **before anything is planned**. It is only a read, so a dry run and a tripped breaker keep it too, and the sync's
+  plan and writes are unchanged. If the archived list could not be read the table is left alone (it would otherwise lose every
+  archived asset). No person is stored: Snipe's `assigned_to` is only the bool `CheckedOut`. The asset's link is built from the saved
+  address on read, https only, never stored.
+
+**Matching is pure and shared.** `CoverageContext` is built once per list from rows the caller already read, and both
+`GetHostsQueryHandler` (the columns) and `GetCoverageQueryHandler` (the panel) use it, so a column and a number cannot disagree.
+
+- `FalconMatch`, device to host: the AID in any host's history (`host_security_agent_device_ids`, current or old), then the serial,
+  then the hostname before its first dot. Host to device: current AID, history, serial, hostname. A serial must pass
+  `SnipeItSync.IsUsableSerial` on both sides, a hostname counts only when exactly one host has it, and several candidates take the
+  latest `LastSeenUtc`. Hosts are every host not removed, **servers included**.
+- `SnipeMatch`, by usable serial: one live asset is the match, two or more live are `duplicate`, none live and some archived is the
+  newest archived id, none is `notInSnipe`, a placeholder serial is `unmatchableSerial`.
+
+**The CrowdStrike word** (`CrowdStrikeStatus.Of`) is the worse of the device view (`SecurityAgentCoverage` for the Falcon provider
+alone, from the Kintsugi agent) and CrowdStrike's cloud record. First that applies wins: `contained`, `notInstalled`, `stopped`,
+`notInCrowdStrike`, `notSeen`, `reducedFunctionality`, `degraded`, `unknown`, `ok`. **`notSeen` compares CrowdStrike's last seen with
+the host's own last check-in** (more than 7 days earlier), so a laptop that is simply off is not flagged: Kintsugi hears from it and
+CrowdStrike does not. When the cloud view is **unavailable** (settings missing, off or unconfigured, no pull ever, or the last good
+one over 26 hours old) only the device view counts and the reason says "CrowdStrike's own view is not available", so a stale list
+never raises a false "Not in CrowdStrike". Where Falcon is not expected on the platform the word is null. `SecurityAgents` and
+`SecurityAgentsReason` are still sent: other code reads them.
+
+**The five numbers**, each count over the same set as its list, items capped at 1,000 (`truncated`):
+
+1. CrowdStrike devices seen in the last 14 days, not mobile (`ProductType` Mobile, platform iOS or Android: Kintsugi has no phone
+   agent), that no host matches. 2. Hosts whose word is `notInCrowdStrike` or `notSeen`. (1 and 2 need the cloud view.)
+3. End-user devices (`FleetFigures`' split: servers are VMs Snipe does not hold) with no Snipe asset, plus an unmatchable serial shown
+   with that reason. 4. Hosts matched to an archived or non-deployable asset (`SnipeItRunReport.StatusHosts`' rule) that checked in
+   within 7 days. 5. Live, checked-out, deployable assets in the laptop, desktop or tablet category (Settings > Snipe-IT) whose
+   serial no host has. An asset whose serial is empty or a placeholder is still counted (no host could ever match it) and carries the
+   reason "Serial missing or a placeholder in Snipe-IT", so a technician can fix the record. (3 to 5 need a snapshot.)
+
+**The Hosts page's Snipe-IT column is empty for a server** (`Snipe` is null unless the host is an end-user device, the same filter as numbers 3 to 5).
+
+**Servers count in numbers 1 and 2 and not in 3 to 5**, unlike the rest of the Autonomy page (IP-1129): "all devices should be in
+both". The panel's hint says so. `HostDto.Asset.Status` (gwtools' Device Register, IP-1011) is the register's own word and is not
+used here.
+
+**Not built, on purpose:** sorting on the two Hosts columns (`KintsugiTable` sorts by `HostSortKey`, a bigger change), new "+ Add
+filter" fields (the existing Security agents filter is still the device view's), a Falcon console link, a single-host
+(`GetHostById`) CrowdStrike word, and dropping `LastSyncFindings`/`LastSyncUnmatched`/`LastSyncStale` (a later clean-up).
+
+**Two things for after deploy** (both gated): Settings > CrowdStrike must still be filled in and **Enabled** (#428 may have left it
+off) with the API client holding "Hosts: Read"; and the first pull and next Snipe sync should be compared with a manual count in the
+Falcon console, because the source is unconfirmed against a live tenant.
