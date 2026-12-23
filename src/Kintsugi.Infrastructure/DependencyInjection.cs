@@ -74,6 +74,11 @@ public static class DependencyInjection
         services.AddHttpClient<IFalconHostTagger, FalconHostTagger>(client => client.Timeout = TimeSpan.FromSeconds(60))
             .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
             .RedactLoggedHeaders(_ => true);
+        // The CrowdStrike repair route (IP-1342): started only by an administrator's click, never against anything it did not make.
+        services.AddScoped<IFalconRepairRouteRepository, FalconRepairRouteRepository>();
+        services.AddHttpClient<IFalconRepairRouteClient, Kintsugi.Infrastructure.FalconRepair.FalconRepairRouteClient>(client => client.Timeout = TimeSpan.FromSeconds(60))
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
+            .RedactLoggedHeaders(_ => true);
         services.AddScoped<ILogCollectionRepository, LogCollectionRepository>();
         services.AddScoped<IDeviceInvestigationRepository, DeviceInvestigationRepository>();
         services.AddScoped<IKpiSnapshotRepository, KpiSnapshotRepository>();

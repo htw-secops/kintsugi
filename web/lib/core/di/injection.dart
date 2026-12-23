@@ -16,6 +16,7 @@ import '../../data/repositories/host_hardware_repository_impl.dart';
 import '../../data/repositories/host_repository_impl.dart';
 import '../../data/repositories/autonomy_repository_impl.dart';
 import '../../data/repositories/device_report_repository_impl.dart';
+import '../../data/repositories/falcon_repair_route_repository_impl.dart';
 import '../../data/repositories/baseline_repository_impl.dart';
 import '../../data/repositories/host_activity_repository_impl.dart';
 import '../../data/repositories/update_history_repository_impl.dart';
@@ -44,6 +45,7 @@ import '../../domain/usecases/client_usecases.dart';
 import '../../domain/usecases/host_usecases.dart';
 import '../../domain/usecases/autonomy_usecases.dart';
 import '../../domain/usecases/device_report_usecases.dart';
+import '../../domain/usecases/falcon_repair_route_usecases.dart';
 import '../../domain/usecases/baseline_usecases.dart';
 import '../../domain/usecases/host_activity_usecases.dart';
 import '../../domain/usecases/patch_failure_usecases.dart';
@@ -140,6 +142,7 @@ Future<void> configureDependencies() async {
     ..registerSingleton<UpdateHistoryRepository>(UpdateHistoryRepositoryImpl(api))
     ..registerSingleton<AutonomyRepository>(AutonomyRepositoryImpl(api))
     ..registerSingleton<DeviceReportRepository>(DeviceReportRepositoryImpl(api))
+    ..registerSingleton<FalconRepairRouteRepository>(FalconRepairRouteRepositoryImpl(api))
     ..registerSingleton<BaselineRepository>(BaselineRepositoryImpl(api))
     ..registerSingleton<SoftwareRepository>(SoftwareRepositoryImpl(api))
     ..registerSingleton<PrinterRepository>(PrinterRepositoryImpl(api))
@@ -189,6 +192,7 @@ void _registerUseCases() {
   final hostActivity = locator<HostActivityRepository>();
   final autonomy = locator<AutonomyRepository>();
   final deviceReport = locator<DeviceReportRepository>();
+  final falconRepair = locator<FalconRepairRouteRepository>();
   final baselines = locator<BaselineRepository>();
   final software = locator<SoftwareRepository>();
   final printers = locator<PrinterRepository>();
@@ -257,6 +261,11 @@ void _registerUseCases() {
     ..registerSingleton(GetDeviceReport(deviceReport))
     ..registerSingleton(GetLatestLogCollection(deviceReport))
     ..registerSingleton(RequestLogCollection(deviceReport))
+    ..registerSingleton(GetFalconRepairStatus(falconRepair))
+    ..registerSingleton(StartFalconRepairRoute(falconRepair))
+    ..registerSingleton(CancelFalconRepairRoute(falconRepair))
+    ..registerSingleton(CloseFalconRepairRoute(falconRepair))
+    ..registerSingleton(GetFalconRepairScopes(falconRepair))
     ..registerSingleton(DeleteLogCollection(deviceReport))
     ..registerSingleton(GetLogEntries(deviceReport))
     ..registerSingleton(DownloadLogCollection(deviceReport))

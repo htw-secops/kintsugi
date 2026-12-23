@@ -725,6 +725,7 @@ impl Agent {
                 // The policy as cached before this check-in refreshes it: a target changed on the server shows here one
                 // check-in after the tick acts on it.
                 state.pending_feature_upgrade = crate::feature_update::report(&self.feature_update_context(target_release.as_deref()));
+                state.repair_install = crate::repair_install::report();
                 state
             });
         // Before the registration, so NinjaOne's copy is current even when the server cannot be reached.
@@ -1028,6 +1029,8 @@ impl Agent {
     pub fn report_security_agents(&self) {
         if self.identity.is_some() {
             security_agents::run(&self.client, &self.config, &self.serial_number);
+            // The CrowdStrike repair route (IP-1342) ends its hold on the install switch once Falcon reports ok again.
+            security_agents::cached().iter().for_each(|entries| crate::falcon_uninstall::after_probe(entries));
         }
     }
 

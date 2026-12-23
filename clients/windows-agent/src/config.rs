@@ -711,6 +711,12 @@ pub fn security_install_flag_path() -> PathBuf {
     program_data_root().join("security-agent-install-enabled")
 }
 
+/// The log of Falcon's own uninstaller, run by `falcon_uninstall`. In the state directory, which only administrators and
+/// SYSTEM can write, because the uninstaller runs as SYSTEM and appends to whatever path it is given.
+pub fn falcon_uninstall_log_path() -> PathBuf {
+    program_data_root().join("falcon-uninstall.log")
+}
+
 /// Written when an install said a restart is needed to finish; [`crate::os_update::reboot_pending`] counts it until the
 /// host has restarted. Service only.
 pub fn restart_after_install_marker_path() -> PathBuf {
@@ -862,6 +868,7 @@ mod tests {
             health_state_path(),
             self_update_restart_marker_path(),
             security_install_flag_path(),
+            falcon_uninstall_log_path(),
             restart_after_install_marker_path(),
         ] {
             assert!(path.starts_with(&root), "{} is not under {}", path.display(), root.display());

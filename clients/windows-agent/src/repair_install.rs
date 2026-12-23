@@ -136,6 +136,28 @@ struct State {
     /// Goes in a row whose copy or dismount failed (the script's exit 3); [`MAX_COPY_FAILURES`] of them stop the retries.
     #[serde(default)]
     copy_failures: u32,
+    /// How the last repair install ended, for the server (`report`, IP-1342): the CrowdStrike repair route waits on it before it
+    /// puts Falcon back. Only a repair's, never an upgrade's.
+    #[serde(default)]
+    settled: Option<Settled>,
+    /// When the last repair install was asked for ([`request`]), epoch seconds: a "gave up" is recorded once per request.
+    #[serde(default)]
+    requested_at: Option<u64>,
+}
+
+/// How a repair install ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum SettledKind {
+    /// A restart after setup showed Windows was reinstalled over itself (`InstallDate` moved).
+    Repaired,
+    /// It will not run (every medium on offer was tried, setup refused, copying failed) or Windows rolled it back.
+    GaveUp,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct Settled {
+    kind: SettledKind,
+    at: u64,
 }
 
 /// The two lines in setup's logs that stood out in the first rollback (IP-1133, 3 Dec 2026), as one run found them.
@@ -388,6 +410,19 @@ impl State {
 
     /// Notes that a repair install with the medium `sha256` did not take: it is not tried again, until
     /// [`State::give_back_unexplained`] says otherwise.
+    /// Records how a repair install ended. A "gave up" that is only the same still-waiting state said again is kept once per
+    /// request, so its time stays the time it first gave up.
+    fn settle(&mut self, kind: SettledKind) {
+        if kind == SettledKind::GaveUp {
+            if let Some(Settled { kind: SettledKind::GaveUp, at }) = self.settled {
+                if at >= self.requested_at.unwrap_or(0) {
+                    return;
+                }
+            }
+        }
+        self.settled = Some(Settled { kind, at: now_epoch() });
+    }
+
     fn mark_tried(&mut self, sha256: String) {
         self.tried.push(sha256);
         self.tried_at = Some(now_epoch());
@@ -403,6 +438,7 @@ impl State {
         self.retried.push(sha256);
         self.note = Some(format!("an in-place repair install failed and is not tried again with the same ISO: {reason}"));
         self.tried_because = Some(reason);
+        self.settle(SettledKind::GaveUp);
     }
 
     /// A repair install that did not take, with no cause found, is tried once more with the same ISO after
@@ -931,6 +967,7 @@ pub fn request() -> std::result::Result<(), &'static str> {
         Stage::Idle => {
             state.stage = Stage::Wanted;
             state.purpose = Purpose::Repair;
+            state.requested_at = Some(now_epoch());
             state.note = Some("an unstable-device investigation asked for an in-place repair install".into());
             state.save();
             Ok(())
@@ -939,6 +976,49 @@ pub fn request() -> std::result::Result<(), &'static str> {
         Stage::Running { .. } => Err("An in-place repair install is already running."),
         Stage::Staged { .. } => Err("An in-place repair install is already waiting for a restart."),
     }
+}
+
+/// What the check-in tells the server about the repair install (`windowsUpdateState.repairInstall`, IP-1342): where it is and how
+/// the last one ended. The server's CrowdStrike repair route waits for `outcome` before it puts Falcon back, rather than guessing
+/// from a restart. Absent while nothing is under way and nothing has ever settled. Mirrors `RepairInstallReport` on the server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Report {
+    /// `idle`, `wanted`, `running` or `staged`.
+    pub stage: &'static str,
+    /// `repaired` or `gaveUp`; absent until a repair install has ended on this PC.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<&'static str>,
+    /// When it ended, RFC 3339 UTC.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outcome_utc: Option<String>,
+}
+
+pub fn report() -> Option<Report> {
+    report_of(&State::load())
+}
+
+fn report_of(state: &State) -> Option<Report> {
+    let stage = match state.stage {
+        Stage::Idle => "idle",
+        Stage::Wanted => "wanted",
+        Stage::Running { .. } => "running",
+        Stage::Staged { .. } => "staged",
+    };
+    if stage == "idle" && state.settled.is_none() {
+        return None;
+    }
+    let (outcome, outcome_utc) = match state.settled {
+        Some(Settled { kind, at }) => (
+            Some(match kind {
+                SettledKind::Repaired => "repaired",
+                SettledKind::GaveUp => "gaveUp",
+            }),
+            i64::try_from(at).ok().and_then(|at| time::OffsetDateTime::from_unix_timestamp(at).ok()).and_then(|t| t.format(&time::format_description::well_known::Rfc3339).ok()),
+        ),
+        None => (None, None),
+    };
+    Some(Report { stage, outcome, outcome_utc })
 }
 
 /// Asked for by `feature_repair` for a PC on a build Microsoft no longer services that Windows Update will not upgrade:
@@ -1081,6 +1161,7 @@ fn tick_stage(config: &Config, identity: Option<&AgentIdentity>, gate: Gate, rep
                     *repaired = true;
                     state.broken_in_boots.clear();
                     state.tried_because = None;
+                    state.settle(SettledKind::Repaired);
                 }
             } else {
                 let because = rollback_reason(&config::repair_media_dir().join("setup-logs"), &state.suspects, state.setup_started_at.as_deref())
@@ -1096,6 +1177,7 @@ fn tick_stage(config: &Config, identity: Option<&AgentIdentity>, gate: Gate, rep
                     crate::logging::warn(&format!("the in-place repair install did not take: {because}"));
                     state.note = Some(rollback_note(&because, state.setup_code_retry));
                     state.tried_because = Some(because);
+                    state.settle(SettledKind::GaveUp);
                 }
             }
             state.stage = Stage::Idle;
@@ -1194,6 +1276,7 @@ fn finish(result: Result<Outcome>) {
         Ok(Outcome::Spent(reason)) => {
             crate::logging::info(&format!("the in-place repair install has no untried ISO: {reason}"));
             state.note = Some(reason);
+            state.settle(SettledKind::GaveUp);
         }
         Ok(Outcome::Staged { sha256, started, install_date_before, suspects }) => {
             crate::logging::info("the in-place repair install is staged; a restart finishes it");
@@ -1218,6 +1301,7 @@ fn finish(result: Result<Outcome>) {
             crate::logging::warn(&format!("the in-place repair install stopped: {words}"));
             crate::update_notice::finished(crate::update_notice::Kind::Repair, crate::update_notice::Phase::NotFinished);
             state.stage = Stage::Idle;
+            state.settle(SettledKind::GaveUp);
             state.note = Some(format!(
                 "an in-place repair install stopped: {words}. A broken-servicing failure in another boot, or the repair ladder, asks for it again"
             ));
@@ -1753,7 +1837,7 @@ fn other_setup_running(processes: std::result::Result<Vec<(u32, String)>, String
     processes.iter().any(|(pid, image)| setup(image) && !ours.contains(pid)).then(|| "Windows setup is already running on this PC".to_string())
 }
 
-fn setup_running() -> bool {
+pub(crate) fn setup_running() -> bool {
     crate::os_update::run_powershell_within(
         "if (Get-Process -Name SetupHost -ErrorAction SilentlyContinue) { 'yes' }",
         std::time::Duration::from_secs(60),
@@ -2120,6 +2204,8 @@ mod tests {
             setup_started_at: Some("2026-12-11 09:30:00".into()),
             copy_failures: 2,
             boot_driver_rule_retry: true,
+            settled: Some(Settled { kind: SettledKind::GaveUp, at: 6 }),
+            requested_at: Some(7),
             setup_code_retry: true,
         };
         let text = serde_json::to_string(&state).unwrap();
@@ -2427,6 +2513,35 @@ mod tests {
             "{from_staging}"
         );
         assert!(from_copied.starts_with("Windows rolled it back after the restart, setup result 0xC1900101-0x20017, TPM reseal failed 0x80310030 (setup's logs: "), "{from_copied}");
+    }
+
+    /// What the server's CrowdStrike repair route waits on (IP-1342): the outcome is kept when a repair install ends, a "gave up"
+    /// that is only the same wait said again keeps its first time, and a new request lets it be recorded afresh.
+    #[test]
+    fn how_a_repair_install_ended_is_reported_for_the_server() {
+        let mut state = State::default();
+        assert_eq!(report_of(&state), None, "idle with no history says nothing");
+
+        state.stage = Stage::Wanted;
+        state.requested_at = Some(100);
+        assert_eq!(report_of(&state), Some(Report { stage: "wanted", outcome: None, outcome_utc: None }));
+
+        state.settled = Some(Settled { kind: SettledKind::GaveUp, at: 150 });
+        state.settle(SettledKind::GaveUp);
+        assert_eq!(state.settled.unwrap().at, 150, "the same wait said again is not a new outcome");
+        state.requested_at = Some(200);
+        state.settle(SettledKind::GaveUp);
+        assert!(state.settled.unwrap().at >= 200, "a new request is recorded afresh");
+
+        state.settled = Some(Settled { kind: SettledKind::Repaired, at: 1_766_000_000 });
+        state.stage = Stage::Idle;
+        let report = report_of(&state).unwrap();
+        assert_eq!((report.stage, report.outcome), ("idle", Some("repaired")));
+        assert_eq!(report.outcome_utc.as_deref(), Some("2025-12-17T19:33:20Z"));
+
+        state.stage = Stage::Idle;
+        state.refuse("abc".into(), "setup exit code 0xC1900208".into());
+        assert_eq!(report_of(&state).unwrap().outcome, Some("gaveUp"), "a refusal is a give-up");
     }
 
     #[test]

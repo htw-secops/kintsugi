@@ -62,6 +62,7 @@ public static class AutonomyCauseAnalyzer
     public const string HeldBattery = "held-battery";
     public const string HeldDisk = "held-disk";
     public const string PatchNowUnclaimed = "patch-now-unclaimed";
+    public const string FalconRepair = "falcon-repair";
     public const string FailurePrefix = "failure:";
 
     /// <summary>The agent's fixed phrase (<c>feature_update::host_blocks</c>) for a feature upgrade held by battery.</summary>
@@ -75,7 +76,8 @@ public static class AutonomyCauseAnalyzer
         IReadOnlyList<PatchFailureDto> openFailures,
         IReadOnlyDictionary<Guid, int> appUpdates,
         DateTimeOffset now,
-        AutonomyHolds? holds = null)
+        AutonomyHolds? holds = null,
+        IReadOnlyList<FalconRepairRoute>? openFalconRoutes = null)
     {
         holds ??= AutonomyHolds.None;
         var byId = hosts.ToDictionary(h => h.Id);
@@ -202,6 +204,20 @@ public static class AutonomyCauseAnalyzer
             .OrderByDescending(d => d.Days)
             .ToList();
 
+        // A PC whose CrowdStrike is being taken off for a repair install and put back (IP-1342). Patch now cannot help it: it is
+        // waiting on the route, which an administrator started.
+        var falconRepair = (openFalconRoutes ?? [])
+            .Where(r => byId.ContainsKey(r.HostId))
+            .Select(r => new CauseDevice(
+                r.HostId,
+                byId[r.HostId].Hostname,
+                Connected: byId[r.HostId].StatusAt(now) == HostStatus.Online,
+                PatchNowEligible: false,
+                Days: DaysSince(r.RequestedAtUtc, now),
+                Detail: $"{r.State} · started {Ago(r.RequestedAtUtc, now)} ago"))
+            .OrderByDescending(d => d.Days)
+            .ToList();
+
         var causes = new List<CauseEntry>
         {
             new(Disconnected, "Disconnected: has not checked in", CauseCategory.Disconnected, true,
@@ -251,6 +267,16 @@ public static class AutonomyCauseAnalyzer
                 "The PC checks in, but it did not take the Patch now request: the agent's work poll is stuck.",
                 "Restart the Kintsugi service on the PC (Terminal: Restart-Service KintsugiAgent); if the shell does not answer, reinstall the agent.",
                 unclaimed));
+        }
+
+        if (falconRepair.Count > 0)
+        {
+            causes.Add(new(FalconRepair, "CrowdStrike is being removed for a repair install", CauseCategory.Failure, true,
+                "A Windows repair install rolled back on a CrowdStrike driver, so an administrator started the repair route: CrowdStrike comes off this PC, "
+                    + "the repair runs again, and Kintsugi puts CrowdStrike back. The PC is without CrowdStrike for part of that time.",
+                "Nothing, while the route runs: it puts CrowdStrike back by itself, usually within 2 to 4 hours of the PC's restart. Open the device page to see its step; "
+                    + "a failed route says why and still puts CrowdStrike back.",
+                falconRepair));
         }
 
         var failureCauses = openFailures
