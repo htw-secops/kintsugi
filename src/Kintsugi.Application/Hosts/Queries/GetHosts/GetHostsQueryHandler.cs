@@ -1,5 +1,6 @@
 using MediatR;
 using Kintsugi.Application.Common.Interfaces;
+using Kintsugi.Application.Coverage;
 using Kintsugi.Application.DeviceHealth;
 using Kintsugi.Application.SecurityAgents;
 using Kintsugi.Application.UpgradePaths;
@@ -23,6 +24,10 @@ public class GetHostsQueryHandler : IRequestHandler<GetHostsQuery, IReadOnlyList
     private readonly ISecurityAgentExpectations _securityAgentExpectations;
     private readonly IAssetRecordRepository _assetRecords;
     private readonly IBitLockerKeyRepository _bitLockerKeys;
+    private readonly IFalconDeviceRepository _falconDevices;
+    private readonly IFalconSettingsRepository _falconSettings;
+    private readonly ISnipeItAssetSnapshotRepository _snipeAssets;
+    private readonly ISnipeItSettingsRepository _snipeSettings;
 
     /// <param name="patchFailureRepository">With <paramref name="hostEventRepository"/>, what the Health column is
     /// worked out from: the patch failures still outstanding and the device-health verdict. Required, not optional:
@@ -44,8 +49,16 @@ public class GetHostsQueryHandler : IRequestHandler<GetHostsQuery, IReadOnlyList
         ISecurityAgentRepository securityAgentRepository,
         ISecurityAgentExpectations securityAgentExpectations,
         IAssetRecordRepository assetRecords,
-        IBitLockerKeyRepository bitLockerKeys)
+        IBitLockerKeyRepository bitLockerKeys,
+        IFalconDeviceRepository falconDevices,
+        IFalconSettingsRepository falconSettings,
+        ISnipeItAssetSnapshotRepository snipeAssets,
+        ISnipeItSettingsRepository snipeSettings)
     {
+        _falconDevices = falconDevices;
+        _falconSettings = falconSettings;
+        _snipeAssets = snipeAssets;
+        _snipeSettings = snipeSettings;
         _bitLockerKeys = bitLockerKeys;
         _securityAgentRepository = securityAgentRepository;
         _securityAgentExpectations = securityAgentExpectations;
@@ -110,12 +123,22 @@ public class GetHostsQueryHandler : IRequestHandler<GetHostsQuery, IReadOnlyList
         var assets = (await _assetRecords.GetAllAsync(cancellationToken) ?? [])
             .ToDictionary(r => r.SerialNumber, StringComparer.Ordinal);
 
+        // IP-1320: the CrowdStrike word and the Snipe-IT status, from the two snapshots the hourly pulls keep, joined in memory.
+        // Read once per list, like the asset register above. The same CoverageContext feeds the Autonomy page's Coverage panel.
+        var securityList = securityRows.SelectMany(g => g).ToList();
+        var coverageContext = CoverageContext.Build(
+            hosts, securityList, await _securityAgentRepository.GetAllDeviceIdsAsync(cancellationToken),
+            await _falconDevices.GetAllAsync(cancellationToken), await _falconSettings.GetAsync(cancellationToken),
+            await _snipeAssets.GetAllAsync(cancellationToken), _securityAgentExpectations, now);
+        var snipeUrl = (await _snipeSettings.GetAsync(cancellationToken))?.Url;
+
         // One read of the host ids holding a current key, not one per host: this list is polled.
         var escrowed = await _bitLockerKeys.GetHostIdsWithCurrentKeyAsync(cancellationToken) ?? new HashSet<Guid>();
 
         return hosts
             .Select(host =>
             {
+                var crowdStrike = coverageContext.CrowdStrikeFor(host);
                 var coverage = SecurityAgentCoverage.Of(
                     _securityAgentExpectations.ExpectedFor(PlatformBucket.From(host.OperatingSystem)), securityRows[host.Id].ToList());
                 var (agentState, latestAgent) = AgentVersionDrift.Evaluate(host, latestByPlatform, now);
@@ -134,6 +157,10 @@ public class GetHostsQueryHandler : IRequestHandler<GetHostsQuery, IReadOnlyList
                     SecurityAgents = coverage?.State,
                     SecurityAgentsReason = coverage?.Reason,
                     SecurityAgentDeviceIdChanged = idChanged.Contains(host.Id),
+                    CrowdStrike = crowdStrike?.Word,
+                    CrowdStrikeReason = crowdStrike?.Reason,
+                    // Empty for a server, as for numbers 3 to 5 of the Coverage panel: servers are VMs Snipe-IT does not hold, so "Not in Snipe-IT" would be noise.
+                    Snipe = coverageContext.SnipePulledUtc is null || host.Role != HostRole.EndUserDevice ? null : HostSnipeDto.From(coverageContext.SnipeFor(host), snipeUrl, coverageContext.SnipePulledUtc.Value),
                     SecurityTools = securityRows[host.Id]
                         .OrderBy(r => r.Provider, StringComparer.Ordinal)
                         .Select(r => new SecurityToolDto(r.Provider, r.Status.ToString().ToLowerInvariant(), r.StatusReason, r.Version, r.CheckedAtUtc, r.LastReportedUtc))

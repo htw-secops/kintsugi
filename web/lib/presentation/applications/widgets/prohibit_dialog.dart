@@ -83,8 +83,15 @@ class _ProhibitDialogState extends State<_ProhibitDialog> {
       _error = null;
     });
     try {
-      await locator<ProhibitApplication>()(widget.applicationName, option.operatingSystem);
-      if (mounted) Navigator.of(context).pop(true);
+      final overview = await locator<ProhibitApplication>()(widget.applicationName, option.operatingSystem);
+      if (!mounted) return;
+      // The prohibit worked either way; the note says the removal script's research did not start. The messenger is
+      // read first, since the dialog's own context is gone once it closes.
+      final messenger = ScaffoldMessenger.maybeOf(context);
+      Navigator.of(context).pop(true);
+      if (overview.researchNote case final note?) {
+        messenger?.showSnackBar(SnackBar(content: Text(note), behavior: SnackBarBehavior.floating, width: 480));
+      }
     } on ApiException catch (error) {
       if (mounted) {
         setState(() {
@@ -223,7 +230,13 @@ class _ProhibitDialogState extends State<_ProhibitDialog> {
           const HintText('The signed script predates removal support; take and sign a new one on Upgrade Scripts.'),
           LinkText(label: 'Open Upgrade Scripts', onTap: () => _go(Routes.upgradeScripts)),
         ],
-      SoftwareScriptState.missing => [const HintText('There is no script yet; run Find Upgrade Paths first.')],
+      // A custom title's research starts when this is confirmed (IP-1296). A package-manager title's never does: its
+      // script is the manager's, so the old advice stands for it.
+      SoftwareScriptState.missing => [
+          HintText(manager
+              ? 'There is no script yet; run Find Upgrade Paths first.'
+              : 'Kintsugi drafts a removal script now; review and sign it on Software when it is ready.'),
+        ],
       // A state this client does not know is not assumed to be ready.
       null => [const HintText('Nothing is removed until the script is ready.')],
     };

@@ -34,7 +34,7 @@ public class ResearchProviderMisconfigurationTests
             "model 'claude-haiku-5-5@default' was not found on connection 'Vertex - Anthropic'.");
         _client.Setup(c => c.GenerateScriptAsync(It.IsAny<AiProviderSettings>(), It.IsAny<UpgradePathScriptGenerationRequest>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(error);
-        var handler = new ResearchApplicationUpgradePathCommandHandler(_repository.Object, _client.Object, _signing.Object, _unitOfWork.Object);
+        var handler = new ResearchApplicationUpgradePathCommandHandler(_repository.Object, _client.Object, _signing.Object, _unitOfWork.Object, new Mock<ISoftwareTitleRepository>().Object);
 
         var one = await handler.Handle(Command("Claude"), CancellationToken.None);
         var two = await handler.Handle(Command("PdfCraft"), CancellationToken.None);
@@ -53,7 +53,7 @@ public class ResearchProviderMisconfigurationTests
         _repository.Setup(r => r.GetAsync("Claude", PlatformBucket.MacOs, It.IsAny<CancellationToken>())).ReturnsAsync(existing);
         _client.Setup(c => c.GenerateScriptAsync(It.IsAny<AiProviderSettings>(), It.IsAny<UpgradePathScriptGenerationRequest>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new AiProviderMisconfiguredException(AiProviderMisconfigurationKind.AuthFailed, "V", "m", "refused."));
-        var handler = new ResearchApplicationUpgradePathCommandHandler(_repository.Object, _client.Object, _signing.Object, _unitOfWork.Object);
+        var handler = new ResearchApplicationUpgradePathCommandHandler(_repository.Object, _client.Object, _signing.Object, _unitOfWork.Object, new Mock<ISoftwareTitleRepository>().Object);
 
         var result = await handler.Handle(Command("Claude") with { ForceRecheck = true }, CancellationToken.None);
 

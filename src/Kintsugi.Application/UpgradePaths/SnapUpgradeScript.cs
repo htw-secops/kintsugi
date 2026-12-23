@@ -131,8 +131,24 @@ public static class SnapUpgradeScript
               exit 0
             fi
 
-            # Idempotent: exits 0 with "has no updates available" when already current.
-            snap refresh "$APP_ID"
+            # Idempotent: exits 0 with "has no updates available" when already current. A snap that is open
+            # (opentofu, kubectl, VS Code) is refused with "has running apps"; it is then refreshed once more
+            # with --ignore-running, which installs the new revision while the open app keeps running its old
+            # one until it is closed. Any other failure is the failure, with snap's own words.
+            if refresh_output=$(snap refresh "$APP_ID" 2>&1); then
+              printf '%s\n' "$refresh_output"
+              exit 0
+            else
+              refresh_status=$?
+            fi
+            printf '%s\n' "$refresh_output" >&2
+            case "$refresh_output" in
+              *"has running apps"*)
+                echo "$APP_ID is open; refreshing it anyway (the open app keeps its old version until it is closed)" >&2
+                exec snap refresh --ignore-running "$APP_ID"
+                ;;
+            esac
+            exit "$refresh_status"
             """;
     }
 }

@@ -49,6 +49,39 @@ public class FalconSettingsConfiguration : IEntityTypeConfiguration<FalconSettin
     }
 }
 
+public class FalconDeviceConfiguration : IEntityTypeConfiguration<FalconDevice>
+{
+    public void Configure(EntityTypeBuilder<FalconDevice> builder)
+    {
+        builder.ToTable("falcon_devices");
+        builder.HasKey(d => d.DeviceId);
+        builder.Property(d => d.DeviceId).HasMaxLength(FalconDevice.MaxTextLength);
+        builder.Property(d => d.Hostname).HasMaxLength(FalconDevice.MaxTextLength);
+        builder.Property(d => d.Serial).HasMaxLength(FalconDevice.MaxTextLength);
+        builder.Property(d => d.Platform).HasMaxLength(FalconDevice.MaxTextLength);
+        builder.Property(d => d.ProductType).HasMaxLength(FalconDevice.MaxTextLength);
+        builder.Property(d => d.Containment).HasMaxLength(FalconDevice.MaxTextLength).IsRequired();
+        builder.Property(d => d.AgentVersion).HasMaxLength(FalconDevice.MaxTextLength);
+        builder.HasIndex(d => d.Serial);
+    }
+}
+
+public class SnipeItAssetSnapshotConfiguration : IEntityTypeConfiguration<SnipeItAssetSnapshot>
+{
+    public void Configure(EntityTypeBuilder<SnipeItAssetSnapshot> builder)
+    {
+        builder.ToTable("snipe_it_assets");
+        builder.HasKey(a => a.AssetId);
+        builder.Property(a => a.AssetId).ValueGeneratedNever();
+        builder.Property(a => a.Serial).HasMaxLength(SnipeItAssetSnapshot.MaxTextLength);
+        builder.Property(a => a.AssetTag).HasMaxLength(SnipeItAssetSnapshot.MaxTextLength);
+        builder.Property(a => a.ModelName).HasMaxLength(SnipeItAssetSnapshot.MaxTextLength);
+        builder.Property(a => a.StatusName).HasMaxLength(SnipeItAssetSnapshot.MaxTextLength);
+        builder.Property(a => a.StatusType).HasMaxLength(SnipeItAssetSnapshot.MaxTextLength);
+        builder.HasIndex(a => a.Serial);
+    }
+}
+
 public class SecurityAgentInstallPolicyConfiguration : IEntityTypeConfiguration<SecurityAgentInstallPolicy>
 {
     public void Configure(EntityTypeBuilder<SecurityAgentInstallPolicy> builder)
@@ -94,6 +127,7 @@ public class SecurityAgentInstallJobConfiguration : IEntityTypeConfiguration<Sec
         builder.Property(j => j.Status).HasConversion<string>().HasMaxLength(16).IsRequired();
         builder.Property(j => j.Reason).HasMaxLength(SecurityAgentInstallJob.MaxReasonLength);
         builder.Property(j => j.Error).HasMaxLength(SecurityAgentInstallJob.MaxErrorLength);
+        builder.Property(j => j.BypassReason).HasMaxLength(300);
         builder.HasIndex(j => new { j.HostId, j.CreatedAtUtc });
         builder.HasIndex(j => j.Status);
         // The job is the audit record, so it outlives nothing it should not: it goes with its host and with nothing else.

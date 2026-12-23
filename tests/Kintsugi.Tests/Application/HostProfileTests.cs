@@ -119,7 +119,7 @@ public class GetHostsHealthTests
 
         return new GetHostsQueryHandler(
             _hosts.Object, upgradePaths.Object, vulnerabilities.Object, new Mock<IInstalledPackageRepository>().Object, packages.Object,
-            _failures.Object, _events.Object, _baselines.Object, SecurityAgentTestSupport.Repository(), SecurityAgentTestSupport.Expecting(), Mock.Of<IAssetRecordRepository>(), Mock.Of<IBitLockerKeyRepository>());
+            _failures.Object, _events.Object, _baselines.Object, SecurityAgentTestSupport.Repository(), SecurityAgentTestSupport.Expecting(), Mock.Of<IAssetRecordRepository>(), Mock.Of<IBitLockerKeyRepository>(), CoverageTestSupport.Devices(), CoverageTestSupport.FalconSettings(), CoverageTestSupport.SnipeAssets(), CoverageTestSupport.SnipeSettings());
     }
 
     [Fact]

@@ -11,11 +11,13 @@ library;
 
 import 'dart:typed_data';
 
+import '../entities/falcon_repair_route.dart';
 import '../entities/agent_package.dart';
 import '../entities/appearance.dart';
 import '../entities/ai_usage.dart';
 import '../entities/application.dart';
 import '../entities/autonomy.dart';
+import '../entities/fleet_coverage.dart';
 import '../entities/cve_remediation.dart';
 import '../entities/device_report.dart';
 import '../entities/baseline.dart';
@@ -274,6 +276,10 @@ abstract interface class UpdateHistoryRepository {
 abstract interface class AutonomyRepository {
   Future<Autonomy> get(AutonomyPeriod period, {String? month});
 
+  /// The Coverage panel (IP-1320), `GET /api/admin/autonomy/coverage`: its own request, so a slow Snipe-IT or CrowdStrike read
+  /// never holds up the patching figures.
+  Future<FleetCoverage> coverage();
+
   Future<AutonomyDevicesPage> devices(String key, {int skip = 0, int take = 25, String? search});
 
   Future<KevBacklog> kevBacklog({int days = 60});
@@ -292,6 +298,22 @@ abstract interface class AutonomyRepository {
   Future<void> clearCveTreatment(String cveId);
 
   Future<AutonomyPatchNowResult> patchNow(String key, {required int expectedConnected, required bool includeOffline});
+}
+
+/// The CrowdStrike repair route (IP-1342): one administrator's click on one PC, and where it is.
+abstract interface class FalconRepairRouteRepository {
+  Future<FalconRepairStatus> status(String hostId);
+
+  /// Starts a route. Throws the server's own words when it refuses (no CrowdStrike block, a route already open, Falcon not set up).
+  Future<FalconRepairRoute> start(String hostId);
+
+  /// Stops the open route on this PC. The server cleans up, and puts CrowdStrike back if it had been removed.
+  Future<FalconRepairRoute> cancel(String hostId);
+
+  /// Closes a failed route that can never finish (the PC is gone). CrowdStrike may still be missing from it; the server records who closed it.
+  Future<FalconRepairRoute> close(String hostId);
+
+  Future<FalconRepairScopes> scopes();
 }
 
 /// One device's report and its collected logs — reads and writes `/api/admin/device-report`.

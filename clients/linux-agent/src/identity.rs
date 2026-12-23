@@ -88,7 +88,12 @@ pub fn enroll(client: &reqwest::blocking::Client, config: &Config, serial_number
         csr_pem,
     };
 
-    let response = client.post(config.enroll_url()).json(&request).send().context("enrollment request failed")?;
+    // A network that blocks 8443 never answers here, and a new install has no stored fallback to try
+    // (`api_address::fallback_for` derives one): retry once at the other port, only if nothing answered.
+    let response = crate::api_address::enrol_send(config, &crate::config::default_config_path(), |at| {
+        client.post(at.enroll_url()).json(&request).send()
+    })
+    .context("enrollment request failed")?;
 
     if !response.status().is_success() {
         let status = response.status();

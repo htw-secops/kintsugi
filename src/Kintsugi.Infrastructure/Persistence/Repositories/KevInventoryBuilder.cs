@@ -16,7 +16,7 @@ internal sealed record KevAssessment(Guid MappingId, string Version, DateTimeOff
 internal sealed record KevProof(Guid MappingId, string Version, string Cve, DateTimeOffset? ProvenAt);
 internal sealed record KevHost(Guid Id, string Serial, string? Os, string? OsId, string? OsVersion, SoftwareInventoryReceipt? Receipt,
     DateTimeOffset? RegistrationUtc = null, DateTimeOffset? BootUtc = null, DateTimeOffset? NoUpdatesScanUtc = null,
-    DateTimeOffset? LastFrameworkOfferUtc = null)
+    DateTimeOffset? LastFrameworkOfferUtc = null, string? RunningKernel = null)
 {
     public string? Archive => OsvEcosystem.UbuntuArchiveFor(OsId, OsVersion);
     public string? Ecosystem => OsvEcosystem.ForPackage(OsId, OsVersion, Archive);

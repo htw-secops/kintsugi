@@ -166,3 +166,34 @@ String securityAgentsChipKey(String state) => switch (state) {
       'MISSING' || 'STOPPED' => 'patch-failed',
       _ => 'update-available',
     };
+
+/// The CrowdStrike column's word (IP-1320, `HostDto.CrowdStrike`) as a label. A word a later server adds reads as "Unknown",
+/// never as healthy.
+String crowdStrikeLabel(String word) => switch (word) {
+      'contained' => 'Contained',
+      'notInstalled' => 'Not installed',
+      'stopped' => 'Stopped',
+      'notInCrowdStrike' => 'Not in CrowdStrike',
+      'notSeen' => 'Not seen 7+ days',
+      'reducedFunctionality' => 'Reduced functionality',
+      'degraded' => 'Degraded',
+      'ok' => 'OK',
+      _ => 'Unknown',
+    };
+
+/// OK is the healthy key and Unknown the unknown one; Contained, Not installed and Not in CrowdStrike are the problem (red)
+/// key, and the rest amber. The keys `securityAgentsChipKey` uses.
+String crowdStrikeChipKey(String word) => switch (word) {
+      'ok' => 'up-to-date',
+      'contained' || 'notInstalled' || 'notInCrowdStrike' => 'patch-failed',
+      'stopped' || 'notSeen' || 'reducedFunctionality' || 'degraded' => 'update-available',
+      _ => 'unknown',
+    };
+
+/// The Snipe-IT chip's colour (IP-1320): deployable green, pending amber, undeployable or archived red.
+String snipeStatusChipKey(HostSnipe snipe) => switch (snipe.archived ? 'archived' : snipe.statusType) {
+      'deployable' => 'up-to-date',
+      'pending' => 'update-available',
+      'undeployable' || 'archived' => 'patch-failed',
+      _ => 'unknown',
+    };

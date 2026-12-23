@@ -1,6 +1,7 @@
 using MediatR;
 using Moq;
 using Kintsugi.Application.Common.Interfaces;
+using Kintsugi.Application.SoftwareTitles;
 using Kintsugi.Application.UpgradePaths;
 using Kintsugi.Application.UpgradePaths.Commands.RefreshUpgradePath;
 using Kintsugi.Application.UpgradePaths.Commands.ResearchApplicationUpgradePath;
@@ -51,6 +52,40 @@ public class CustomTitleResearchTests
         Assert.Equal(("Claude", "Windows"), (asked!.ApplicationName, asked.Platform));
         Assert.Null(asked.ApplicationIdentifier);
         Assert.Equal(["TEST_SECRET_A"], asked.SecretNames);
+    }
+
+    // IP-1296: the prompt preview (GET /api/upgrade-paths/prompt) must ask for the removal-only section exactly when
+    // the research would, so what the person reviews is what the AI is sent.
+    [Theory]
+    [InlineData(SoftwareMode.Prohibited, true)]
+    [InlineData(SoftwareMode.Required, false)]
+    [InlineData(SoftwareMode.SelfService, false)]
+    public async Task Prompt_AsksForTheRemovalOnlySection_OnlyForAProhibitedTitle(SoftwareMode mode, bool removalOnly)
+    {
+        _titles.Setup(t => t.FindAsync("Claude", "Windows", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(SoftwareTitle.Create("Claude", "Windows", null, "Windows", null, null, mode, [], "admin"));
+        UpgradePathScriptGenerationRequest? asked = null;
+        _research.Setup(r => r.BuildDefaultPrompt(It.IsAny<UpgradePathScriptGenerationRequest>()))
+            .Callback<UpgradePathScriptGenerationRequest>(r => asked = r)
+            .Returns("the prompt");
+
+        await PromptHandler().Handle(new GetUpgradePathPromptQuery("Claude", "Windows"), CancellationToken.None);
+
+        Assert.Equal(removalOnly, asked!.RemovalOnly);
+    }
+
+    [Fact]
+    public async Task IsProhibited_IsFalseWhenThereIsNoTitle_ForAPackageManagerBucket_AndForAPackageManagerTitle()
+    {
+        var none = new Mock<ISoftwareTitleRepository>();
+        Assert.False(await CustomTitleResearch.IsProhibitedAsync(none.Object, "Claude", "Windows", CancellationToken.None));
+
+        // A manager's bucket never counts, and is not even looked up: its script is the manager's.
+        var wingetTitle = SoftwareTitle.Create("Greenshot", "pm:winget", "winget", "Windows", "Greenshot.Greenshot", null, SoftwareMode.Prohibited, [], "admin");
+        var repo = new Mock<ISoftwareTitleRepository>();
+        repo.Setup(t => t.FindAsync("Greenshot", "pm:winget", It.IsAny<CancellationToken>())).ReturnsAsync(wingetTitle);
+        Assert.False(await CustomTitleResearch.IsProhibitedAsync(repo.Object, "Greenshot", "pm:winget", CancellationToken.None));
+        repo.Verify(t => t.FindAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]

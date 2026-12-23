@@ -14,6 +14,7 @@ public class ResearchApplicationUpgradePathCommandHandlerTests
     private readonly Mock<IUpgradePathResearchClient> _researchClient = new();
     private readonly Mock<IArtifactSigningService> _artifactSigningService = new();
     private readonly Mock<IUnitOfWork> _unitOfWork = new();
+    private readonly Mock<ISoftwareTitleRepository> _titles = new();
 
     private static readonly AiProviderSettings Settings = new(AiProvider.Anthropic, "sk-123", null, "claude-sonnet-5");
 
@@ -30,7 +31,7 @@ public class ResearchApplicationUpgradePathCommandHandlerTests
     }
 
     private ResearchApplicationUpgradePathCommandHandler CreateHandler() =>
-        new(_repository.Object, _researchClient.Object, _artifactSigningService.Object, _unitOfWork.Object);
+        new(_repository.Object, _researchClient.Object, _artifactSigningService.Object, _unitOfWork.Object, _titles.Object);
 
     /// <summary>Where every Homebrew-managed row lives — its manager's own bucket, not an OS one
     /// and not the old shared "generic" one. See PlatformBucket.ForPackageManager.</summary>
@@ -47,6 +48,40 @@ public class ResearchApplicationUpgradePathCommandHandlerTests
         string? applicationIdentifier = null,
         bool forceRecheck = false) =>
         new("Firefox", platform, Array.Empty<string>(), kind, packageManagerName, applicationIdentifier, Settings, forceRecheck);
+
+    // IP-1296: whoever starts the research (the fleet scan, a per-row refresh, a repair draft), the request the AI is
+    // sent says "removal only" exactly when a Prohibited custom title exists for the (name, platform).
+    [Theory]
+    [InlineData(SoftwareMode.Prohibited, true)]
+    [InlineData(SoftwareMode.Required, false)]
+    public async Task Handle_ResearchOfAnApplication_CarriesTheRemovalFlagFromItsTitle(SoftwareMode mode, bool removalOnly)
+    {
+        _titles.Setup(t => t.FindAsync("Firefox", PlatformBucket.MacOs, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(SoftwareTitle.Create("Firefox", PlatformBucket.MacOs, null, PlatformBucket.MacOs, null, null, mode, [], "admin"));
+        UpgradePathScriptGenerationRequest? asked = null;
+        _researchClient
+            .Setup(c => c.GenerateScriptAsync(It.IsAny<AiProviderSettings>(), It.IsAny<UpgradePathScriptGenerationRequest>(), It.IsAny<CancellationToken>()))
+            .Callback<AiProviderSettings, UpgradePathScriptGenerationRequest, CancellationToken>((_, r, _) => asked = r)
+            .ReturnsAsync(new UpgradePathScriptResult(UpgradePathStatus.NotFound, null, "no"));
+
+        await CreateHandler().Handle(Command(UpgradePathWorkKind.Research), CancellationToken.None);
+
+        Assert.Equal(removalOnly, asked!.RemovalOnly);
+    }
+
+    [Fact]
+    public async Task Handle_ResearchOfAnApplicationWithNoTitle_IsNotRemovalOnly()
+    {
+        UpgradePathScriptGenerationRequest? asked = null;
+        _researchClient
+            .Setup(c => c.GenerateScriptAsync(It.IsAny<AiProviderSettings>(), It.IsAny<UpgradePathScriptGenerationRequest>(), It.IsAny<CancellationToken>()))
+            .Callback<AiProviderSettings, UpgradePathScriptGenerationRequest, CancellationToken>((_, r, _) => asked = r)
+            .ReturnsAsync(new UpgradePathScriptResult(UpgradePathStatus.NotFound, null, "no"));
+
+        await CreateHandler().Handle(Command(UpgradePathWorkKind.Research), CancellationToken.None);
+
+        Assert.False(asked!.RemovalOnly);
+    }
 
     [Fact]
     public async Task Handle_PackageManagerManaged_ForHomebrew_ResolvesToADeterministicScript_WithoutCallingAi()

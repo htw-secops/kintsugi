@@ -118,11 +118,15 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
         // it — see below.
         var download = ScriptDownloadCheck.Analyze(script, language, request.Platform);
 
+        // A packed payload (base64 + compression, or an encoded command) is blocked by antivirus before the
+        // script runs, so it is asked to be rewritten as plain text in the same repair pass (IP-1337).
+        var packedFinding = ScriptPackedPayloadCheck.Analyze(script, language);
+
         // A read that throws under Set-StrictMode (IP-1169) is the same kind of finding: the repair pass is
         // told, but it never makes the original unusable. The check is text matching and flags reads of objects
         // that are never $null too, so it must not cost a draft that passed every analyzer.
         var strictMode = StrictModeFinding(script, language);
-        if (isValid && download.Verification != DownloadVerification.Unverified && strictMode is null)
+        if (isValid && download.Verification != DownloadVerification.Unverified && packedFinding is null && strictMode is null)
         {
             _logger.LogInformation("Script generated for {ApplicationName} ({Platform}) passed validation on the first attempt", request.ApplicationName, request.Platform);
             return new UpgradePathScriptResult(UpgradePathStatus.Found, script, null);
@@ -132,6 +136,7 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
         var findings = JoinFindings(
             errors,
             downloadFinding is null ? null : "Download check: " + downloadFinding,
+            packedFinding,
             strictMode);
 
         _logger.LogWarning("Script generated for {ApplicationName} ({Platform}) failed validation, retrying once: {Errors}", request.ApplicationName, request.Platform, findings);
@@ -142,7 +147,7 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
         // those findings in its notes, exactly as when the repair runs and the script is still unchecked.
         // Before either check existed that original was returned; losing it would be a regression they introduced.
         var originalIsUsable = isValid;
-        var originalNotes = JoinFindings(downloadFinding, strictMode);
+        var originalNotes = JoinFindings(downloadFinding, packedFinding, strictMode);
         UpgradePathScriptResult KeepOriginal(string why)
         {
             _logger.LogWarning(
@@ -184,6 +189,7 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
         var fixedDownload = ScriptDownloadCheck.Analyze(fixedScript, language, request.Platform);
         var fixedNotes = JoinFindings(
             fixedDownload.Verification == DownloadVerification.Unverified ? fixedDownload.Reason : null,
+            ScriptPackedPayloadCheck.Analyze(fixedScript, language),
             StrictModeFinding(fixedScript, language));
         if (fixedNotes is not null)
         {
@@ -1101,6 +1107,10 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
                 """;
         }
 
+        var removalOnlySection = request.RemovalOnly
+            ? "\n" + RemovalOnlySection(target, versions, request.ApplicationName) + "\n"
+            : "";
+
         return $$"""
             You are researching how {{platformIntro}} distributes and checks for updates, then
             writing a durable, reusable command-line tool that performs both jobs for a
@@ -1129,7 +1139,7 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
             example, that the application is distributed only within one organisation and publishes
             no release catalog). Never answer with an explanation in place of a script: anything that
             is not that line is treated as the script itself and checked as one.
-
+            {{removalOnlySection}}
             {{scriptIntro}}
 
             On missing/invalid/conflicting arguments, print a one-line usage message to stderr and
@@ -1154,6 +1164,61 @@ public class AiUpgradePathResearchClient : IUpgradePathResearchClient, ICpeSugge
             - Output ONLY the script itself — no explanation before or after it, and no markdown
               code fences.
             """;
+    }
+
+    /// <summary>The first segments of a Microsoft Store package name: eight hex digits (<c>4DF9E0F8.Netflix</c>) or
+    /// a publisher number and name (<c>57540AMZNMobileLLC.AmazonAlexa</c>). The name an inventory row carries for
+    /// such an app is the package's own, so removing it is an Appx operation, never an uninstall-registry one.</summary>
+    private static readonly Regex PackageFamilyName = new(@"^[0-9A-F]{8}\.|^[0-9]{4,}[A-Za-z]+\.", RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// The part of the prompt for an application a Prohibited software title is removing (IP-1296). Such an app has no
+    /// update feed worth researching, which is why the research used to answer with the sentinel and leave the title
+    /// with no script. The section overrides the sentinel and the two update modes, and keeps what the removal must not
+    /// get wrong: the uninstall key is what Kintsugi detects the app by, so deleting it before the removal is verified
+    /// makes a failed removal read as compliant and stops the retries (the first Citrix draft did this).
+    /// </summary>
+    /// <remarks>Everything else the script must obey (<see cref="ActionModesSection"/>, <see cref="UntrustedInputRules"/>)
+    /// is unchanged, and the section still satisfies <see cref="RequiredCliContractTokens"/>.</remarks>
+    private static string RemovalOnlySection(TargetPlatform target, string versions, string applicationName)
+    {
+        var versionRule = versions == "unknown"
+            ? "no version is known for it, so print `0.0.0`"
+            : $"the highest of the versions listed above ({versions}), compared part by part as numbers";
+
+        var packageFamilySection = target == TargetPlatform.Windows && PackageFamilyName.IsMatch(applicationName)
+            ? "\n\n" + """
+              This application's name is a Microsoft Store package name, so it is not in the uninstall registry keys
+              and `--uninstall` removes it as a package, for every user and from the image new users are created from:
+              - Find it with `Get-AppxPackage -AllUsers -Name <the exact --appName>` and remove each result with
+                `Remove-AppxPackage -AllUsers`.
+              - Find the provisioned copy with `Get-AppxProvisionedPackage -Online`, keeping only the entries whose
+                `DisplayName` is equal (`-eq`) to that name, and remove each with
+                `Remove-AppxProvisionedPackage -Online -AllUsers`.
+              - Match the name exactly, never with a wildcard or `-like`: `4DF9E0F8.Netflix` must not take another
+                publisher's package with it. Delete no folders; the cmdlets remove what they own.
+              - Then look again with both queries. If either still returns something, the removal did not happen:
+                say what is left on stderr and exit 1.
+              """
+            : "";
+
+        return $"""
+            This application is being removed from every PC by a Prohibited software title, so `--uninstall` is the
+            job and the rest of the contract only has to be honest. This section replaces the paragraph above about
+            "no reliable method", the `--update-version` and `--update` sections below it, and what `--install` is
+            described as doing. The application has no update feed, and that is not a reason to decline: do not answer
+            with {NoReliableMethodSentinel}.
+            - `--update-version` makes no network call and changes nothing: it prints {versionRule}, as the only line
+              on stdout, and exits 0.
+            - `--update` and `--install` do nothing: each writes one line to stderr saying this application is being
+              removed and is never updated or installed by this script, and exits 1.
+            - `--uninstall` follows the rules below exactly as for any application.
+            - Never delete the registry entry Kintsugi finds the application by (its key under the uninstall registry
+              keys, or the bundle or package record on other platforms) until every component's removal has been
+              verified. Deleting it first makes a removal that failed look finished: the PC reads as compliant and the
+              removal is never retried. Check that each component is really gone, and only then remove what is left
+              of the entry. When a removal fails, leave the entry alone, say what failed on stderr and exit 1.
+            """ + packageFamilySection;
     }
 
     /// <summary>

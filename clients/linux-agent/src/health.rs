@@ -100,6 +100,16 @@ pub fn report_new_events(client: &reqwest::blocking::Client, config: &Config, se
     }
 }
 
+/// Sends events to the host-health-events route (the `AptRepair` events ride it too: `apt_repair`). Errors on any refusal.
+pub(crate) fn send_events(client: &reqwest::blocking::Client, config: &Config, serial_number: &str, events: &[HealthEvent]) -> Result<()> {
+    let request = ReportHealthEventsRequest { serial_number, events };
+    let response = client.post(config.health_events_url()).json(&request).send().context("the report could not be sent")?;
+    if !response.status().is_success() {
+        anyhow::bail!("the server rejected the report (HTTP {})", response.status());
+    }
+    Ok(())
+}
+
 fn try_report(client: &reqwest::blocking::Client, config: &Config, serial_number: &str, state: &Path) -> Result<()> {
     let now = now_epoch();
     let since = read_state(state).unwrap_or(now - FIRST_LOOKBACK_SECONDS).max(now - FIRST_LOOKBACK_SECONDS);

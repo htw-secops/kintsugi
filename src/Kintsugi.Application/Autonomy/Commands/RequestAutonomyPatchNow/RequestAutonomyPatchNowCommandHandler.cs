@@ -14,23 +14,36 @@ public class RequestAutonomyPatchNowCommandHandler : IRequestHandler<RequestAuto
     private readonly IHostRepository _hosts;
     private readonly IPatchFailureRepository _failures;
     private readonly IUpgradePathRepository _upgradePaths;
+    private readonly IHostUpdateDownloadRepository _downloads;
+    private readonly IForcedPatchRunRepository _forcedRuns;
+    private readonly IWindowsPatchBaselineRepository _baselines;
     private readonly ISender _sender;
+
+    private readonly IFalconRepairRouteRepository? _falconRoutes;
 
     public RequestAutonomyPatchNowCommandHandler(
         IHostRepository hosts,
         IPatchFailureRepository failures,
         IUpgradePathRepository upgradePaths,
-        ISender sender)
+        IHostUpdateDownloadRepository downloads,
+        IForcedPatchRunRepository forcedRuns,
+        IWindowsPatchBaselineRepository baselines,
+        ISender sender,
+        IFalconRepairRouteRepository? falconRoutes = null)
     {
+        _falconRoutes = falconRoutes;
         _hosts = hosts;
         _failures = failures;
         _upgradePaths = upgradePaths;
+        _downloads = downloads;
+        _forcedRuns = forcedRuns;
+        _baselines = baselines;
         _sender = sender;
     }
 
     public async Task<AutonomyPatchNowResult> Handle(RequestAutonomyPatchNowCommand request, CancellationToken cancellationToken)
     {
-        var inputs = await AutonomyInputs.LoadAsync(_hosts, _failures, _upgradePaths, cancellationToken);
+        var inputs = await AutonomyInputs.LoadAsync(_hosts, _failures, _upgradePaths, _downloads, _forcedRuns, _baselines, cancellationToken, null, _falconRoutes);
         var cause = inputs.Causes(DateTimeOffset.UtcNow).FirstOrDefault(c => c.Key == request.Key)
             ?? throw new NotFoundException($"No cause '{request.Key}' is holding patching up.");
 

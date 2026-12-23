@@ -1,5 +1,6 @@
 import '../../core/network/api_client.dart';
 import '../../domain/entities/autonomy.dart';
+import '../../domain/entities/fleet_coverage.dart';
 import '../../domain/repositories/repositories.dart';
 import '../models/autonomy_mapper.dart';
 
@@ -19,6 +20,10 @@ class AutonomyRepositoryImpl implements AutonomyRepository {
     );
     return autonomyFromJson(json as Map<String, dynamic>);
   }
+
+  @override
+  Future<FleetCoverage> coverage() async =>
+      fleetCoverageFromJson(await _api.getJson('$_base/coverage') as Map<String, dynamic>);
 
   @override
   Future<AutonomyDevicesPage> devices(String key, {int skip = 0, int take = 25, String? search}) async {

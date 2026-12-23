@@ -119,7 +119,7 @@ class _Applications implements ApplicationRepository {
 
 void main() {
   group('who can be patched now', () {
-    HealthItem item(HealthKind kind, String os, {bool pending = false}) => HealthItem(
+    HealthItem item(HealthKind kind, String? os, {bool pending = false}) => HealthItem(
           key: 'k',
           kind: kind,
           hostId: 'h',
@@ -148,9 +148,20 @@ void main() {
       expect(item(HealthKind.application, 'Windows 11').canPatchNow, isFalse);
     });
 
-    test('a macOS or Linux host cannot yet, since their agents cannot act on it', () {
+    test('a Linux host can too (IP-1339), under the name Linux', () {
+      expect(item(HealthKind.osUpdate, 'Ubuntu 24.04', pending: true).canPatchNow, isTrue);
+      expect(item(HealthKind.offline, 'Debian GNU/Linux 12', pending: true).canPatchNow, isTrue);
+      expect(item(HealthKind.offline, 'Ubuntu 24.04').canPatchNow, isFalse);
+      expect(item(HealthKind.application, 'Ubuntu 24.04').canPatchNow, isFalse);
+      expect(patchNowNameFor('Ubuntu 24.04'), 'Linux');
+      expect(patchNowNameFor('Windows 11 Pro'), 'Windows');
+    });
+
+    test('a macOS host, or one whose system is unknown, cannot', () {
       expect(item(HealthKind.osUpdate, 'macOS 15.0', pending: true).canPatchNow, isFalse);
-      expect(item(HealthKind.osUpdate, 'Ubuntu 24.04', pending: true).canPatchNow, isFalse);
+      expect(item(HealthKind.osUpdate, 'Darwin 24', pending: true).canPatchNow, isFalse);
+      expect(item(HealthKind.osUpdate, null, pending: true).canPatchNow, isFalse);
+      expect(patchNowNameFor('macOS 15.0'), isNull);
     });
   });
 
