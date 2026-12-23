@@ -45,11 +45,14 @@ public static class UbuntuRelease
 
     /// <summary>"no fix available from the vendor" for these. It is the same wording IP-1263's
     /// containment steps use for a finding with no update.</summary>
-    public static bool NoVendorFix(string status) => status is "deferred" or "ignored" or "not-affected";
+    /// <remarks>Not <c>not-affected</c>: that release has nothing to fix, which is a different thing to say.</remarks>
+    public static bool NoVendorFix(string status) => status is "deferred" or "ignored";
 
     /// <summary>The line shown beside a finding.</summary>
-    public static string Describe(string status, string? fixedVersion) => status switch
+    public static string Describe(string status, string? fixedVersion, bool esm = false) => status switch
     {
+        "released" when esm => $"Ubuntu: fixed in {(fixedVersion is { Length: > 0 } ? fixedVersion : "a newer version")} through Ubuntu Pro (ESM) only: "
+            + "a patch run clears it only on a device attached to Ubuntu Pro",
         "released" => fixedVersion is { Length: > 0 } ? $"Ubuntu: fixed in {fixedVersion}" : "Ubuntu: fix released",
         "deferred" => "Ubuntu: no fix released (deferred)",
         "ignored" => "Ubuntu: no fix released (ignored)",
@@ -75,14 +78,15 @@ public static class UbuntuRelease
         string hostCodename, IReadOnlyCollection<DistroCveStatus> statusesForCve)
     {
         var mine = statusesForCve.Where(s => s.Release == hostCodename).ToList();
-        if (!mine.Any(s => s.Status is "ignored" or "deferred") || mine.Any(s => s.Status is "released" or "needed")) return null;
-        var alreadyClearHere = mine.Where(s => s.Status is "released" or "not-affected")
+        // A fix released only through ESM is not a normal fix, here or on a later release (see DistroCveStatus.IsEsm).
+        if (!mine.Any(s => s.Status is "ignored" or "deferred") || mine.Any(s => s.Status == "needed" || (s.Status == "released" && !s.IsEsm))) return null;
+        var alreadyClearHere = mine.Where(s => s.Status is "not-affected" || (s.Status == "released" && !s.IsEsm))
             .Select(s => s.SourcePackage).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var later in LaterLts(hostCodename))
         {
             var there = statusesForCve.Where(s => s.Release == later.Codename).ToList();
             if (there.Any(s => s.Status is "ignored" or "deferred" or "needed" or "needs-triage" or "pending")) continue;
-            var cleared = there.FirstOrDefault(s => s.Status is "released" or "not-affected" && !alreadyClearHere.Contains(s.SourcePackage));
+            var cleared = there.FirstOrDefault(s => (s.Status == "not-affected" || (s.Status == "released" && !s.IsEsm)) && !alreadyClearHere.Contains(s.SourcePackage));
             if (cleared is not null) return (later.Version, later.Codename, cleared.Status);
         }
 

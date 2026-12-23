@@ -2,7 +2,7 @@
   "changes": [
     {
       "kind": "new",
-      "text": "A Linux finding now says when Ubuntu has no fix. A known-exploited or critical CVE on an Ubuntu or Pop!_OS device shows Ubuntu's own status for that release (no fix released: deferred, ignored or needed; fixed in a version; or not affected), on the device page and on CVE Reporting. \"No fix available from the vendor\" is not a patching failure."
+      "text": "A Linux finding now says when Ubuntu has no fix. A known-exploited or critical CVE on an Ubuntu or Pop!_OS device shows Ubuntu's own status for that release (no fix released: deferred, ignored or needed; fixed in a version, or fixed only through Ubuntu Pro (ESM); or not affected, which says there is nothing to patch), on the device page and on CVE Reporting. \"No fix available from the vendor\" is not a patching failure."
     },
     {
       "kind": "new",

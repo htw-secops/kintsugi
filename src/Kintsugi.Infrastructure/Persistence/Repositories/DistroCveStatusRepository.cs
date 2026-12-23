@@ -32,6 +32,8 @@ public class DistroCveStatusRepository : IDistroCveStatusRepository
             where host.DeletedAtUtc == null && assessment.Ecosystem.StartsWith("Ubuntu:") &&
                   (vulnerability.KnownExploited || vulnerability.VulnCheckAddedUtc != null || vulnerability.CvssBaseScore >= 9.0)
             select vulnerability.CveId).Distinct().ToListAsync(cancellationToken);
+        // Stored statuses are upper-case (DistroCveStatus.Create), so compare like with like.
+        candidates = candidates.Select(c => c.ToUpperInvariant()).Distinct().ToList();
         if (candidates.Count == 0) return [];
 
         var fetched = await _context.DistroCveStatuses.AsNoTracking()

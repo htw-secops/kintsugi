@@ -1278,6 +1278,10 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasMaxLength(128)
                         .HasColumnType("character varying(128)");
 
+                    b.Property<string>("Pocket")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
                     b.Property<string>("Release")
                         .IsRequired()
                         .HasMaxLength(32)

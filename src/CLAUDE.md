@@ -1269,9 +1269,17 @@ as a set per CVE; an empty answer is stored as a `-`/`-`/`DNE` row so a CVE Ubun
 own CVE data), Pop!_OS by the same version; a version not in it gets **no verdict**, never a guess. Add the next LTS the day Ubuntu
 names it. `HostVendorVerdictReader` turns the rows into what the screens show, computed on read, never stored:
 - **A line per finding**, for that host's release and the finding's own source package: "Ubuntu: no fix released (deferred)",
-  "(ignored)", "(needed)", "fixed in <version>", "not affected". `deferred`, `ignored` and `not-affected` carry `NoVendorFix`
+  "(ignored)", "(needed)", "fixed in <version>", "not affected". `deferred` and `ignored` carry `NoVendorFix`
   ("no fix available from the vendor", the wording IP-1263's containment steps use for "no update", not "patch failed"); a
-  `not-affected` finding stays listed with `NotAffected`, and the device page's CISA KEV badge does not count it.
+  `not-affected` finding stays listed with `NotAffected` (and is not `NoVendorFix`: nothing to patch is not "no fix"; the screens say
+  "Ubuntu says this release is not affected, so there is nothing to patch."), and the device page's CISA KEV badge does not count it.
+  **ESM is not a normal fix.** Each status carries its archive `Pocket` (`distro_cve_statuses.Pocket`, nullable, 32); a pocket whose name
+  starts with `esm` (any case: `esm-infra`, `esm-apps`) is `DistroCveStatus.IsEsm`. For one (package, release) `UbuntuCveClient.Parse` keeps
+  `released` in a normal pocket, then `released` in an ESM pocket, then anything else, whatever order Ubuntu lists them. An ESM-only fix reads
+  "Ubuntu: fixed in X through Ubuntu Pro (ESM) only: a patch run clears it only on a device attached to Ubuntu Pro", is ranked after a normal
+  fix, and never counts as a later release fixing the CVE for the release-upgrade rule (nor as this release already being fixed).
+  **Being polite to ubuntu.com:** a plain `Kintsugi` User-Agent, about 250 ms between calls, and a 429 stops the pass (logged once as a
+  warning by the caller, the rest left for the next pass). A failure reading Ubuntu is a warning on the run and never sets `Succeeded = false`.
   On the device page it rides `HostExploitedItemDto.VendorVerdict`; on CVE Reporting `VulnerabilityFindingDto.VendorStatuses`
   (one per LTS release and source package, at most 12, read for the page only).
 - **Release upgrade needed**: for an exploited or critical finding whose release status is `ignored` or `deferred` (and not

@@ -207,8 +207,108 @@ public class UbuntuVerdictTests
         var verdict = (await reader.ForHostAsync(host, "ubuntu", "22.04", [], Ct)).ByCve["CVE-2026-2"];
 
         Assert.True(verdict.NotAffected);
-        Assert.True(verdict.NoVendorFix);
+        // Not affected is not "no fix available": there is nothing to fix.
+        Assert.False(verdict.NoVendorFix);
         Assert.Equal("Ubuntu: not affected", verdict.Line);
+    }
+
+    [Fact]
+    public async Task AnEsmOnlyFix_IsDescribedAsNeedingUbuntuPro_AndANormalFixBeatsIt()
+    {
+        var esm = DistroCveStatus.Create("CVE-2026-6", "ubuntu", "jammy", "libbar", "released", "2.0+esm3", Now, "esm-apps");
+        var (reader, host) = ReaderWith("CVE-2026-6", "libbar", "Ubuntu:22.04", [esm]);
+
+        var verdict = (await reader.ForHostAsync(host, "ubuntu", "22.04", [], Ct)).ByCve["CVE-2026-6"];
+
+        Assert.Contains("through Ubuntu Pro (ESM) only", verdict.Line);
+        Assert.False(verdict.NoVendorFix);
+    }
+
+    [Fact]
+    public void TheEsmVariantFixture_KeepsTheSecurityRowBesideAnEsmInfraRow_AndAnEsmOnlyRowAsEsm()
+    {
+        var rows = UbuntuCveClient.Parse(File.ReadAllBytes(Path.Combine(
+            UbuntuReleaseRoot(), "tests", "Kintsugi.Tests", "Infrastructure", "Fixtures", "ubuntu-cve-esm-variants.json")));
+
+        var foo = rows.Single(r => r.SourcePackage == "libfoo" && r.Release == "jammy");
+        Assert.Equal(("1.0-1ubuntu1.2", "security"), (foo.FixedVersion, foo.Pocket));
+        var bar = rows.Single(r => r.SourcePackage == "libbar" && r.Release == "jammy");
+        Assert.Equal(("2.0+esm3", "esm-apps"), (bar.FixedVersion, bar.Pocket));
+        Assert.True(DistroCveStatus.IsEsmPocket(bar.Pocket));
+    }
+
+    private static string UbuntuReleaseRoot()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "Kintsugi.sln"))) directory = directory.Parent;
+        return directory!.FullName;
+    }
+
+    [Fact]
+    public void ASecurityRowIsKept_WhicheverOrderUbuntuListsItBesideAnEsmRow()
+    {
+        string Json(string first, string second) => $$"""
+            {"packages":[{"name":"p","statuses":[
+              {"release_codename":"jammy","status":"released","description":"{{first}}","pocket":"{{(first.Contains("esm") ? "esm-infra" : "security")}}"},
+              {"release_codename":"jammy","status":"released","description":"{{second}}","pocket":"{{(second.Contains("esm") ? "esm-infra" : "security")}}"}]}]}
+            """;
+
+        foreach (var json in new[] { Json("1.0+esm1", "1.0-1"), Json("1.0-1", "1.0+esm1") })
+            Assert.Equal("1.0-1", Assert.Single(UbuntuCveClient.Parse(System.Text.Encoding.UTF8.GetBytes(json))).FixedVersion);
+    }
+
+    [Fact]
+    public async Task A429_StopsThePass_LeavesTheRestForTheNextOne_AndIsNotAProblem()
+    {
+        var repository = new Mock<IDistroCveStatusRepository>();
+        repository.Setup(r => r.GetCvesToFetchAsync(It.IsAny<DateTimeOffset>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(["CVE-2026-0001", "CVE-2026-0002", "CVE-2026-0003"]);
+        var client = new Mock<IUbuntuCveClient>();
+        client.Setup(c => c.GetAsync("CVE-2026-0001", It.IsAny<CancellationToken>())).ReturnsAsync([new UbuntuCveStatus("p", "jammy", "ignored", null, "security")]);
+        client.Setup(c => c.GetAsync("CVE-2026-0002", It.IsAny<CancellationToken>())).ThrowsAsync(new UbuntuRateLimitedException());
+
+        var result = await new RefreshUbuntuCveStatusesCommandHandler(
+                repository.Object, client.Object, Mock.Of<IUnitOfWork>(), Mock.Of<IVulnerabilityRunProgress>(), new FixedTime())
+            .Handle(new RefreshUbuntuCveStatusesCommand(), Ct);
+
+        Assert.True(result.RateLimited);
+        Assert.Equal(1, result.Fetched);
+        Assert.Empty(result.Problems);
+        client.Verify(c => c.GetAsync("CVE-2026-0003", It.IsAny<CancellationToken>()), Times.Never);
+        repository.Verify(r => r.ReplaceAsync("CVE-2026-0001", "ubuntu",
+            It.Is<IReadOnlyList<DistroCveStatus>>(rows => rows.Single().Pocket == "security"), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task Calls_AfterTheFirstWaitAboutAQuarterOfASecond()
+    {
+        var repository = new Mock<IDistroCveStatusRepository>();
+        repository.Setup(r => r.GetCvesToFetchAsync(It.IsAny<DateTimeOffset>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(["CVE-2026-0001", "CVE-2026-0002", "CVE-2026-0003"]);
+        var client = new Mock<IUbuntuCveClient>();
+        client.Setup(c => c.GetAsync(It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync([]);
+
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        await new RefreshUbuntuCveStatusesCommandHandler(
+                repository.Object, client.Object, Mock.Of<IUnitOfWork>(), Mock.Of<IVulnerabilityRunProgress>(), new FixedTime())
+            .Handle(new RefreshUbuntuCveStatusesCommand(), Ct);
+
+        // Two pauses between three calls.
+        Assert.True(started.Elapsed >= TimeSpan.FromMilliseconds(450), started.Elapsed.ToString());
+    }
+
+    [Fact]
+    public async Task TheFetchChoice_UpperCasesTheCveIdBeforeComparing()
+    {
+        await using var db = Context();
+        await Match(db, "Ubuntu:22.04", "p", Cve("CVE-2026-0200", kev: true));
+        db.DistroCveStatuses.Add(DistroCveStatus.Create("CVE-2026-0200", "ubuntu", "jammy", "p", "ignored", null, Now.AddHours(-1)));
+        await db.SaveChangesAsync(Ct);
+        db.Vulnerabilities.Single().GetType().GetProperty("CveId")!.SetValue(db.Vulnerabilities.Single(), "cve-2026-0200");
+        await db.SaveChangesAsync(Ct);
+
+        // Held an hour ago under the upper-case id: a lower-case spelling of the same CVE is still fresh.
+        Assert.Empty(await new DistroCveStatusRepository(db).GetCvesToFetchAsync(Now.AddHours(-24), 200, Ct));
     }
 
     [Fact]

@@ -8,7 +8,7 @@ namespace Kintsugi.Application.Vulnerabilities;
 /// </summary>
 /// <param name="Status">Ubuntu's word for it: <c>released</c>, <c>deferred</c>, <c>ignored</c>, <c>needed</c>…</param>
 /// <param name="Line">"Ubuntu: no fix released (deferred)", "Ubuntu: fixed in 1.2-3ubuntu1".</param>
-/// <param name="NoVendorFix">True for deferred, ignored and not-affected: the row reads "no fix available
+/// <param name="NoVendorFix">True for deferred and ignored: the row reads "no fix available
 /// from the vendor" rather than "patch failed", the wording IP-1263's containment section uses for "no update".</param>
 /// <param name="NotAffected">Ubuntu says this release is not affected: the match stays listed but is not
 /// counted as patchable.</param>
@@ -77,9 +77,9 @@ public class HostVendorVerdictReader
             if (mine.Count == 0) continue;
 
             // Of several packages on one CVE, the one that most needs saying: a fix beats nothing.
-            var chosen = mine.OrderBy(r => Rank(r.Status)).First();
+            var chosen = mine.OrderBy(Rank).First();
             verdicts[cve] = new VendorVerdictDto(
-                chosen.Status, chosen.FixedVersion, UbuntuRelease.Describe(chosen.Status, chosen.FixedVersion),
+                chosen.Status, chosen.FixedVersion, UbuntuRelease.Describe(chosen.Status, chosen.FixedVersion, chosen.IsEsm),
                 UbuntuRelease.NoVendorFix(chosen.Status), chosen.Status == "not-affected");
         }
 
@@ -138,7 +138,7 @@ public class HostVendorVerdictReader
             var rows = statusesOf(cve);
             var mine = rows.Where(r => r.Release == codename && packages.Contains(r.SourcePackage)).ToList();
             if (mine.Count == 0) continue;
-            var chosen = mine.OrderBy(r => Rank(r.Status)).First();
+            var chosen = mine.OrderBy(Rank).First();
             // Only a host whose own packages Ubuntu will not fix on this release: Rank puts released, needed and pending
             // ahead of ignored and deferred, so none of this host's packages is in those states. Without this, another
             // package of the CVE that the host does not have could meet the rule's check for it.
@@ -158,15 +158,16 @@ public class HostVendorVerdictReader
             $"vulnerabilit{(upgrades.Count == 1 ? "y" : "ies")}; Ubuntu {target} or later clears {(upgrades.Count == 1 ? "it" : "them")}.");
     }
 
-    private static int Rank(string status) => status switch
+    private static int Rank(DistroCveStatus row) => row.Status switch
     {
-        "released" => 0,
-        "needed" => 1,
-        "pending" => 2,
-        "deferred" => 3,
-        "ignored" => 4,
-        "needs-triage" => 5,
-        "not-affected" => 6,
-        _ => 7,
+        // A normal fix first, then one that needs Ubuntu Pro, then the rest.
+        "released" => row.IsEsm ? 1 : 0,
+        "needed" => 2,
+        "pending" => 3,
+        "deferred" => 4,
+        "ignored" => 5,
+        "needs-triage" => 6,
+        "not-affected" => 7,
+        _ => 8,
     };
 }

@@ -943,7 +943,7 @@ class _FindingDetail extends StatelessWidget {
                     Flexible(
                       child: Text(
                         '${status.sourcePackage}: ${status.line}'
-                        '${status.noVendorFix ? ' · no fix available from the vendor' : ''}',
+                        '${status.hint == null ? '' : ' · ${status.hint}'}',
                       ),
                     ),
                   ],
