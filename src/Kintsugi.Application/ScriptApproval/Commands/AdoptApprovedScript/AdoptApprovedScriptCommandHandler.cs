@@ -68,6 +68,12 @@ public class AdoptApprovedScriptCommandHandler : IRequestHandler<AdoptApprovedSc
             throw new DomainException(incomplete);
         }
 
+        // A packed payload is blocked by antivirus before it runs, whoever approved it (IP-1337).
+        if (ScriptPackedPayloadCheck.Analyze(approved.Script, targetLanguage) is { } packed)
+        {
+            throw new DomainException(packed);
+        }
+
         // Signed with this server's key — see UpgradePath.AdoptApprovedScript, which also refuses if
         // the row already carries a signature.
         path.AdoptApprovedScript(

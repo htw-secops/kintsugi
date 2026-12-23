@@ -42,6 +42,12 @@ public class ForcedPatchRunRepository : IForcedPatchRunRepository
             .Where(r => r.ExpiresUtc > asOfUtc)
             .ToListAsync(cancellationToken);
 
+    public Task<ForcedPatchRun?> GetLatestCollectedAsync(Guid hostId, string applicationName, CancellationToken cancellationToken) =>
+        _context.ForcedPatchRuns.AsNoTracking()
+            .Where(r => r.HostId == hostId && r.ApplicationName.ToLower() == applicationName.ToLower() && r.CollectedUtc != null)
+            .OrderByDescending(r => r.CollectedUtc)
+            .FirstOrDefaultAsync(cancellationToken);
+
     public async Task AddAsync(ForcedPatchRun run, CancellationToken cancellationToken) =>
         await _context.ForcedPatchRuns.AddAsync(run, cancellationToken);
 }

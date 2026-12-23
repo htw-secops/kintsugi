@@ -37,6 +37,8 @@
 //! - `repair-install` asks `repair_install` for an in-place repair install now ([`crate::repair_install::request`]),
 //!   which then runs exactly as one wanted for broken servicing: Kintsugi's signed ISO, mains power only,
 //!   `/noreboot`, and the restart prompts. Never on a server.
+//! - `falcon-uninstall` is the CrowdStrike repair route's step (IP-1342): an administrator's click on one PC, which runs Falcon's
+//!   own uninstaller and arms the repair install again ([`crate::falcon_uninstall`]). Never on a server.
 //! - `disk-cleanup` is not part of an investigation: it is an administrator's "Free up space now" on the host page, sent on
 //!   a log-collection request of its own. It runs `disk_cleanup`'s clean-up at once, which **deletes stale user profiles
 //!   and orphaned folders under `C:\Users`** among the rest, whatever the fleet's switch says. Never on a server, in
@@ -64,6 +66,7 @@ pub const MAKER_BIOS: &str = "maker-bios";
 pub const SYSTEM_REPAIR: &str = "system-repair";
 pub const REPAIR_INSTALL: &str = "repair-install";
 pub const DISK_CLEANUP: &str = "disk-cleanup";
+pub const FALCON_UNINSTALL: &str = "falcon-uninstall";
 
 /// The serialized `hardware` object is held under this, dropping the oldest fatal errors and shutdowns
 /// first. `LogPayload.Sanitise` on the server re-checks the same figure.
@@ -676,6 +679,8 @@ trait Machinery {
     fn install_maker_bios(&self, board: &str, installed_bios: &str) -> (&'static str, String);
     /// [`crate::disk_cleanup::run_requested`]: the outcome word and its detail.
     fn clean_up_disk(&self) -> (&'static str, String);
+    /// [`crate::falcon_uninstall::run`]: the outcome word and its detail.
+    fn uninstall_falcon(&self) -> (&'static str, String);
     /// [`crate::feature_update::running`]: a feature upgrade, or `feature_repair`'s repair (which runs DISM), holds the worker.
     fn feature_upgrade_work_running(&self) -> bool;
 }
@@ -711,7 +716,7 @@ impl Drop for SystemRepairRunning {
 fn requested(actions: &[String]) -> impl Iterator<Item = &'static str> + '_ {
     let mut seen = Vec::new();
     actions.iter().filter_map(move |action| {
-        let known = [MEMORY_TEST, DEVICE_UPDATES, MAKER_BIOS, SYSTEM_REPAIR, REPAIR_INSTALL, DISK_CLEANUP].into_iter().find(|known| *known == action.as_str());
+        let known = [MEMORY_TEST, DEVICE_UPDATES, MAKER_BIOS, SYSTEM_REPAIR, REPAIR_INSTALL, DISK_CLEANUP, FALCON_UNINSTALL].into_iter().find(|known| *known == action.as_str());
         if known.is_none() {
             logging::info(&format!("hardware check: ignoring an action this agent does not know: {}", cut(action, 60)));
         }
@@ -751,6 +756,7 @@ fn run(mut pass: Pass, actions: &[String], machine: &dyn Machinery) -> Hardware 
                 let (outcome, detail) = machine.clean_up_disk();
                 result(DISK_CLEANUP, outcome, &detail)
             }
+            FALCON_UNINSTALL => falcon_uninstall(&pass, machine),
             _ => {
                 let (result, needs_restart) = device_updates(&pass, machine);
                 restart_needed |= needs_restart;
@@ -938,6 +944,17 @@ fn repair_install(pass: &Pass, machine: &dyn Machinery) -> ActionResult {
     }
 }
 
+/// The CrowdStrike repair route's uninstall (IP-1342, `falcon_uninstall.rs`). An administrator's click on one PC, sent on a
+/// log-collection request of its own, after the server switched uninstall protection off for that host. Never on a server,
+/// which Kintsugi reinstalls no Windows on either.
+fn falcon_uninstall(pass: &Pass, machine: &dyn Machinery) -> ActionResult {
+    if machine.is_server(pass) {
+        return skipped(FALCON_UNINSTALL, "This is a Windows Server: Kintsugi removes no server's CrowdStrike for a repair install.");
+    }
+    let (outcome, detail) = machine.uninstall_falcon();
+    result(FALCON_UNINSTALL, outcome, &detail)
+}
+
 /// Device updates go on only with mains power and, with a battery, at least
 /// [`MIN_DEVICE_UPDATE_CHARGE`]: a firmware capsule that loses power part-way can leave the machine
 /// unable to start, and the same rule for every driver keeps it one rule.
@@ -1104,6 +1121,10 @@ impl Machinery for Host<'_> {
 
     fn clean_up_disk(&self) -> (&'static str, String) {
         crate::disk_cleanup::run_requested(self.in_maintenance)
+    }
+
+    fn uninstall_falcon(&self) -> (&'static str, String) {
+        crate::falcon_uninstall::run()
     }
 }
 
@@ -1387,6 +1408,7 @@ mod tests {
         repair_installs: RefCell<u32>,
         maker_bios: RefCell<Vec<(String, String)>>,
         cleanups: RefCell<u32>,
+        falcon_uninstalls: RefCell<u32>,
         feature_work: bool,
     }
 
@@ -1407,6 +1429,7 @@ mod tests {
                 repair_installs: RefCell::new(0),
                 maker_bios: RefCell::default(),
                 cleanups: RefCell::new(0),
+                falcon_uninstalls: RefCell::new(0),
                 feature_work: false,
             }
         }
@@ -1458,6 +1481,11 @@ mod tests {
             ("done", "HP BIOS 01.05.04 is staged and is applied at the next restart.".to_string())
         }
 
+        fn uninstall_falcon(&self) -> (&'static str, String) {
+            *self.falcon_uninstalls.borrow_mut() += 1;
+            ("done", "Falcon was uninstalled (exit code 0).".to_string())
+        }
+
         fn clean_up_disk(&self) -> (&'static str, String) {
             *self.cleanups.borrow_mut() += 1;
             ("done", "Free space on the system drive went from 4.0 GB to 12.0 GB. Removed 1 stale user profile: alice.".to_string())
@@ -1504,6 +1532,17 @@ mod tests {
         assert_eq!(hardware.actions[0].action, DISK_CLEANUP);
         assert_eq!(hardware.actions[0].outcome, "done");
         assert!(hardware.actions[0].detail.as_deref().unwrap().contains("alice"));
+    }
+
+    #[test]
+    fn the_falcon_uninstall_runs_once_for_a_pc_and_never_for_a_server() {
+        let machine = Fake::default();
+        let hardware = run(pass_with_updates(false), &actions(&[FALCON_UNINSTALL, FALCON_UNINSTALL]), &machine);
+        assert_eq!(*machine.falcon_uninstalls.borrow(), 1);
+        assert_eq!((hardware.actions[0].action.as_str(), hardware.actions[0].outcome), ("falcon-uninstall", "done"));
+        let server = Fake { server: true, ..Fake::default() };
+        assert_eq!(run(pass_with_updates(false), &actions(&[FALCON_UNINSTALL]), &server).actions[0].outcome, "skipped");
+        assert_eq!(*server.falcon_uninstalls.borrow(), 0);
     }
 
     #[test]

@@ -173,6 +173,13 @@ public class ImportApprovedScriptsFromSourceCommandHandler
                     continue;
                 }
 
+                // Not blessed if packed: antivirus blocks that before the script runs (IP-1337).
+                if (ScriptPackedPayloadCheck.Analyze(entry.Script, entry.Metadata.Language) is { } packed)
+                {
+                    rejected.Add($"{row.ApplicationName} on {row.Platform}: {packed} It was left unsigned.");
+                    continue;
+                }
+
                 // Signed with this server's own key, never with the approving server's: every agent
                 // pins one key at enrollment and it is its own server's. See
                 // UpgradePath.AdoptApprovedScript for the same point.

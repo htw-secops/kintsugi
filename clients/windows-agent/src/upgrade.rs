@@ -878,11 +878,9 @@ pub(crate) fn run_bounded(mut command: Command, timeout: Option<Duration>) -> Re
     };
 
     isolate_process_tree(&mut command);
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
+    // In a job object (IP-1336): at the timeout everything the script started is ended, even an installer whose parent
+    // has already exited, which `taskkill /T` cannot reach. Dropped on return, which ends anything still left.
+    let (mut child, job) = crate::job::spawn_in_job(command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()))
         .context("failed to execute script")?;
     let stdout = drain(child.stdout.take(), MAX_CAPTURED_OUTPUT_BYTES);
     let stderr = drain(child.stderr.take(), MAX_CAPTURED_OUTPUT_BYTES);
@@ -895,6 +893,7 @@ pub(crate) fn run_bounded(mut command: Command, timeout: Option<Duration>) -> Re
             // all, which is the one thing this function exists to prevent. Killed first, then the
             // error reported.
             Err(err) => {
+                crate::job::kill_job(&job);
                 kill_tree(&mut child);
                 let _ = child.wait();
                 return Err(err).context("failed to wait for the script, so it was killed");
@@ -904,6 +903,7 @@ pub(crate) fn run_bounded(mut command: Command, timeout: Option<Duration>) -> Re
             break Some(status);
         }
         if started.elapsed() >= timeout {
+            crate::job::kill_job(&job);
             kill_tree(&mut child);
             let _ = child.wait();
             break None;
