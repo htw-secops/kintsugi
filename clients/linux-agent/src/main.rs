@@ -10,6 +10,7 @@ mod input_injection;
 mod lock;
 mod log_collection;
 mod logging;
+mod os_catch_up;
 mod os_update;
 mod patch_cycle;
 mod policy;
@@ -506,9 +507,12 @@ fn check_in(config: &Config, trigger: CheckInTrigger) -> Result<()> {
     config::repair_directory_modes();
 
     let checkin_schedule_path = config::checkin_schedule_path();
+    // Read before the minute is assigned: the file's absence is what says this is the agent's first
+    // check-in, which `os_catch_up` must not mistake for a long gap.
+    let ran_before = checkin_schedule_path.exists();
     let checkin_minute = checkin_schedule::load_or_assign(&checkin_schedule_path);
 
-    let outcome = register_and_report(config, checkin_minute, trigger);
+    let outcome = register_and_report(config, checkin_minute, trigger, ran_before);
 
     // Last of all, and whether or not the check-in succeeded: reconcile the on-disk timer with the
     // minute this host should be using — its own already-assigned one, or a different one the
@@ -534,7 +538,7 @@ fn check_in(config: &Config, trigger: CheckInTrigger) -> Result<()> {
 
 /// The body of a check-in — everything between reading this host's check-in minute and applying
 /// it to the timer, split out so `check_in` can run the schedule step on every exit path.
-fn register_and_report(config: &Config, checkin_minute: u8, trigger: CheckInTrigger) -> Result<CheckInOutcome> {
+fn register_and_report(config: &Config, checkin_minute: u8, trigger: CheckInTrigger, ran_before: bool) -> Result<CheckInOutcome> {
     let hostname = system_info::hostname().context("could not determine hostname")?;
     // Deliberately fatal, unlike everything else below: without a unique identity this host would
     // share a certificate — and so a host record, and so its data — with every other host whose
@@ -555,6 +559,8 @@ fn register_and_report(config: &Config, checkin_minute: u8, trigger: CheckInTrig
     let os_update_status = os_update::check()
         .inspect_err(|err| logging::warn(&format!("could not check for OS updates: {err}")))
         .ok();
+
+    let os_update_available = os_update_status.as_ref().map(|s| s.available);
 
     let disk_encryption = disk_encryption::state();
 
@@ -671,6 +677,11 @@ fn register_and_report(config: &Config, checkin_minute: u8, trigger: CheckInTrig
         browser_probe::run(&client, config, &serial_number, is_server);
     }
 
+    // A desktop back after more than a week installs the OS backlog now, before the application cycle (IP-1339).
+    if let (CheckInTrigger::Timer, Some(identity)) = (trigger, agent_identity.as_ref()) {
+        catch_up_operating_system(&client, config, &serial_number, identity, is_server, ran_before, os_update_available);
+    }
+
     patch_unattended_if_nobody_is_logged_in(&client, config, &serial_number, agent_identity.as_ref(), patching_policy.as_ref(), is_server);
 
     // The software-title pass: Required and Prohibited titles acted on silently, and the
@@ -712,6 +723,51 @@ fn register_and_report(config: &Config, checkin_minute: u8, trigger: CheckInTrig
     Ok(CheckInOutcome::Completed {
         suggested_check_in_minute: host_response.suggested_check_in_minute,
     })
+}
+
+/// The catch-up after a gap: see `os_catch_up`. Root half only, the timer's check-in only (an install can
+/// outlast "Check In Now"'s patience), a desktop only. The attempt is recorded before the install so a
+/// crash or a failure is not retried until tomorrow; the install records its own success
+/// (`ServiceHandler::install_os_updates`). A host with nothing waiting is up to date, which counts as
+/// a success so the gap is not re-opened every day.
+fn catch_up_operating_system(
+    client: &reqwest::blocking::Client,
+    config: &Config,
+    serial_number: &str,
+    identity: &AgentIdentity,
+    is_server: bool,
+    ran_before: bool,
+    os_update_available: Option<bool>,
+) {
+    let path = config::os_update_state_path();
+    let now = schedule::now_epoch();
+    if !os_catch_up::should_run(&os_catch_up::load(&path), now, is_server, ran_before) {
+        return;
+    }
+    let Some(available) = os_update_available else {
+        logging::info("OS update catch-up: the update check failed, so nothing is installed now");
+        return;
+    };
+    os_catch_up::record_attempt(&path, now);
+    if !available {
+        logging::info("OS update catch-up: nothing is waiting, so the host is up to date");
+        os_catch_up::record_success(&path, now);
+        return;
+    }
+    // Somebody signed in gets Patch now's five minutes' notice first, with no Delay and no question; nobody signed in
+    // installs at once. The notice is a notification the root service raises on each signed-in user's own desktop.
+    let users = self_update::logged_in_users();
+    let warning = os_catch_up::warning_for(!users.is_empty());
+    if !warning.is_zero() {
+        logging::info("OS update catch-up: this desktop has not installed operating-system updates for over a week; warning the signed-in user(s), then installing");
+        os_catch_up::notify_users(&users, &os_catch_up::warning_message());
+        std::thread::sleep(warning);
+    } else {
+        logging::info("OS update catch-up: this desktop has not installed operating-system updates for over a week and nobody is signed in; installing now");
+    }
+    if let Err(err) = ServiceHandler::new(client, config, serial_number, identity).install_os_updates() {
+        logging::error(&format!("OS update catch-up failed: {err:#}"));
+    }
 }
 
 /// Re-reports this host's applications straight after a software title was installed or removed,
@@ -1130,6 +1186,7 @@ impl RequestHandler for ServiceHandler<'_> {
         // Read after the install, so a kernel that was just updated is reported as needing a
         // restart straight away rather than at the next hourly check-in.
         os_update::report_patched(self.client, self.config, self.serial_number, os_update::restart_state().as_ref());
+        os_catch_up::record_success(&config::os_update_state_path(), schedule::now_epoch());
         Ok(())
     }
 

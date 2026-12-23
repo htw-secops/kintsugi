@@ -342,7 +342,7 @@ class _Table extends StatelessWidget {
               const SizedBox(width: 12),
               const Expanded(
                 child: HintText(
-                  'Windows hosts with an operating system update waiting. Each host decides for itself '
+                  'Windows and Linux hosts with an operating system update waiting. Each host decides for itself '
                   'whether anybody is at it.',
                 ),
               ),
@@ -371,7 +371,7 @@ class _Table extends StatelessWidget {
                     Tooltip(
                       message: item.canPatchNow
                           ? 'Select to patch'
-                          : 'Patch now is for Windows hosts with an operating system update waiting',
+                          : 'Patch now is for Windows and Linux hosts with an operating system update waiting',
                       child: Checkbox(
                         value: selected.contains(item.hostId),
                         onChanged: item.canPatchNow ? (value) => onSelect(item.hostId, value ?? false) : null,

@@ -1554,6 +1554,13 @@ Three are raised with nobody pressing anything: the Windows update retried once 
 (see "Windows updates downloaded ahead of the install"), a known-exploited application (below), and a Windows PC
 that is behind on updates (`ChaseBehindWindowsHostsCommand`, see "Chasing a Windows PC that is behind").
 
+**A run named for the operating system is Patch now for the OS, and Linux takes it too (IP-1339).** The handler
+takes any name, so nothing here changed: the admin UI sends `Windows` or `Linux` by the host's system
+(`patchNowNameFor`, one request per system when a selection mixes them), and the Linux agent keeps the OS update
+for a run named `Linux` (`Plan::narrowed_to`) and drops the applications. macOS is not offered it in the UI. The
+automatic known-exploited pass is unchanged: `ForcedRunRules.OperatingSystemRunName` stays Windows and macOS
+(IP-1263), so a Linux OS run is only ever a person's.
+
 **The server still never pushes.** Nothing here opens a connection to a host — the one standing
 socket in the system (remote control) is held by the per-user process, so it is absent on exactly
 the headless servers an emergency is most likely to be about. A forced run is therefore a row an
@@ -3614,6 +3621,13 @@ entry per manager, never a `-self-update` one. And a server upgraded across this
 self-update bytes on the Upgrade Scripts screen as a row with a newer server-written script, to be
 taken and signed like any other — `PackageManagerDisplayName(…, isSelfUpdate: true)` survives only to
 label those legacy rows.
+
+**The Snap script refreshes an open snap anyway (IP-1339).** `snap refresh <name>` is refused with "has running
+apps" for a snap somebody has open (opentofu, kubectl, VS Code on 21 Dec). The script keeps that output, and only for
+that text runs `snap refresh --ignore-running <name>` once and exits with its code; any other failure exits with its
+own. The new revision is installed and the open app keeps its old one until it is closed. A changed builder text is a
+new server-written version: it self-signs after the deploy only under the IP-970 rules above (the old text is in
+`server_written_scripts`), so nothing here needs a person's Take.
 
 **What the winget and Homebrew scripts decide, and from which number.** The winget script picks the source from the
 kind of id: a Microsoft Store product id (12 to 14 upper-case letters and digits, no dot) goes to `--source msstore`

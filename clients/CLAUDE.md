@@ -269,7 +269,11 @@ a host from the admin UI's Installed Applications screen; the server's half is i
   instruction to install the OS update: Patch Health's Patch now, and the server's known-exploited pass
   (`PatchKnownExploitedCommand`). Windows puts the update back in `run_forced`; macOS in `forced_work`,
   and only when `presence::obstruction` finds somebody at the screen, since on Apple silicon the install
-  waits on its owner's password prompt, which has no timeout. Linux has no such run.
+  waits on its owner's password prompt, which has no timeout. **Linux keeps it in `Plan::narrowed_to`
+  itself** (IP-1339): a run named `Linux` keeps `os_update_available` and drops every application, and
+  `split_for_retry` still clears the flag, so a retry never installs the OS. Only Patch now sends that name
+  (the KEV pass stays Windows and macOS, IP-1263), and a person's Patch now on a desktop gets the
+  same five-minute warning as any forced run; a server collects it at its next check-in.
 - **`register_completed` is not called.** A forced run patches one application; the scheduled cycle
   patches everything. Counting it as the cycle would push the real one a whole interval out, so an
   emergency patch would silently cost the host its next ordinary one. `execute`'s `reschedule`
@@ -1036,6 +1040,25 @@ merging with it, so taking `VERSION_ID` from the second while `ID` came from the
 distribution with another's version.
 
 ## Linux operating-system packages
+
+**The OS update installs the whole backlog, kernels included** (IP-1339, `os_update.rs`). The apt command is
+`apt-get -y -o DPkg::Lock::Timeout=900 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o
+APT::Get::Always-Include-Phased-Updates=true upgrade --with-new-pkgs` (`apt_upgrade_args`, a pure function a test
+pins). Plain `upgrade` never installs a package that is new, and a new kernel ABI is a new package, so kernels never
+moved. `--with-new-pkgs` still removes nothing; **`dist-upgrade`, `full-upgrade` and `autoremove` are never used**
+(a test asserts none appears). The dry run that counts what is pending (`apt_list_args`) takes the same two options,
+so a host whose only waiting update is a kernel is not reported as current. Before the refresh the run does
+`dpkg --configure -a`, then `apt-get -y -f install --no-remove` (`fix_broken_packages`): best-effort, its failure is logged and the
+upgrade reports the real one. Every lock wait is 900 seconds (apt's and the dpkg repair's, kept equal by a test): the
+install has no other time budget. The agent never restarts a desktop for any of this; a server keeps `server_patch`'s
+restart. **A desktop back after a gap catches up** (`os_catch_up.rs`): when the last successful OS update run is over
+7 days old (or never recorded on an agent that has checked in before), the timer's check-in runs the OS update right
+after registering and before the application cycle, at most once in 24 hours whatever the result. **A signed-in person
+gets Patch now's five minutes' notice first** (a `notify-send` the root service raises on each user's own desktop through
+`runuser`, then a wait: no Delay, no question); nobody signed in installs at once. The unattended
+cycle does not cover this: it runs only where nobody is logged in and on the schedule, and a logged-in desktop's
+cycle asks first. State is `os-update.json` in the state directory; `ServiceHandler::install_os_updates` records every
+success, so any OS run resets the clock.
 
 **The Linux agent reports its dpkg or rpm inventory, and it is not part of the application
 inventory.** `system_info::scan_os_packages` fills `RegisterApplicationsRequest.packages`, a
