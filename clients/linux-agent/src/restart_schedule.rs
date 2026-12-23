@@ -99,6 +99,11 @@ pub struct History {
     /// [`OrderKind::Immediate`].
     #[serde(default)]
     pub kinds: Vec<(u64, OrderKind)>,
+    /// When the newest order was given. The 30-minute spacing reads this, not `orders`: a new running kernel empties `orders` (it is
+    /// what the loop guard counts) but never the spacing, because the computer was restarted a moment ago whatever kernel it boots.
+    /// `None` in a file written before this existed: the spacing then falls back to the newest of `orders`.
+    #[serde(default)]
+    pub last_order_at: Option<u64>,
     /// The loop failure has been reported for this pending kernel.
     #[serde(default)]
     pub reported: bool,
@@ -282,15 +287,19 @@ fn decide_for(i: &Inputs, schedule: &Schedule, looping: bool, report: &dyn Fn() 
     Action::Order { immediate: false }
 }
 
-/// An order was given less than six minutes ago: a `shutdown -r +5` still counting down, or just done.
+/// How long into a `shutdown -r +5` a cancel is still allowed: five minutes less 30 seconds. Past that the countdown is about to
+/// fire (or has), and `shutdown -c` could miss it while the order is struck from the history.
+pub const CANCEL_WINDOW: u64 = FIVE_MINUTES - 30;
+
+/// The newest order is under [`CANCEL_WINDOW`] old: a `shutdown -r +5` well short of firing.
 pub fn order_is_counting_down(history: &History, now: u64) -> bool {
-    last_order(history).is_some_and(|at| now.saturating_sub(at) < FIVE_MINUTES + 60)
+    last_order(history).is_some_and(|at| now.saturating_sub(at) < CANCEL_WINDOW)
 }
 
 /// Whether the newest order may be cancelled: all of these must hold, else no `shutdown -c` and the order stays on record.
 /// - it was a [`OrderKind::Countdown`] (an immediate restart, a "Restart now", or an entry with no kind cannot be recalled);
 /// - it was given in this boot (later than `btime`: a countdown from before a reboot did not survive it);
-/// - it is still counting down (under six minutes old), and systemd has a shutdown scheduled.
+/// - it is well before the countdown fires (under 270 seconds old), and systemd has a shutdown scheduled.
 pub fn may_cancel(history: &History, now: u64, boot_time: Option<u64>, shutdown_scheduled: bool) -> bool {
     let Some(at) = last_order(history) else { return false };
     let kind = history.kinds.iter().rev().find(|(when, _)| *when == at).map(|(_, kind)| *kind).unwrap_or_default();
@@ -313,12 +322,13 @@ pub fn cancel_last_order(history: &History) -> History {
             next.kinds.remove(position);
         }
     }
+    next.last_order_at = next.orders.iter().map(|(when, _)| *when).max();
     next
 }
 
 /// Whether an order was given less than 30 minutes ago.
 pub fn spacing_holds(history: &History, now: u64) -> bool {
-    last_order(history).is_some_and(|at| now.saturating_sub(at) < ORDER_SPACING)
+    history.last_order_at.or_else(|| last_order(history)).is_some_and(|at| now.saturating_sub(at) < ORDER_SPACING)
 }
 
 fn last_order(history: &History) -> Option<u64> {
@@ -360,12 +370,14 @@ pub fn record_order(history: &History, now: u64, pending_kernel: Option<&str>, r
     let mut next = reset_if_kernel_changed(history, running_kernel);
     next.orders.retain(|(at, _)| now.saturating_sub(*at) < LOOP_WINDOW);
     next.kinds.retain(|(at, _)| now.saturating_sub(*at) < LOOP_WINDOW);
+    next.last_order_at = Some(now);
     next.orders.push((now, pending_kernel.map(str::to_string)));
     next.kinds.push((now, kind));
     next
 }
 
-/// "Cleared when the running kernel changes": a different running kernel is the restart that worked.
+/// "Cleared when the running kernel changes": a different running kernel is the restart that worked, so the loop guard starts again.
+/// The 30-minute spacing does not: `last_order_at` stays.
 pub fn reset_if_kernel_changed(history: &History, running_kernel: Option<&str>) -> History {
     if history.running_kernel.as_deref() == running_kernel || running_kernel.is_none() {
         let mut same = history.clone();
@@ -373,7 +385,7 @@ pub fn reset_if_kernel_changed(history: &History, running_kernel: Option<&str>) 
         return same;
     }
     // The anchor is about the need, not the running kernel: it stays, and clears only with the need (or a new key).
-    History { running_kernel: running_kernel.map(str::to_string), orders: Vec::new(), kinds: Vec::new(), reported: false, needed_key: history.needed_key.clone(), needed_since: history.needed_since }
+    History { running_kernel: running_kernel.map(str::to_string), orders: Vec::new(), kinds: Vec::new(), reported: false, last_order_at: history.last_order_at, needed_key: history.needed_key.clone(), needed_since: history.needed_since }
 }
 
 /// What identifies a restart need: the pending kernel's release out of `RestartState::because`
@@ -1031,6 +1043,55 @@ mod tests {
         // An order that is not cancelled stays on record, so the spacing holds.
         let kept = Case { busy: true, history: ordered(&[NOW - 60], KERNEL), schedule: Some(schedule.clone()), ..base() };
         assert_eq!(run(&kept), Action::Nothing);
+    }
+
+    #[test]
+    fn a_cancel_is_only_well_before_the_countdown_fires() {
+        let at = NOW + 240;
+        let schedule = Schedule { watched_since: Some(at - 7200), ..schedule(at) };
+        let cancels = |age: u64| {
+            let case = Case { busy: true, history: countdown(&[NOW - age], KERNEL), schedule: Some(schedule.clone()), ..base() };
+            matches!(run(&case), Action::CancelOrder(_))
+        };
+        assert!(cancels(200), "200 s into the five minutes");
+        assert!(!cancels(270), "270 s: too close to the countdown");
+        assert!(!cancels(300));
+        assert!(!cancels(330));
+    }
+
+    #[test]
+    fn a_new_running_kernel_resets_the_loop_guard_never_the_spacing() {
+        // An order 120 s ago under kernel a; b is running now and there is a new need.
+        let given = record_order(&History::default(), NOW - 120, Some("a-next"), Some("a"), OrderKind::Immediate);
+        let reset = reset_if_kernel_changed(&given, Some("b"));
+        assert!(reset.orders.is_empty(), "the loop guard starts again");
+        assert_eq!(reset.last_order_at, Some(NOW - 120), "the spacing does not");
+        let due = Schedule { restart_at: NOW, ..nobody_watching(NOW) };
+        let nobody = |now: u64| Case { now, last_tick: Some(now - 60), signed_in: false, history: reset.clone(), schedule: Some(Schedule { restart_at: now, ..due.clone() }), ..base() };
+        assert_eq!(run(&nobody(NOW)), Action::Nothing, "nothing is ordered until 30 minutes after that order");
+        assert_eq!(run(&nobody(NOW - 120 + 1799)), Action::Nothing);
+        assert_eq!(run(&nobody(NOW - 120 + 1800)), Action::Order { immediate: true }, "after 30 minutes it is ordered");
+        // Restart now is held back the same way, and allowed after.
+        let check = |now: u64| restart_now_check(&RestartNow { ordered_recently: spacing_holds(&reset, now), ..fine() });
+        assert!(check(NOW).is_err());
+        assert!(check(NOW - 120 + 1800).is_ok());
+    }
+
+    #[test]
+    fn a_history_file_from_before_last_order_at_still_holds_the_spacing() {
+        let old_file = r#"{"running_kernel":"a","orders":[[1799999940,"k"]],"reported":false}"#;
+        let history: History = serde_json::from_str(old_file).unwrap();
+        assert_eq!(history.last_order_at, None);
+        assert!(spacing_holds(&history, NOW));
+        assert!(!spacing_holds(&history, NOW + 1800));
+    }
+
+    #[test]
+    fn striking_a_cancelled_order_moves_last_order_at_to_the_one_before() {
+        let history = countdown(&[NOW - 5000, NOW - 60], KERNEL);
+        let with_at = History { last_order_at: Some(NOW - 60), ..history };
+        assert_eq!(cancel_last_order(&with_at).last_order_at, Some(NOW - 5000));
+        assert_eq!(cancel_last_order(&cancel_last_order(&with_at)).last_order_at, None);
     }
 
     #[test]
