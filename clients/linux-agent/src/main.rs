@@ -1513,7 +1513,20 @@ fn show_restart_notice(shown: &mut Option<(u64, restart_schedule::Notice)>) {
         // tick must go on. "Later", a closed window and the timeout all do nothing: the next question is an hour away and
         // `restart_at` never moves.
         Notice::Reminder(_) => {
-            std::thread::spawn(move || match dialogs::ask_titled("Kintsugi restart", &text, "Restart now", "Later", 600) {
+            // One question at a time: a second would open beside the first if `restart_at` changed while it was up.
+            static QUESTION_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if QUESTION_OPEN.compare_exchange(false, true, std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst).is_err() {
+                return;
+            }
+            std::thread::spawn(move || {
+                struct Open;
+                impl Drop for Open {
+                    fn drop(&mut self) {
+                        QUESTION_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
+                    }
+                }
+                let _open = Open;
+                match dialogs::ask_titled("Kintsugi restart", &text, "Restart now", "Later", 600) {
                 Ok(Some(true)) => {
                     logging::info("the person chose Restart now");
                     match queue::submit(&config::queue_dir(), RequestKind::RestartNow, "", Duration::from_secs(60)) {
@@ -1527,6 +1540,7 @@ fn show_restart_notice(shown: &mut Option<(u64, restart_schedule::Notice)>) {
                 }
                 Ok(_) => {}
                 Err(err) => logging::warn(&format!("could not ask about restarting: {err:#}")),
+                }
             });
         }
         _ => dialogs::notify("Kintsugi restart", &text),
