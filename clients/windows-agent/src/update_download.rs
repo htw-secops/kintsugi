@@ -352,6 +352,8 @@ fn report(client: &reqwest::blocking::Client, config: &Config, serial_number: &s
 /// Any failure is swallowed: nothing here may stop a check-in or the pass after it. A server from before
 /// the route existed answers 404, which is logged like any other refusal and costs one request an hour.
 pub fn run(report_to: Option<(&reqwest::blocking::Client, &Config, &str)>) {
+    // A pass that does not finish leaves "unknown" for `reserved_storage`, never last hour's answer.
+    crate::reserved_storage::begin_pass();
     // Once per pass; fail open (an empty list is the normal order). The install passes reuse it.
     if let Some((client, config, _)) = report_to {
         crate::priority_updates::refresh(client, config);
@@ -361,6 +363,7 @@ pub fn run(report_to: Option<(&reqwest::blocking::Client, &Config, &str)>) {
             for update in &updates {
                 crate::logging::info(&format!("update pre-download: {:?}: {}", update.state, update.title));
             }
+            crate::reserved_storage::note_download_pass(&updates);
             if let Some((client, config, serial_number)) = report_to {
                 if let Err(err) = report(client, config, serial_number, &updates) {
                     crate::logging::warn(&format!("could not report the update downloads to the server: {err:#}"));

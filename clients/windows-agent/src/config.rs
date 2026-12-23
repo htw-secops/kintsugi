@@ -529,6 +529,30 @@ pub fn restart_loop_path() -> PathBuf {
     program_data_root().join("restart-loop.json")
 }
 
+/// The last download failure of each Windows update, so a second 0x80240034 within three days is told from a first — see
+/// `os_update::retry_after_repeated_download_failure`. Written by the service only.
+pub fn download_failures_path() -> PathBuf {
+    program_data_root().join("download-failures.json")
+}
+
+/// Windows updates a restart was needed for, saved until the first check-in after the restart says whether any rolled back — see
+/// `os_update::PendingAfterRestart`. Written by the service only.
+pub fn pending_after_restart_path() -> PathBuf {
+    program_data_root().join("pending-after-restart.json")
+}
+
+/// How many times each Windows update has rolled back at restart — see `os_update::settle_pending_after_restart`. Written by
+/// the service only.
+pub fn rolled_back_updates_path() -> PathBuf {
+    program_data_root().join("rolled-back-updates.json")
+}
+
+/// `%SystemRoot%\Logs`, where CBS keeps `CBS\CBS.log` and `CbsPersist_*.log`.
+pub fn windows_logs_dir() -> PathBuf {
+    let root = std::env::var("SystemRoot").ok().filter(|root| !root.trim().is_empty()).unwrap_or_else(|| r"C:\Windows".into());
+    PathBuf::from(root).join("Logs")
+}
+
 /// A PC Windows Update offers no feature upgrade: what Windows' verdict said and what was done about it — see
 /// `feature_repair`. Written by the service only.
 pub fn feature_upgrade_repair_path() -> PathBuf {
@@ -557,6 +581,19 @@ pub fn server_run_restart_ordered_path() -> PathBuf {
 /// the service only, and read on removal and uninstall to put them back.
 pub fn windows_update_policy_path() -> PathBuf {
     program_data_root().join("windows-update-policy.json")
+}
+
+/// `{ turned_off_at }` while Kintsugi has Windows' reserved storage turned off for an update short of space — see
+/// `reserved_storage`. Written by the service only; read on removal to put it back (IP-1335).
+pub fn reserved_storage_path() -> PathBuf {
+    program_data_root().join("reserved-storage.json")
+}
+
+/// Exists while the component-store repair is short of space (`update_repair::mark_short_of_space`) until an install goes
+/// through (`clear_gave_up`): asks `reserved_storage` to keep reserved storage off. Not `repair-short-of-space`, which the
+/// disk clean-up deletes every run (IP-1335).
+pub fn reserved_storage_request_path() -> PathBuf {
+    program_data_root().join("reserved-storage-request")
 }
 
 /// The last Windows install the tray's update card tells people about (`update_notice::Record`), written by the service

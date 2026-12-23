@@ -25,5 +25,9 @@ public interface IForcedPatchRunRepository
     /// whole fleet in one read, for the remediation planner.</summary>
     Task<IReadOnlyList<ForcedPatchRun>> GetUnexpiredAsync(DateTimeOffset asOfUtc, CancellationToken cancellationToken);
 
+    /// <summary>The newest run of this name for the host that an agent has collected (whenever it was raised, expired or not),
+    /// or null: what the chase pass reads to see whether a Patch now was carried out and the PC is still behind.</summary>
+    Task<ForcedPatchRun?> GetLatestCollectedAsync(Guid hostId, string applicationName, CancellationToken cancellationToken);
+
     Task AddAsync(ForcedPatchRun run, CancellationToken cancellationToken);
 }

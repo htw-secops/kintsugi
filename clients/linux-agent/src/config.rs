@@ -410,6 +410,12 @@ pub fn state_dir() -> PathBuf {
     PathBuf::from(STATE_DIR)
 }
 
+/// When the last OS update run succeeded and when the catch-up last tried (IP-1339), for `os_catch_up`.
+/// Written by the root service only.
+pub fn os_update_state_path() -> PathBuf {
+    state_dir().join("os-update.json")
+}
+
 /// When this server last finished a server patch run (IP-1131), RFC 3339 UTC, sent as `serverRunFinishedUtc` in every
 /// registration after it — see `server_patch`. Written by the root service only, and only on a server.
 pub fn server_run_finished_path() -> PathBuf {
