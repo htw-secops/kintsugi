@@ -32,7 +32,7 @@ public class RemediationCheckBackgroundService : BackgroundService
                 delay = TimeSpan.FromTicks(Math.Max(Soonest.Ticks, (at + RemediationCheckSchedule.Interval - DateTimeOffset.UtcNow).Ticks));
             }
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
             return;
         }
@@ -56,7 +56,7 @@ public class RemediationCheckBackgroundService : BackgroundService
                     _logger.LogDebug("Approval repository not read: {Reason}", result.ImportNote);
                 }
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
                 return;
             }
