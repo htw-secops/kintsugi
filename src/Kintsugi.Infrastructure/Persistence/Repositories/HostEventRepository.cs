@@ -67,6 +67,15 @@ public class HostEventRepository : IHostEventRepository
             .Take(take)
             .ToListAsync(cancellationToken);
 
+    public async Task<IReadOnlySet<Guid>> GetHostIdsWithEventSinceAsync(HostEventKind kind, DateTimeOffset sinceUtc, CancellationToken cancellationToken) =>
+        (await _context.HostEvents
+            .AsNoTracking()
+            .Where(e => e.Kind == kind && e.OccurredUtc >= sinceUtc)
+            .Select(e => e.HostId)
+            .Distinct()
+            .ToListAsync(cancellationToken))
+        .ToHashSet();
+
     private static readonly HostEventKind[] HealthKinds =
     [
         HostEventKind.UnexpectedShutdown,

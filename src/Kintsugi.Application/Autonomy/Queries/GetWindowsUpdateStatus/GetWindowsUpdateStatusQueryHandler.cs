@@ -28,11 +28,7 @@ public class GetWindowsUpdateStatusQueryHandler : IRequestHandler<GetWindowsUpda
             .Where(f => f.ApplicationName == OperatingSystemUpdateFailure.Windows)
             .Select(f => f.HostId)
             .ToHashSet();
-        // Only the newest 50000 events of the day, all kinds; a busier fleet would need a query by kind. Fine at a few thousand PCs.
-        var updated = (await _events.GetEventsSinceAsync(now.AddHours(-24), 50000, cancellationToken))
-            .Where(e => e.Kind == HostEventKind.OperatingSystemPatched)
-            .Select(e => e.HostId)
-            .ToHashSet();
+        var updated = await _events.GetHostIdsWithEventSinceAsync(HostEventKind.OperatingSystemPatched, now.AddHours(-24), cancellationToken);
 
         return WindowsUpdateStatusBuilder.Build(
             await _hosts.GetAllAsync(cancellationToken), await _baselines.GetAllAsync(cancellationToken), now, failing, updated);

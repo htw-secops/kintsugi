@@ -25,11 +25,7 @@ public class GetSystemUpdateStatusQueryHandler : IRequestHandler<GetSystemUpdate
             .Where(f => f.ApplicationName == request.System)
             .Select(f => f.HostId)
             .ToHashSet();
-        // The newest 50000 events of the day, all kinds, as the Windows card reads them. A busier fleet needs a query by event kind.
-        var updated = (await _events.GetEventsSinceAsync(now.AddHours(-24), 50000, cancellationToken))
-            .Where(e => e.Kind == HostEventKind.OperatingSystemPatched)
-            .Select(e => e.HostId)
-            .ToHashSet();
+        var updated = await _events.GetHostIdsWithEventSinceAsync(HostEventKind.OperatingSystemPatched, now.AddHours(-24), cancellationToken);
 
         return SystemUpdateStatusBuilder.Build(request.System, await _hosts.GetAllAsync(cancellationToken), now, failing, updated);
     }
