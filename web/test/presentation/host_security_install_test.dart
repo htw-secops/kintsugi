@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kintsugi_web/core/di/locator.dart';
 import 'package:kintsugi_web/core/theme/app_theme.dart';
+import 'package:kintsugi_web/data/models/host_mapper.dart';
 import 'package:kintsugi_web/data/models/security_agent_install_mapper.dart';
 import 'package:kintsugi_web/domain/entities/enums.dart';
 import 'package:kintsugi_web/domain/entities/host.dart';
@@ -95,6 +96,21 @@ void main() {
     const older = SecurityTool(provider: 'crowdstrike_falcon', status: 'missing');
     expect(allowed.installEnabled, isTrue);
     expect(older.installEnabled, isNull);
+  });
+
+  test('installEnabled reads a boolean, and anything else (a string, a number) as null', () {
+    List<bool?> read(Object? value) => hostFromJson({
+          'id': 'a',
+          'securityTools': [
+            {'provider': 'crowdstrike_falcon', 'installEnabled': value},
+          ],
+        }).securityTools.map((t) => t.installEnabled).toList();
+
+    expect(read(true), [true]);
+    expect(read(false), [false]);
+    expect(read('true'), [null]);
+    expect(read(1), [null]);
+    expect(read(null), [null]);
   });
 
   testWidgets('the device page says whether CrowdStrike may be installed on it', (tester) async {

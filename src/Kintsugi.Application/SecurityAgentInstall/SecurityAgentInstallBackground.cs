@@ -1,6 +1,7 @@
 using MediatR;
 using Kintsugi.Application.Common.Exceptions;
 using Kintsugi.Application.Common.Interfaces;
+using Kintsugi.Application.FalconTagging;
 using Kintsugi.Domain.Entities;
 using Kintsugi.Domain.Enums;
 
@@ -68,7 +69,21 @@ public class RunSecurityAgentInstallMaintenanceCommandHandler : IRequestHandler<
     {
         public bool Worked { get; set; }
         public string? Failure { get; set; }
+        public FalconFailureKind FailureKind { get; set; } = FalconFailureKind.Other;
+
+        public void Failed(FalconConnectionException ex)
+        {
+            Failure = InstallHandlerSupport.Scrub(ex.Message) ?? "Falcon could not be reached.";
+            FailureKind = ex.Kind;
+        }
     }
+
+    private static string LeadIn(FalconFailureKind kind) => kind switch
+    {
+        FalconFailureKind.Auth or FalconFailureKind.Permission => "CrowdStrike refused Kintsugi's API client:",
+        FalconFailureKind.Server => "CrowdStrike is having a problem on its side:",
+        _ => "Kintsugi cannot reach CrowdStrike:",
+    };
 
     /// <summary>
     /// Counts the pass as one that reached Falcon or one that did not, and raises the alert once when three in a row did not. A pass
@@ -83,7 +98,7 @@ public class RunSecurityAgentInstallMaintenanceCommandHandler : IRequestHandler<
             return;
         }
 
-        if (!pass.Worked && pass.Failure is null && (settings.LastError is not null || settings.FailedPasses > 0) && _providers.FirstOrDefault() is { } probe)
+        if (!pass.Worked && pass.Failure is null && (settings.LastError is not null || settings.FailedPasses > 0) && _providers.FirstOrDefault(p => string.Equals(p.Id, FalconTag.Provider, StringComparison.OrdinalIgnoreCase)) is { } probe)
         {
             try
             {
@@ -92,9 +107,9 @@ public class RunSecurityAgentInstallMaintenanceCommandHandler : IRequestHandler<
             }
             catch (ExternalServiceException ex)
             {
-                if (ex is FalconConnectionException)
+                if (ex is FalconConnectionException connection)
                 {
-                    pass.Failure = InstallHandlerSupport.Scrub(ex.Message) ?? "Falcon could not be reached.";
+                    pass.Failed(connection);
                 }
             }
         }
@@ -110,7 +125,7 @@ public class RunSecurityAgentInstallMaintenanceCommandHandler : IRequestHandler<
                     sentence = sentence.EndsWith('.') ? sentence : sentence + ".";
                     try
                     {
-                        await _chat.PostAsync(webhook, $"Kintsugi cannot reach CrowdStrike: {sentence} Security agent installs and Falcon tagging are paused until it works.", cancellationToken);
+                        await _chat.PostAsync(webhook, $"{LeadIn(pass.FailureKind)} {sentence} Security agent installs and Falcon tagging are paused until it works.", cancellationToken);
                         settings.MarkConnectionAlertSent();
                     }
                     catch (Exception ex) when (ex is ExternalServiceException or HttpRequestException)
@@ -158,9 +173,9 @@ public class RunSecurityAgentInstallMaintenanceCommandHandler : IRequestHandler<
             {
                 _storage.Delete(SecurityInstallerStorage.Directory, name);
                 problems.Add($"{label} could not be fetched: {ex.Message}");
-                if (ex is FalconConnectionException)
+                if (ex is FalconConnectionException connection)
                 {
-                    pass.Failure = InstallHandlerSupport.Scrub(ex.Message) ?? "Falcon could not be reached.";
+                    pass.Failed(connection);
                 }
             }
 
@@ -206,9 +221,9 @@ public class RunSecurityAgentInstallMaintenanceCommandHandler : IRequestHandler<
                 catch (ExternalServiceException ex)
                 {
                     problems.Add($"Could not ask {job.Provider} whether a device is there: {ex.Message}");
-                    if (ex is FalconConnectionException)
+                    if (ex is FalconConnectionException connection)
                     {
-                        pass.Failure = InstallHandlerSupport.Scrub(ex.Message) ?? "Falcon could not be reached.";
+                        pass.Failed(connection);
                     }
                 }
             }

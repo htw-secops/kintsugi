@@ -3942,7 +3942,11 @@ regex, `[RequireAgentIdentity]`); the wire is hand-mirrored in each agent's `ins
   `host_security_agents` rows as `InstallEnabled` (null = an older agent) and the device page shows "CrowdStrike install:
   allowed on this device" / "not allowed on this device (no switch file)". The scopes the calls use: **Hosts: Read**
   (device lookup), **Sensor Download: Read** (installer list, download, customer id), and **Hosts: Write** only for tagging;
-  "Vulnerabilities: Read" is no longer used (since 16 Dec).
+  "Vulnerabilities: Read" is no longer used (since 16 Dec). The settings row has no concurrency token, so an agent poll
+  (`next`) and the background pass can overwrite each other's `LastError` or pass counters; that costs at most a miscount
+  of one pass, which is accepted. The failure kind (`FalconFailureKind`: Auth, Permission, RateLimit, Server, Network,
+  Redirect, Other) lives on `FalconConnectionException` for the pass only (no column) and chooses the alert's lead-in.
+  `FalconApi.Describe` keeps the caller's hint ("check the client ID and secret", the scope) only for 400, 401 and 403.
 - **Not confirmed against the live API:** the Sensor Download endpoints, the filter and the field names
   (`FalconSecurityAgentInstallProvider`), and above all how Falcon names Linux distributions and versions
   (`LinuxOsTokens`). The policy and the jobs are admin-only (`/api/admin/security-agent-install-policy`,

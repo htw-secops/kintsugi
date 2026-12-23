@@ -78,6 +78,7 @@ public class SecurityAgentInstallTests
         public string AdvertisedSha { get; set; } = BytesSha;
         public bool Down { get; set; }
         public bool PlainError { get; set; }
+        public FalconFailureKind DownKind { get; set; } = FalconFailureKind.Other;
         public HashSet<string> Devices { get; } = [];
         public InstallerQuery? LastQuery { get; private set; }
         public bool HasInstaller { get; set; } = true;
@@ -85,14 +86,14 @@ public class SecurityAgentInstallTests
         public Task<InstallerOffer?> FindInstallerAsync(InstallerQuery query, CancellationToken ct)
         {
             LastQuery = query;
-            if (Down) throw new FalconConnectionException("vendor down");
+            if (Down) throw new FalconConnectionException("vendor down", DownKind);
             return Task.FromResult<InstallerOffer?>(HasInstaller ? new InstallerOffer(query.Version, "exe", "setup.exe", AdvertisedSha, Bytes.Length) : null);
         }
 
         public Task<Stream> OpenInstallerAsync(string sha256, CancellationToken ct) => Task.FromResult<Stream>(new MemoryStream(Served));
-        public Task<string> GetCustomerIdAsync(CancellationToken ct) => PlainError ? throw new ExternalServiceException("The installer is larger than the limit.") : Down ? throw new FalconConnectionException("vendor down") : Task.FromResult(Cid);
+        public Task<string> GetCustomerIdAsync(CancellationToken ct) => PlainError ? throw new ExternalServiceException("The installer is larger than the limit.") : Down ? throw new FalconConnectionException("vendor down", DownKind) : Task.FromResult(Cid);
         public Task<bool> DeviceExistsAsync(string deviceId, CancellationToken ct) =>
-            Down ? throw new FalconConnectionException("vendor down") : Task.FromResult(Devices.Contains(deviceId));
+            Down ? throw new FalconConnectionException("vendor down", DownKind) : Task.FromResult(Devices.Contains(deviceId));
     }
 
     private sealed class FalconSettingsFake : IFalconSettingsRepository
@@ -734,6 +735,41 @@ public class SecurityAgentInstallTests
         await Maintain();
         await Maintain();
         Assert.Equal(2, _chat.Posts.Count); // a new run of failures alerts again
+    }
+
+    [Theory]
+    [InlineData(FalconFailureKind.Auth, "CrowdStrike refused Kintsugi's API client:")]
+    [InlineData(FalconFailureKind.Permission, "CrowdStrike refused Kintsugi's API client:")]
+    [InlineData(FalconFailureKind.Server, "CrowdStrike is having a problem on its side:")]
+    [InlineData(FalconFailureKind.Network, "Kintsugi cannot reach CrowdStrike:")]
+    [InlineData(FalconFailureKind.Redirect, "Kintsugi cannot reach CrowdStrike:")]
+    [InlineData(FalconFailureKind.RateLimit, "Kintsugi cannot reach CrowdStrike:")]
+    [InlineData(FalconFailureKind.Other, "Kintsugi cannot reach CrowdStrike:")]
+    public async Task TheAlertLeadInIsChosenByTheKindOfFailure(FalconFailureKind kind, string leadIn)
+    {
+        _alerts.Settings = DeviceInvestigationSettings.Create(false, null, null, cveAlertWebhookUrl: Hook);
+        _falconSettings.Row!.RecordConnectionError("an earlier failure", _clock.Now);
+        _provider.Down = true;
+        _provider.DownKind = kind;
+
+        await Maintain();
+        await Maintain();
+        await Maintain();
+
+        Assert.Equal($"{leadIn} vendor down. Security agent installs and Falcon tagging are paused until it works.", Assert.Single(_chat.Posts).Text);
+    }
+
+    [Fact]
+    public async Task TheRecoveryProbe_AsksTheFalconProviderByItsId_NotTheFirstRegisteredOne()
+    {
+        _falconSettings.Row!.RecordConnectionError("an earlier failure", _clock.Now);
+        var other = new FakeProvider("acme_edr") { Down = true };
+        var providers = new ISecurityAgentInstallProvider[] { other, _provider };
+
+        await new RunSecurityAgentInstallMaintenanceCommandHandler(_repo, _agentsRepo.Object, providers, _storage, _uow.Object, _clock, _falconSettings, _alerts, _chat)
+            .Handle(new RunSecurityAgentInstallMaintenanceCommand(), default);
+
+        Assert.Equal(0, _falconSettings.Row.FailedPasses); // the first provider is down; the Falcon one answered
     }
 
     [Fact]

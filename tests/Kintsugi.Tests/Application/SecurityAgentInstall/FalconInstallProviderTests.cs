@@ -304,4 +304,37 @@ public class FalconInstallProviderTests
         Assert.DoesNotContain(Secret, settings.Row.LastError);
         Assert.NotNull(settings.Row.LastErrorUtc);
     }
+
+    // ---- the hint fits only 400, 401 and 403 (Roman's review) --------------------------------------------------------
+
+    [Theory]
+    [InlineData(HttpStatusCode.ServiceUnavailable, "Falcon had a problem on its side (HTTP 503); it is tried again.", FalconFailureKind.Server)]
+    [InlineData(HttpStatusCode.BadGateway, "Falcon had a problem on its side (HTTP 502); it is tried again.", FalconFailureKind.Server)]
+    [InlineData(HttpStatusCode.Unauthorized, "Falcon refused the API client: check the client ID and secret (HTTP 401).", FalconFailureKind.Auth)]
+    [InlineData(HttpStatusCode.BadRequest, "Falcon refused the API client: check the client ID and secret (HTTP 400).", FalconFailureKind.Auth)]
+    [InlineData(HttpStatusCode.Forbidden, "Falcon refused the API client: check the client ID and secret (HTTP 403).", FalconFailureKind.Permission)]
+    [InlineData(HttpStatusCode.NotFound, "Falcon did not accept the request (HTTP 404).", FalconFailureKind.Other)]
+    [InlineData(HttpStatusCode.TooManyRequests, "Falcon rate-limited the request (HTTP 429).", FalconFailureKind.RateLimit)]
+    public async Task TheMessageAndKindFollowTheStatus_AndOnlyAuthCodesKeepTheCallersHint(HttpStatusCode code, string message, FalconFailureKind kind)
+    {
+        var http = new FakeHttp(_ => Json("{}", code));
+
+        var ex = await Assert.ThrowsAsync<FalconConnectionException>(() => Provider(http).GetCustomerIdAsync(default));
+
+        Assert.Equal(message, ex.Message);
+        Assert.Equal(kind, ex.Kind);
+    }
+
+    [Fact]
+    public async Task TheOtherKinds_AreNetworkRedirectAndOther()
+    {
+        var moved = new FakeHttp(_ => Redirect(HttpStatusCode.PermanentRedirect, null));
+        Assert.Equal(FalconFailureKind.Redirect, (await Assert.ThrowsAsync<FalconConnectionException>(() => Provider(moved).GetCustomerIdAsync(default))).Kind);
+
+        var notJson = new FakeHttp(_ => Json("not json"));
+        Assert.Equal(FalconFailureKind.Other, (await Assert.ThrowsAsync<FalconConnectionException>(() => Provider(notJson).GetCustomerIdAsync(default))).Kind);
+
+        var down = new FakeHttp(_ => throw new HttpRequestException(HttpRequestError.ConnectionError));
+        Assert.Equal(FalconFailureKind.Network, (await Assert.ThrowsAsync<FalconConnectionException>(() => Provider(down).GetCustomerIdAsync(default))).Kind);
+    }
 }
