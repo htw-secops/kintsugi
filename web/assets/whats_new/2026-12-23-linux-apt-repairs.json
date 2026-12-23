@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "improved",
+      "text": "With the next Linux agent, a Linux device repairs a broken apt source or an expired vendor key itself, so one bad repository no longer stops every update on it. Only the sources and keys on a signed list are touched, and each key must match a fingerprint pinned in that list. Each repair shows on the device's Activity timeline, and a failing source that is not on the list is reported and left alone."
+    }
+  ]
+}

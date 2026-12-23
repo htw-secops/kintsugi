@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "improved",
+      "text": "With the next Linux agent, a Linux device reports the kernel it is running, and an old kernel package that is installed but not running no longer counts as an open known-exploited vulnerability. Debian devices still count every kernel, because their packages do not name the one running. After a successful update with no restart waiting, a desktop also removes old kernels and their module packages, keeping the running one, the newest and one fallback."
+    }
+  ]
+}

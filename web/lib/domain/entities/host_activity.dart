@@ -42,7 +42,11 @@ enum HostEventKind {
   bitLockerKeyRotated,
 
   /// A step of the CrowdStrike repair route (IP-1342). The detail says which step.
-  falconRepairRoute;
+  falconRepairRoute,
+
+  /// The Linux agent repaired a known-bad apt source or refreshed a vendor key (IP-1340), or found one it will not touch.
+  /// The subject says which and the detail the first error line. Appended, as `HostEventKind` is on the server.
+  aptRepair;
 
   /// The filter tab it falls under.
   HostEventGroup get group => switch (this) {
@@ -50,7 +54,8 @@ enum HostEventKind {
         HostEventKind.unexpectedShutdown ||
         HostEventKind.hardwareErrorFatal ||
         HostEventKind.hardwareErrorCorrected ||
-        HostEventKind.diskCleanup =>
+        HostEventKind.diskCleanup ||
+        HostEventKind.aptRepair =>
           HostEventGroup.health,
         HostEventKind.applicationPatched || HostEventKind.operatingSystemPatched => HostEventGroup.patched,
         _ => HostEventGroup.adminActions,
@@ -126,6 +131,7 @@ class HostEvent extends Equatable {
       HostEventKind.bitLockerKeyRevealed => 'BitLocker recovery key revealed',
       HostEventKind.bitLockerKeyRotated => 'Revealed BitLocker recovery key replaced',
       HostEventKind.falconRepairRoute => 'CrowdStrike repair route',
+      HostEventKind.aptRepair => subject.isEmpty ? 'apt repair' : subject,
     };
   }
 
