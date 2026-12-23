@@ -383,17 +383,31 @@ pub(crate) fn function_body<'a>(source: &'a str, signature: &str) -> &'a str {
 /// Runs `command` with its output captured, polls for it to finish and kills it at the deadline. Both
 /// pipes are drained on threads while it runs, so a script that prints more than a pipe holds cannot
 /// stall waiting for a reader.
-pub(crate) fn run_within(mut command: Command, budget: std::time::Duration) -> Result<std::process::Output> {
+pub(crate) fn run_within(command: Command, budget: std::time::Duration) -> Result<std::process::Output> {
+    run_within_with(command, budget, false)
+}
+
+/// [`run_powershell_within`] in a Job Object (IP-1336): the timeout ends everything the script started, and so does its
+/// return. **Only for a script that starts no servicing work**: repair install (SetupHost), DISM, wusa and the disk
+/// clean-up's DISM are meant to carry on after their script ends, and a job would kill them (see "Watchdog" in CLAUDE.md).
+pub(crate) fn run_powershell_within_job(script: &str, budget: std::time::Duration) -> Result<std::process::Output> {
+    let mut command = Command::new(POWERSHELL);
+    command.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script]);
+    run_within_with(command, budget, true)
+}
+
+fn run_within_with(mut command: Command, budget: std::time::Duration, in_job: bool) -> Result<std::process::Output> {
     use std::io::Read;
     use std::process::Stdio;
     use std::time::Instant;
 
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .context("failed to run powershell")?;
+    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    // Only when asked (IP-1336): a job kills what the script left running, which servicing work relies on surviving.
+    let (mut child, job) = if in_job {
+        crate::job::spawn_in_job(&mut command).context("failed to run powershell")?
+    } else {
+        (command.spawn().context("failed to run powershell")?, None)
+    };
     let mut stdout = child.stdout.take().context("no stdout pipe")?;
     let mut stderr = child.stderr.take().context("no stderr pipe")?;
     let out = std::thread::spawn(move || {
@@ -413,6 +427,7 @@ pub(crate) fn run_within(mut command: Command, budget: std::time::Duration) -> R
             break status;
         }
         if Instant::now() >= deadline {
+            crate::job::kill_job(&job);
             let _ = child.kill();
             let _ = child.wait();
             // The pipes close with the process, so the readers end.
@@ -423,6 +438,8 @@ pub(crate) fn run_within(mut command: Command, budget: std::time::Duration) -> R
         std::thread::sleep(std::time::Duration::from_millis(50));
     };
 
+    // Before the readers are joined: anything the script left holding a pipe would otherwise keep them waiting.
+    drop(job);
     Ok(std::process::Output { status, stdout: out.join().unwrap_or_default(), stderr: err.join().unwrap_or_default() })
 }
 

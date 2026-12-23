@@ -126,7 +126,7 @@ Show 'P_PauseFeatureUpdates' $p.PauseFeatureUpdates
 /// Reads the servicing state. Only the PowerShell call can fail; missing registry values never do.
 /// `scan` is the result of this check-in's own update search, when it ran (see `os_update::check`).
 pub fn collect(scan: Option<&crate::os_update::OsUpdateStatus>) -> Result<UpdateState> {
-    let output = crate::os_update::run_powershell_within(STATE_SCRIPT, std::time::Duration::from_secs(15))?;
+    let output = crate::os_update::run_powershell_within_job(STATE_SCRIPT, std::time::Duration::from_secs(15))?;
     if !output.status.success() {
         bail!(
             "reading the Windows servicing state exited with {}: {}",

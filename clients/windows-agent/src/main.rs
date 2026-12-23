@@ -88,8 +88,10 @@ mod update_history;
 mod update_notice;
 mod update_repair;
 mod update_state;
+mod job;
 mod upgrade;
 mod wifi;
+mod watchdog;
 mod win32;
 mod windows_update_policy;
 

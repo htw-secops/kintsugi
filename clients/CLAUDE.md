@@ -667,7 +667,7 @@ before the output is logged, put into an error, returned, or uploaded to Failed 
 log also reaches journald and so log collections. `ScriptSecret`'s `Debug` is hand-written so a
 `{status:?}` cannot print one.
 
-**An action script is killed at `ACTION_TIMEOUT` (90 minutes); an upgrade still has no bound.**
+**An action script is killed at `ACTION_TIMEOUT` (90 minutes); an upgrade still has no bound.** *Windows, IP-1336: an action script runs in a Job Object, so the timeout ends everything it started, and **anything an action leaves running (`Start-Process` without `-Wait`, a detached helper) is killed when the script returns**. Write an action to finish its own work before it exits.*
 Without one, a hung installer stops the check-in for good, and `self_update` with it — the only way a
 fix could arrive. `run_bounded` spawns and polls `try_wait` (no new crate) and kills the whole tree:
 a process group and `kill(-pgid)` on macOS and Linux, `taskkill /T /F` on Windows, because what hangs
