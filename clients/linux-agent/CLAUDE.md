@@ -304,7 +304,7 @@ Shane's "both" (22 Dec):
 
 A Linux desktop restarts itself into a new kernel on the same split as Windows (IP-1331 part G). Fixed in code: no server setting,
 no server change, no DTO. Servers never restart this way; they keep `server_patch`. The push session chose "Linux follows Windows"
-on 23 Dec under Shane's delegation and told him; he can overrule it.
+on 23 Dec under the owner's delegation and told him; he can overrule it.
 
 - **Urgent** (the restart has been needed for 7 days or more): `restart_at` = now + 1 h. Notices at T-60 ("Updates are installed...
   at HH:MM"), T-30 and T-5; the root orders `shutdown -r +5 "..."` at T-5; restart at T.
@@ -317,7 +317,15 @@ on 23 Dec under Shane's delegation and told him; he can overrule it.
   would make a fresh kernel look weeks old. A device that was already waiting when this agent arrived therefore starts regular.
 - **A missed schedule** (`restart_at` passed by more than 5 minutes: the device was off or asleep) is replaced by `restart_at` =
   now + 1 h, urgent, anchor kept: no restart without the hour's notice. A regular schedule that turns urgent while open is left alone.
-- **Nobody signed in** (no live per-user heartbeat) when a schedule is written or comes due: `shutdown -r now`, in both.
+- **Nobody signed in** (no live per-user heartbeat, and no live x11 or wayland session in `/run/systemd/sessions`): the schedule is
+  due at once and the next tick orders `shutdown -r now`, in both. **Every order**, this one included, first waits for the package
+  manager (dpkg/apt, dnf, yum, rpm or PackageKit running or locked: put back 10 minutes) and for the 30-minute spacing (kept in
+  `restart-history.json`, so a restart that did not boot the new kernel is not repeated every few minutes).
+- **Waking or booting inside the last hour**: the root remembers its last tick. A gap of more than 5 minutes (or a fresh start) with
+  `now >= restart_at - 1 h` and somebody signed in counts as missed: `restart_at` = now + 1 h, urgent, anchor kept.
+- **The anchor is also in `restart-history.json`** (`needed_key`, `needed_since`), so the loop guard, which deletes the schedule file,
+  does not lose it. It is cleared only when the need clears, and replaced when the key changes.
+- **A panic in a tick** is caught and logged each minute; the loop goes on. Only one "Restart now?" question is open at a time.
 - **Who runs it**: `restart_schedule::root_tick`, once a minute in the resident `--remote-control` unit (the hourly timer cannot hit
   "five minutes before"), which is the schedule's only writer; the per-user agent re-reads `restart-schedule.json` (`0644`) each tick and
   shows what is due. A host whose role `server_answer()` cannot say is treated as not restartable.

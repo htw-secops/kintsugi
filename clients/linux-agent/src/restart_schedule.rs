@@ -83,6 +83,13 @@ pub struct History {
     /// The loop failure has been reported for this pending kernel.
     #[serde(default)]
     pub reported: bool,
+    /// The anchor, kept here as well as in the schedule so that deleting the schedule (the loop guard does) does not lose it:
+    /// the key it belongs to (the pending kernel, else the `because` text) and when the need was first seen. Reset only when the
+    /// need clears or the key changes.
+    #[serde(default)]
+    pub needed_key: Option<String>,
+    #[serde(default)]
+    pub needed_since: Option<u64>,
 }
 
 /// What the root half sees at one tick.
@@ -96,9 +103,14 @@ pub struct Inputs<'a> {
     /// What identifies this need: the kernel waiting to be booted when `because` names one, else `because` itself.
     pub pending_kernel: Option<&'a str>,
     pub schedule: Option<&'a Schedule>,
+    /// A fresh per-user heartbeat, or a live graphical session in logind: either means somebody can be warned.
     pub someone_signed_in: bool,
-    pub apt_busy: bool,
+    /// A package manager is running or holds its lock.
+    pub installer_busy: bool,
     pub history: &'a History,
+    /// When the previous root tick ran. `None` (the unit just started, after a boot or an update) or a gap over five minutes
+    /// (the computer slept) means the device was not watching the clock.
+    pub last_tick: Option<u64>,
 }
 
 /// What the root half does about it.
@@ -107,8 +119,10 @@ pub enum Action {
     Nothing,
     /// Write this schedule (a new one, or the old one put back).
     Save(Schedule),
-    /// The need has gone, or this is a server: delete the file.
+    /// The need has gone, or this is a server: delete the file and forget the anchor.
     Delete,
+    /// The loop guard has stopped restarts: delete the file, keep the anchor (the need has not changed).
+    Stop,
     /// `shutdown -r +5` (someone is signed in) or `shutdown -r now` (nobody is).
     Order { immediate: bool },
     /// The loop guard has tripped: report once, and stop ordering.
@@ -120,8 +134,19 @@ pub fn is_looping(history: &History, now: u64, key: Option<&str>) -> bool {
     history.orders.iter().filter(|(at, k)| now.saturating_sub(*at) < LOOP_WINDOW && k.as_deref() == key).count() >= LOOP_LIMIT
 }
 
+/// The anchor for this need: what the history holds for the same key, else the schedule's, else now.
+fn anchor(i: &Inputs) -> u64 {
+    let same_key = |key: &Option<String>| key.as_deref() == i.pending_kernel;
+    if same_key(&i.history.needed_key) {
+        if let Some(since) = i.history.needed_since {
+            return since;
+        }
+    }
+    i.schedule.filter(|s| s.kernel.as_deref() == i.pending_kernel).map_or(i.now, |s| s.needed_since)
+}
+
 /// A new schedule: urgent (an hour) when the need has been waiting 7 days, else regular (8 hours). Nobody signed in means
-/// nobody can be warned, so it is due at once.
+/// nobody can be warned, so it is due at once (and ordered on the next tick, after the same holds as any other order).
 fn new_schedule(i: &Inputs, needed_since: u64, force_urgent: bool) -> Schedule {
     let urgent = force_urgent || i.now.saturating_sub(needed_since) >= URGENT_AFTER;
     let lead = if urgent { NOTICE_LEAD } else { REGULAR_LEAD };
@@ -142,7 +167,7 @@ pub fn decide(i: &Inputs) -> Action {
     }
     match i.restart_required {
         None => return Action::Nothing,
-        Some(false) => return if i.schedule.is_some() { Action::Delete } else { Action::Nothing },
+        Some(false) => return if i.schedule.is_some() || i.history.needed_key.is_some() { Action::Delete } else { Action::Nothing },
         Some(true) => {}
     }
 
@@ -152,10 +177,22 @@ pub fn decide(i: &Inputs) -> Action {
 
     // A schedule for another pending kernel is a different need: the anchor starts again with it.
     let Some(schedule) = i.schedule.filter(|s| s.kernel.as_deref() == i.pending_kernel) else {
-        return if looping { report() } else { Action::Save(new_schedule(i, i.now, false)) };
+        return if looping { report() } else { Action::Save(new_schedule(i, anchor(i), false)) };
     };
 
-    // Not yet time to order.
+    // More than the notice's hour to go: nothing to do yet.
+    if i.now + NOTICE_LEAD < schedule.restart_at {
+        return Action::Nothing;
+    }
+    // An order is under way, or was cancelled: one per 30 minutes, whichever way it was ordered.
+    if last_order(i.history).is_some_and(|at| i.now.saturating_sub(at) < ORDER_SPACING) {
+        return Action::Nothing;
+    }
+    // Woke or booted inside the last hour with somebody signed in: they have not had the hour's notice. Treated as missed.
+    let unwatched = i.last_tick.is_none_or(|t| i.now.saturating_sub(t) > FIVE_MINUTES);
+    if i.someone_signed_in && unwatched {
+        return if looping { report() } else { Action::Save(new_schedule(i, schedule.needed_since, true)) };
+    }
     if i.now + FIVE_MINUTES < schedule.restart_at {
         return Action::Nothing;
     }
@@ -164,14 +201,11 @@ pub fn decide(i: &Inputs) -> Action {
     if i.now > schedule.restart_at + FIVE_MINUTES {
         return if looping { report() } else { Action::Save(new_schedule(i, schedule.needed_since, true)) };
     }
-    // An order is under way, or was cancelled: one per 30 minutes.
-    if last_order(i.history).is_some_and(|at| i.now.saturating_sub(at) < ORDER_SPACING) {
-        return Action::Nothing;
-    }
     if looping {
-        return if i.history.reported { Action::Delete } else { report() };
+        return if i.history.reported { Action::Stop } else { report() };
     }
-    if i.apt_busy {
+    // Every order, `shutdown -r now` for nobody signed in included, waits for the package manager.
+    if i.installer_busy {
         let mut put_back = schedule.clone();
         put_back.restart_at = i.now + FIVE_MINUTES + POSTPONE;
         put_back.waiting = true;
@@ -191,7 +225,7 @@ pub struct RestartNow {
     pub restart_required: Option<bool>,
     pub schedule_exists: bool,
     pub looping: bool,
-    pub apt_busy: bool,
+    pub installer_busy: bool,
 }
 
 pub fn restart_now_check(r: &RestartNow) -> Result<(), &'static str> {
@@ -203,7 +237,7 @@ pub fn restart_now_check(r: &RestartNow) -> Result<(), &'static str> {
         Err("no restart is needed any more")
     } else if r.looping {
         Err("restarts are stopped: the new kernel did not come up after three tries")
-    } else if r.apt_busy {
+    } else if r.installer_busy {
         Err("updates are still installing")
     } else {
         Ok(())
@@ -225,7 +259,8 @@ pub fn reset_if_kernel_changed(history: &History, running_kernel: Option<&str>) 
         same.running_kernel = running_kernel.map(str::to_string).or(same.running_kernel);
         return same;
     }
-    History { running_kernel: running_kernel.map(str::to_string), orders: Vec::new(), reported: false }
+    // The anchor is about the need, not the running kernel: it stays, and clears only with the need (or a new key).
+    History { running_kernel: running_kernel.map(str::to_string), orders: Vec::new(), reported: false, needed_key: history.needed_key.clone(), needed_since: history.needed_since }
 }
 
 /// What identifies a restart need: the pending kernel's release out of `RestartState::because`
@@ -334,6 +369,26 @@ fn write_world_readable(path: &Path, text: &str) -> std::io::Result<()> {
     std::fs::rename(&temporary, path)
 }
 
+// ----- logind: who is signed in -----
+
+/// Whether one `/run/systemd/sessions/<id>` file describes a graphical session that is live: `TYPE=x11` or `TYPE=wayland`, and
+/// `STATE=active` or `online` (not `closing`). A person at the screen whose per-user agent is not running, or whose heartbeat is
+/// stale, still counts as signed in: an immediate `shutdown -r now` would lose their work.
+pub fn logind_session_is_graphical_and_live(text: &str) -> bool {
+    let value = |key: &str| text.lines().find_map(|line| line.strip_prefix(key)).map(str::trim);
+    matches!(value("TYPE="), Some("x11" | "wayland")) && matches!(value("STATE="), Some("active" | "online"))
+}
+
+/// Whether any logind session in `/run/systemd/sessions` is a live graphical one.
+fn graphical_session_exists() -> bool {
+    std::fs::read_dir("/run/systemd/sessions")
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| entry.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit()))
+        .any(|entry| std::fs::read_to_string(entry.path()).is_ok_and(|text| logind_session_is_graphical_and_live(&text)))
+}
+
 // ----- apt busy -----
 
 /// Whether `/proc/locks` shows a lock held on any of `inodes` (the dpkg lock files').
@@ -348,9 +403,13 @@ pub fn locks_include(proc_locks: &str, inodes: &[u64]) -> bool {
     })
 }
 
-/// Process names (`/proc/<pid>/comm`, cut to 15 characters) that mean software is being installed.
+/// Process names (`/proc/<pid>/comm`, cut to 15 characters) that mean software is being installed: apt and dpkg, and dnf, yum, rpm
+/// and PackageKit on the hosts `restart_state()` also answers for.
 pub fn is_installer_process(comm: &str) -> bool {
-    matches!(comm.trim(), "apt" | "apt-get" | "aptitude" | "dpkg" | "unattended-upgr" | "apt.systemd.dai" | "apt-check")
+    matches!(
+        comm.trim(),
+        "apt" | "apt-get" | "aptitude" | "dpkg" | "unattended-upgr" | "apt.systemd.dai" | "apt-check" | "dnf" | "dnf5" | "yum" | "rpm" | "packagekitd"
+    )
 }
 
 // ----- the root half's side effects -----
@@ -360,9 +419,9 @@ mod system {
     use super::*;
     use std::os::unix::fs::MetadataExt;
 
-    /// The dpkg lock is held, or an apt, dpkg or unattended-upgrades process is running.
-    pub fn apt_busy() -> bool {
-        let inodes: Vec<u64> = ["/var/lib/dpkg/lock-frontend", "/var/lib/dpkg/lock", "/var/lib/apt/lists/lock"]
+    /// A package manager's lock is held, or one of its processes is running (see [`is_installer_process`]).
+    pub fn installer_busy() -> bool {
+        let inodes: Vec<u64> = ["/var/lib/dpkg/lock-frontend", "/var/lib/dpkg/lock", "/var/lib/apt/lists/lock", "/var/lib/rpm/.rpm.lock"]
             .iter()
             .filter_map(|path| std::fs::metadata(path).ok().map(|m| m.ino()))
             .collect();
@@ -380,13 +439,14 @@ mod system {
 
 #[cfg(not(target_os = "linux"))]
 mod system {
-    pub fn apt_busy() -> bool {
+    pub fn installer_busy() -> bool {
         false
     }
 }
 
-/// One tick of the root half. Every side effect is here; every decision is in [`decide`].
-pub fn root_tick() {
+/// One tick of the root half. Every side effect is here; every decision is in [`decide`]. `last_tick` is when the previous tick
+/// ran (`None` at start-up).
+pub fn root_tick(last_tick: Option<u64>) {
     use crate::{config, logging, os_update, queue, schedule, system_info};
 
     let schedule_path = config::restart_schedule_path();
@@ -398,14 +458,18 @@ pub fn root_tick() {
     // decide on, so a desktop with no restart pending runs no `systemctl` once a minute.
     let state = os_update::restart_state();
     let required = state.as_ref().map(|s| s.required);
+    let running = std::fs::read_to_string("/proc/sys/kernel/osrelease").ok().map(|s| s.trim().to_string());
+    let history = reset_if_kernel_changed(&load_history(&history_path), running.as_deref());
     if current.is_none() && required != Some(true) {
+        // The need has gone with no schedule left (the loop guard removed it): the anchor goes now.
+        if required == Some(false) && history.needed_key.is_some() {
+            let _ = save_history(&history_path, &History { needed_key: None, needed_since: None, ..history });
+        }
         return;
     }
     // Restarting is not for a host that cannot say it is a desktop: no answer is no restart, and no change to the schedule.
     let Some(is_server) = system_info::server_answer() else { return };
 
-    let running = std::fs::read_to_string("/proc/sys/kernel/osrelease").ok().map(|s| s.trim().to_string());
-    let history = reset_if_kernel_changed(&load_history(&history_path), running.as_deref());
     let because = state.as_ref().and_then(|s| s.because.clone());
     let pending = pending_kernel(because.as_deref());
 
@@ -416,9 +480,10 @@ pub fn root_tick() {
         because: because.as_deref(),
         pending_kernel: pending.as_deref(),
         schedule: current.as_ref(),
-        someone_signed_in: queue::live_ui_agent(&config::queue_dir(), queue::HEARTBEAT_MAX_AGE).is_some(),
-        apt_busy: system::apt_busy(),
+        someone_signed_in: queue::live_ui_agent(&config::queue_dir(), queue::HEARTBEAT_MAX_AGE).is_some() || graphical_session_exists(),
+        installer_busy: system::installer_busy(),
         history: &history,
+        last_tick,
     };
     let action = decide(&inputs);
     let mut history = history.clone();
@@ -428,7 +493,13 @@ pub fn root_tick() {
         Action::Nothing => {}
         Action::Delete => {
             let _ = std::fs::remove_file(&schedule_path);
+            history.needed_key = None;
+            history.needed_since = None;
             logging::info("restart schedule: no longer needed, removed");
+        }
+        Action::Stop => {
+            let _ = std::fs::remove_file(&schedule_path);
+            logging::info("restart schedule: removed, restarts are stopped by the loop guard");
         }
         Action::Save(next) => {
             logging::info(&format!(
@@ -441,10 +512,9 @@ pub fn root_tick() {
                 logging::warn(&format!("could not write the restart schedule: {err}"));
                 return;
             }
-            // A schedule due now (nobody signed in) is ordered on this tick, not the next.
-            if next.restart_at <= now + FIVE_MINUTES {
-                order(&history_path, &mut history, &next, now, running.as_deref(), !inputs.someone_signed_in);
-            }
+            history.needed_key = next.kernel.clone();
+            history.needed_since = Some(next.needed_since);
+            // A schedule due now (nobody signed in) is ordered by the next tick, which applies the same holds as any other.
         }
         Action::Order { immediate } => {
             if let Some(current) = current.as_ref() {
@@ -511,7 +581,7 @@ pub fn restart_now() -> anyhow::Result<String> {
         restart_required: state.as_ref().map(|s| s.required),
         schedule_exists: current.is_some(),
         looping: is_looping(&history, now, key.as_deref()),
-        apt_busy: system::apt_busy(),
+        installer_busy: system::installer_busy(),
     };
     if let Err(why) = restart_now_check(&check) {
         logging::info(&format!("Restart now refused: {why}"));
@@ -543,10 +613,18 @@ fn report_loop(message: &str) {
     logging::info("restart loop reported to the server");
 }
 
-/// The resident root unit's thread: a tick every minute, for ever.
+/// The resident root unit's thread: a tick every minute, for ever. A panic in a tick is caught and logged, and the loop goes
+/// on: without it restarts would stop silently until the unit restarted.
 pub fn run_root_loop() {
+    let mut last_tick: Option<u64> = None;
     loop {
-        root_tick();
+        let started = crate::schedule::now_epoch();
+        let previous = last_tick;
+        if let Err(panic) = std::panic::catch_unwind(|| root_tick(previous)) {
+            let what = panic.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| panic.downcast_ref::<String>().cloned()).unwrap_or_default();
+            crate::logging::error(&format!("the restart schedule tick panicked and will run again next minute: {what}"));
+        }
+        last_tick = Some(started);
         std::thread::sleep(std::time::Duration::from_secs(60));
     }
 }
@@ -572,10 +650,11 @@ mod tests {
         schedule: Option<Schedule>,
         now: u64,
         key: Option<&'static str>,
+        last_tick: Option<u64>,
     }
 
     fn base() -> Case {
-        Case { is_server: false, required: Some(true), signed_in: true, busy: false, history: History::default(), schedule: None, now: NOW, key: Some(KERNEL) }
+        Case { is_server: false, required: Some(true), signed_in: true, busy: false, history: History::default(), schedule: None, now: NOW, key: Some(KERNEL), last_tick: Some(NOW - 60) }
     }
 
     fn run(case: &Case) -> Action {
@@ -587,8 +666,9 @@ mod tests {
             pending_kernel: case.key,
             schedule: case.schedule.as_ref(),
             someone_signed_in: case.signed_in,
-            apt_busy: case.busy,
+            installer_busy: case.busy,
             history: &case.history,
+            last_tick: case.last_tick,
         })
     }
 
@@ -598,7 +678,7 @@ mod tests {
     }
 
     fn ordered(times: &[u64], key: &str) -> History {
-        History { running_kernel: Some("6.8.0-40-generic".into()), orders: times.iter().map(|t| (*t, Some(key.to_string()))).collect(), reported: false }
+        History { running_kernel: Some("6.8.0-40-generic".into()), orders: times.iter().map(|t| (*t, Some(key.to_string()))).collect(), ..History::default() }
     }
 
     // ----- the two schedules -----
@@ -624,8 +704,9 @@ mod tests {
                 pending_kernel: Some(KERNEL),
                 schedule: None,
                 someone_signed_in: true,
-                apt_busy: false,
+                installer_busy: false,
                 history: &History::default(),
+                last_tick: Some(NOW),
             };
             new_schedule(&inputs, needed_since, false)
         };
@@ -677,6 +758,83 @@ mod tests {
         assert_eq!(other.kernel.as_deref(), Some("6.8.0-60-generic"));
     }
 
+    // ----- review round: holds, wake gaps, the anchor, logind -----
+
+    #[test]
+    fn nobody_signed_in_still_waits_for_the_package_manager() {
+        let due = Case { signed_in: false, busy: true, schedule: Some(schedule(NOW)), ..base() };
+        let put_back = saved(run(&due));
+        assert!(put_back.waiting);
+        assert_eq!(put_back.restart_at, NOW + 300 + 600, "put back ten minutes, not `shutdown -r now` under a running dpkg");
+    }
+
+    #[test]
+    fn nobody_signed_in_still_keeps_thirty_minutes_between_orders() {
+        let due = Case { signed_in: false, history: ordered(&[NOW - 360], KERNEL), schedule: Some(schedule(NOW - 360)), ..base() };
+        assert_eq!(run(&due), Action::Nothing, "a restart that did not boot the new kernel is not repeated every six minutes");
+        let later = Case { signed_in: false, history: ordered(&[NOW - 1800], KERNEL), schedule: Some(schedule(NOW)), ..base() };
+        assert_eq!(run(&later), Action::Order { immediate: true });
+    }
+
+    #[test]
+    fn a_new_schedule_for_nobody_is_written_not_ordered_in_the_same_tick() {
+        assert!(matches!(run(&Case { signed_in: false, busy: true, ..base() }), Action::Save(_)));
+    }
+
+    #[test]
+    fn waking_inside_the_last_hour_gets_the_hours_notice() {
+        let mut open = regular(NOW + 1800);
+        open.needed_since = NOW - 3 * DAY;
+        let woke = Case { last_tick: Some(NOW - 3 * 3600), schedule: Some(open.clone()), ..base() };
+        let again = saved(run(&woke));
+        assert_eq!(again.restart_at, NOW + 3600);
+        assert!(again.urgent);
+        assert_eq!(again.needed_since, NOW - 3 * DAY, "the anchor is kept");
+        // Booted (no previous tick): the same.
+        assert!(matches!(run(&Case { last_tick: None, schedule: Some(open.clone()), ..base() }), Action::Save(_)));
+        // A gap of exactly five minutes is not a gap; nobody signed in is not warned either; and more than an hour away is left alone.
+        assert_eq!(run(&Case { last_tick: Some(NOW - 300), schedule: Some(open.clone()), ..base() }), Action::Nothing);
+        assert!(!matches!(run(&Case { last_tick: Some(NOW - 3 * 3600), signed_in: false, schedule: Some(open), ..base() }), Action::Save(Schedule { urgent: true, .. })));
+        assert_eq!(run(&Case { last_tick: None, schedule: Some(regular(NOW + 2 * 3600)), ..base() }), Action::Nothing);
+    }
+
+    #[test]
+    fn the_loop_guard_keeps_the_anchor_and_a_schedule_after_it_lifts_starts_from_it() {
+        let mut kept = ordered(&[NOW - 7200, NOW - 5400, NOW - 3600], KERNEL);
+        kept.needed_key = Some(KERNEL.into());
+        kept.needed_since = Some(NOW - 8 * DAY);
+        // Stopping removes only the file.
+        let stopped = Case { history: History { reported: true, ..kept.clone() }, schedule: Some(schedule(NOW)), ..base() };
+        assert_eq!(run(&stopped), Action::Stop);
+        // A day on, the guard has lifted: the new schedule is urgent from the old anchor, not regular from now.
+        let lifted = Case { now: NOW + LOOP_WINDOW + 1, history: kept.clone(), last_tick: Some(NOW + LOOP_WINDOW - 59), ..base() };
+        let new = saved(run(&lifted));
+        assert_eq!(new.needed_since, NOW - 8 * DAY);
+        assert!(new.urgent);
+        // Another kernel starts again; a need that cleared forgets it.
+        assert_eq!(saved(run(&Case { key: Some("6.8.0-60-generic"), history: kept.clone(), ..base() })).needed_since, NOW);
+        assert_eq!(run(&Case { required: Some(false), history: kept, ..base() }), Action::Delete, "the anchor goes with the need");
+    }
+
+    #[test]
+    fn a_reset_for_a_new_running_kernel_keeps_the_anchor() {
+        let history = History { running_kernel: Some("a".into()), needed_key: Some("k".into()), needed_since: Some(5), ..History::default() };
+        let next = reset_if_kernel_changed(&history, Some("b"));
+        assert_eq!((next.needed_key.as_deref(), next.needed_since), (Some("k"), Some(5)));
+    }
+
+    #[test]
+    fn a_live_graphical_logind_session_counts_as_signed_in() {
+        let live = "# This is private data.\nUID=1000\nUSER=sam\nSTATE=active\nTYPE=wayland\nCLASS=user\n";
+        assert!(logind_session_is_graphical_and_live(live));
+        assert!(logind_session_is_graphical_and_live("STATE=online\nTYPE=x11\n"));
+        assert!(!logind_session_is_graphical_and_live("STATE=closing\nTYPE=x11\n"), "closing is on its way out");
+        assert!(!logind_session_is_graphical_and_live("STATE=active\nTYPE=tty\n"), "a text login is nobody at the screen");
+        assert!(!logind_session_is_graphical_and_live("STATE=active\nTYPE=unspecified\n"));
+        assert!(!logind_session_is_graphical_and_live("STATE=active\n"));
+        assert!(!logind_session_is_graphical_and_live(""));
+    }
+
     // ----- the tail, holds and the guard -----
 
     #[test]
@@ -723,7 +881,7 @@ mod tests {
         assert_eq!(run(&Case { history: history.clone(), ..base() }), Action::ReportLoop { kernel: KERNEL.into() });
         let reported = History { reported: true, ..history };
         assert_eq!(run(&Case { history: reported.clone(), ..base() }), Action::Nothing, "reported once, then quiet");
-        assert_eq!(run(&Case { history: reported, schedule: Some(schedule(NOW)), ..base() }), Action::Delete);
+        assert_eq!(run(&Case { history: reported, schedule: Some(schedule(NOW)), ..base() }), Action::Stop, "the file goes, the anchor stays");
     }
 
     #[test]
@@ -735,7 +893,7 @@ mod tests {
 
     #[test]
     fn a_new_running_kernel_clears_the_history() {
-        let history = History { running_kernel: Some("6.8.0-40-generic".into()), orders: vec![(NOW, None)], reported: true };
+        let history = History { running_kernel: Some("6.8.0-40-generic".into()), orders: vec![(NOW, None)], reported: true, ..History::default() };
         assert_eq!(reset_if_kernel_changed(&history, Some("6.8.0-40-generic")), history);
         let cleared = reset_if_kernel_changed(&history, Some("6.8.0-52-generic"));
         assert!(cleared.orders.is_empty() && !cleared.reported);
@@ -743,7 +901,7 @@ mod tests {
 
     #[test]
     fn recording_an_order_keeps_a_day_of_them() {
-        let history = History { running_kernel: Some("a".into()), orders: vec![(NOW - 100_000, None)], reported: false };
+        let history = History { running_kernel: Some("a".into()), orders: vec![(NOW - 100_000, None)], ..History::default() };
         let next = record_order(&history, NOW, Some("k"), Some("a"));
         assert_eq!(next.orders, vec![(NOW, Some("k".to_string()))]);
     }
@@ -759,7 +917,7 @@ mod tests {
     // ----- Restart now -----
 
     fn fine() -> RestartNow {
-        RestartNow { is_server: false, restart_required: Some(true), schedule_exists: true, looping: false, apt_busy: false }
+        RestartNow { is_server: false, restart_required: Some(true), schedule_exists: true, looping: false, installer_busy: false }
     }
 
     #[test]
@@ -774,7 +932,7 @@ mod tests {
     #[test]
     fn restart_now_is_refused_under_the_loop_guard_and_while_apt_is_busy() {
         assert!(restart_now_check(&RestartNow { looping: true, ..fine() }).unwrap_err().contains("stopped"));
-        assert!(restart_now_check(&RestartNow { apt_busy: true, ..fine() }).unwrap_err().contains("installing"));
+        assert!(restart_now_check(&RestartNow { installer_busy: true, ..fine() }).unwrap_err().contains("installing"));
     }
 
     #[test]
@@ -873,7 +1031,7 @@ mod tests {
 
     #[test]
     fn installer_processes_are_recognised() {
-        for name in ["apt-get\n", "dpkg\n", "unattended-upgr\n", "apt\n"] {
+        for name in ["apt-get\n", "dpkg\n", "unattended-upgr\n", "apt\n", "dnf\n", "yum\n", "rpm\n", "packagekitd\n"] {
             assert!(is_installer_process(name), "{name}");
         }
         assert!(!is_installer_process("kintsugi-agent\n"));
