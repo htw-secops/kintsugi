@@ -2,7 +2,7 @@
   "changes": [
     {
       "kind": "new",
-      "text": "The Hosts page has a Snipe-IT column showing each device's status label from Snipe-IT (Ready to Deploy, Retired and so on). A device Snipe-IT does not have shows Not in Snipe-IT, and clicking a status opens the asset in Snipe-IT."
+      "text": "The Hosts page has a Snipe-IT column showing each device's status label from Snipe-IT (Ready to Deploy, Retired and so on). A device Snipe-IT does not have shows Not in Snipe-IT, and clicking a status opens the asset in Snipe-IT. Servers show nothing there, since Snipe-IT does not hold them."
     },
     {
       "kind": "improved",
