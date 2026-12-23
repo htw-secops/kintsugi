@@ -66,8 +66,12 @@ public record HostDto(
     HostRole Role = HostRole.EndUserDevice,
     string? CrowdStrike = null,
     string? CrowdStrikeReason = null,
-    HostSnipeDto? Snipe = null)
+    HostSnipeDto? Snipe = null,
+    string? Membership = null)
 {
+    // Membership (IP-1343): inUse, stockReady, stockRetiring or unknown (FleetMembershipRules.Word); null before the first Snipe-IT sync, read as in use.
+    // The Hosts tiles and Patch Health leave stockRetiring out of their figures (web/lib/presentation/patch_health/patch_health_model.dart).
+
     // IP-1130. The five patching fields below are nullable and left out of the JSON when null, so the check-in answer can
     // drop them (CreateHostCommandHandler.ForAgent sets all five to null): an agent reads its word on patching from the
     // top-level serverPatching, never from here, and an end-user device's answer stays as it was before IP-1130.

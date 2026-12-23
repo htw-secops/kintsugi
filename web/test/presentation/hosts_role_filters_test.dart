@@ -45,6 +45,18 @@ class _Hosts implements HostRepository {
 }
 
 void main() {
+  test('the Hosts tiles leave out IT stock waiting for a wipe or disposal, but the list still shows it (IP-1343)', () {
+    final stock = hostFromJson({
+      'id': 'wipe', 'hostname': 'wipe-01', 'serialNumber': 'X1', 'status': 1, 'operatingSystem': 'Windows 11 Pro',
+      'health': 'Problem', 'membership': 'stockRetiring',
+    });
+    final state = const HostsState(hosts: []).copyWith(hosts: [..._fleet, stock]);
+
+    expect(_names(state.visibleHosts), ['desktop-01', 'laptop-01', 'wipe-01']);
+    expect(state.countIn(HostHealthState.problem), 1);
+    expect(state.withoutPlace, 2); // laptop-01 and desktop-01 lack a department or location; wipe-01 would be a third
+  });
+
   group('within the End-user devices side', () {
     const state = HostsState(hosts: []);
     final side = state.copyWith(hosts: _fleet);

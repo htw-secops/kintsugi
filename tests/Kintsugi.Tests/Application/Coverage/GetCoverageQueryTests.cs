@@ -66,6 +66,31 @@ public class GetCoverageQueryTests
     }
 
     [Fact]
+    public async Task OnlineInCrowdStrikeSilentInKintsugi_IsAHostCrowdStrikeSawADayOrMoreAfterItLastCheckedIn()
+    {
+        var dead = AHost("PC-0001", "SERIAL0001");
+        var fine = AHost("PC-0002", "SERIAL0002");
+        var offBoth = AHost("PC-0003", "SERIAL0003");
+        var edge = AHost("PC-0004", "SERIAL0004");
+        _hosts.AddRange([dead, fine, offBoth, edge]);
+        void Seen(Host h, DateTimeOffset at) => typeof(Host).GetProperty(nameof(Host.LastSeenUtc))!.SetValue(h, at);
+        Seen(dead, Now.AddDays(-3)); Seen(fine, Now.AddMinutes(-5)); Seen(offBoth, Now.AddDays(-9)); Seen(edge, Now.AddHours(-24));
+        _devices.AddRange(
+        [
+            ADevice("aid-1", "PC-0001", "SERIAL0001", Now.AddMinutes(-20)),
+            ADevice("aid-2", "PC-0002", "SERIAL0002", Now.AddMinutes(-20)),
+            ADevice("aid-3", "PC-0003", "SERIAL0003", Now.AddDays(-8)),
+            ADevice("aid-4", "PC-0004", "SERIAL0004", Now.AddMinutes(-30)),
+        ]);
+
+        var coverage = await Run();
+
+        Assert.Equal(["PC-0001"], coverage.OnlineInCrowdStrikeSilentInKintsugi!.Items.Select(h => h.Hostname));
+        Assert.Equal("deadAgent", coverage.OnlineInCrowdStrikeSilentInKintsugi.Items[0].Word);
+        Assert.Contains("the agent isn't reaching the server", coverage.OnlineInCrowdStrikeSilentInKintsugi.Items[0].Reason);
+    }
+
+    [Fact]
     public async Task InKintsugiNotCrowdStrike_IsTheHostsWhoseWordIsNotInCrowdStrikeOrNotSeen()
     {
         var missing = AHost("PC-0001", "SERIAL0001");

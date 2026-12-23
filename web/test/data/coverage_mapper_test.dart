@@ -32,6 +32,27 @@ void main() {
     expect(snipe.pulledUtc!.toUtc(), DateTime.utc(2026, 12, 22, 1));
   });
 
+  test('reads HostDto.membership, and an older server reads as in use (IP-1343)', () {
+    expect(hostFromJson({'id': 'a', 'membership': 'stockRetiring'}).isRetiringStock, isTrue);
+    expect(hostFromJson({'id': 'a', 'membership': 'stockReady'}).isRetiringStock, isFalse);
+    expect(hostFromJson({'id': 'a'}).membership, 'inUse');
+  });
+
+  test('reads the sixth Coverage list, and the Autonomy stock row (IP-1343)', () {
+    final c = fleetCoverageFromJson({
+      'crowdStrikeAvailable': true,
+      'onlineInCrowdStrikeSilentInKintsugi': {
+        'count': 1,
+        'truncated': false,
+        'items': [
+          {'hostId': 'h', 'hostname': 'PC-0004', 'serial': 'SERIAL0004', 'word': 'deadAgent', 'reason': 'why'},
+        ],
+      },
+    });
+    expect(c.onlineInCrowdStrikeSilentInKintsugi.items.single.word, 'deadAgent');
+    expect(fleetCoverageFromJson(const {}).onlineInCrowdStrikeSilentInKintsugi.count, 0);
+  });
+
   test('an older server sends none of them, which reads as null, never as a problem', () {
     final host = hostFromJson({'id': 'a'});
     expect(host.crowdStrike, isNull);
