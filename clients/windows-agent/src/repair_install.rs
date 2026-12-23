@@ -129,6 +129,10 @@ struct State {
     /// a second CSBoot rollback is final.
     #[serde(default)]
     boot_driver_rule_retry: bool,
+    /// Whether the one retry for a rollback with a setup result code and no driver named has been given
+    /// ([`State::give_back_setup_code_once`], IP-1334). Stays true: a second such rollback is final.
+    #[serde(default)]
+    setup_code_retry: bool,
     /// Goes in a row whose copy or dismount failed (the script's exit 3); [`MAX_COPY_FAILURES`] of them stop the retries.
     #[serde(default)]
     copy_failures: u32,
@@ -375,7 +379,8 @@ impl State {
         // Saved only when something changed, so an ordinary read writes nothing.
         let unexplained = state.give_back_unexplained(now_epoch());
         let csboot = state.give_back_csboot_rollback();
-        if unexplained || csboot {
+        let setup_code = state.give_back_setup_code_once(now_epoch());
+        if unexplained || csboot || setup_code {
             state.save();
         }
         state
@@ -461,6 +466,31 @@ impl State {
             "the in-place repair install is tried again with the same ISO: it rolled back on CrowdStrike's boot driver, which this agent now carries into the new Windows"
                 .into(),
         );
+        true
+    }
+
+    /// A repair install that rolled back with a setup result code (`0xC1900101-0x20017` and kin) and **no driver named** is tried
+    /// once more with the same ISO after [`SETUP_CODE_RETRY_SECS`] (IP-1334). Four PCs rolled back that way and every second try
+    /// with the same media worked; `has_named_cause` counts "setup result 0x" as a named cause, so neither the unexplained
+    /// give-back (7 days, unnamed only) nor the CSBoot one ever retried it. Once only (`setup_code_retry`, which stays true):
+    /// a second such rollback is final, and `rollback_note` says so. A rollback naming CSBoot.sys (or any driver setup could
+    /// not copy or that is missing from the new Windows) keeps its own rule, and a refused medium (`retried` holds it, and its
+    /// reason has no "setup result 0x") or an upgrade's is never given back. True when the state changed and should be saved.
+    fn give_back_setup_code_once(&mut self, now: u64) -> bool {
+        if self.setup_code_retry || self.purpose != Purpose::Repair {
+            return false;
+        }
+        let Some(last) = self.tried.last().cloned() else { return false };
+        let (Some(because), Some(tried_at)) = (self.tried_because.as_deref(), self.tried_at) else { return false };
+        if !is_setup_code_rollback(because) || now.saturating_sub(tried_at) < SETUP_CODE_RETRY_SECS {
+            return false;
+        }
+        crate::logging::info(&format!("the in-place repair install rolled back with a setup error and no driver named ({because}); that ISO is tried once more"));
+        self.tried.pop();
+        self.retried.retain(|sha| *sha != last);
+        self.tried_because = None;
+        self.setup_code_retry = true;
+        self.note = Some("the in-place repair install is tried again with the same ISO: it rolled back with a setup error that named no driver, and the same media has worked on a second try".into());
         true
     }
 
@@ -572,6 +602,27 @@ const ROLLED_BACK: &str = "Windows rolled it back";
 /// enough for what interrupted it (a power cut, a sleeping laptop, a person's restart) to be gone and for a newer ISO to
 /// arrive first, short enough that a PC does not wait on a person for ever.
 const UNEXPLAINED_RETRY_SECS: u64 = 7 * 24 * 60 * 60;
+
+/// How long a repair install that rolled back with a setup result code waits for its one retry (IP-1334). A day: setup's
+/// leftovers and a pending restart are gone by then, and nobody has to act.
+const SETUP_CODE_RETRY_SECS: u64 = 24 * 60 * 60;
+
+/// Whether a saved rollback reason is a setup result code with no driver named: the one case `give_back_setup_code_once`
+/// retries. A CSBoot.sys rollback has its own rule, and so has any driver setup could not copy or left out of the new Windows.
+fn is_setup_code_rollback(because: &str) -> bool {
+    let lower = because.to_ascii_lowercase();
+    lower.contains("setup result 0x") && !["csboot.sys", "could not copy", "missing from the new windows"].iter().any(|driver| lower.contains(driver))
+}
+
+/// What to tell an administrator when a repair install did not take. A second rollback with a setup code and no driver
+/// named (the one retry, `setup_code_retry`, already given) says plainly that it rolled back twice and needs a person.
+fn rollback_note(because: &str, setup_code_retry_given: bool) -> String {
+    if setup_code_retry_given && is_setup_code_rollback(because) {
+        format!("an in-place repair install rolled back twice ({because}); it is not tried again and this PC needs a person: replace or reimage it")
+    } else {
+        format!("an in-place repair install was tried and did not take ({because}); it is not tried again with the same ISO")
+    }
+}
 
 /// Whether a saved rollback reason names a cause: a setup result code, a file setup could not copy, or a driver left out of
 /// the new Windows. The words are the ones [`rollback_reason`] and `boot_failed_words` write. A refusal by setup
@@ -985,7 +1036,16 @@ pub fn busy() -> bool {
 
 /// Moves a repair install on: settles one a restart has finished, and starts the worker for one that is wanted. Run
 /// after each hourly check-in; cheap when there is nothing to do.
-pub fn tick(config: &Config, identity: Option<&AgentIdentity>, gate: Gate) {
+///
+/// True on the one tick whose restart settled a repair install as **REPAIRED** (`InstallDate` moved; an upgrade does not count):
+/// `service::tick_repair_install` then installs the pending Windows updates at once (IP-1334).
+pub fn tick(config: &Config, identity: Option<&AgentIdentity>, gate: Gate) -> bool {
+    let mut repaired = false;
+    tick_stage(config, identity, gate, &mut repaired);
+    repaired
+}
+
+fn tick_stage(config: &Config, identity: Option<&AgentIdentity>, gate: Gate, repaired: &mut bool) {
     let mut state = State::load();
     match state.stage.clone() {
         Stage::Idle => {}
@@ -1018,6 +1078,7 @@ pub fn tick(config: &Config, identity: Option<&AgentIdentity>, gate: Gate) {
                 } else {
                     crate::logging::info("the in-place repair install finished: Windows was reinstalled over itself");
                     state.note = Some("an in-place repair install reinstalled Windows over itself; updates are being tried again".into());
+                    *repaired = true;
                     state.broken_in_boots.clear();
                     state.tried_because = None;
                 }
@@ -1033,7 +1094,7 @@ pub fn tick(config: &Config, identity: Option<&AgentIdentity>, gate: Gate) {
                     state.upgrade_note = state.upgrade_failure.clone();
                 } else {
                     crate::logging::warn(&format!("the in-place repair install did not take: {because}"));
-                    state.note = Some(format!("an in-place repair install was tried and did not take ({because}); it is not tried again with the same ISO"));
+                    state.note = Some(rollback_note(&because, state.setup_code_retry));
                     state.tried_because = Some(because);
                 }
             }
@@ -1240,6 +1301,10 @@ fn staged_note(note: &str, suspects: &Suspects) -> String {
 pub const UPGRADE_FAILURE_MARKER: &str = "the in-place upgrade from Kintsugi's Windows ISO did not take";
 
 fn prepare_and_run(config: &Config, identity: &AgentIdentity, gate: &Gate) -> Result<Outcome> {
+    // From here until setup has staged or failed, across the ISO download and `SETUP_BUDGET`: a Surface that slept between short
+    // wakes for a day only progressed while awake (IP-1273 T7). Held in a local so it is released on every return. Setup runs
+    // on mains power only, so the guard's own "not on battery" rule never takes it away. See `keep_awake`.
+    let _awake = crate::keep_awake::KeepAwake::acquire();
     let build = current_build().context("could not read this PC's Windows build")?;
     let language = install_language().context("could not read the language Windows was installed in")?;
     let State { tried, tried_because, purpose, suspects, setup_started_at, .. } = State::load();
@@ -1315,6 +1380,10 @@ fn prepare_and_run(config: &Config, identity: &AgentIdentity, gate: &Gate) -> Re
     // meanwhile (Wanted does not block them) must finish first: two installs of Windows must not overlap.
     if update_install_busy() {
         return Ok(Outcome::Waiting("a Windows update install is running; setup starts after it".into()));
+    }
+    // Not beside a setup somebody else started (Windows Update's own, or a person's): two setups on one PC corrupt each other.
+    if let Some(reason) = other_setup_running(crate::running_apps::running_processes().map_err(|err| format!("{err:#}")), &[]) {
+        return Ok(Outcome::Waiting(reason));
     }
     // Falcon may have been installed during the download: the last look before setup.
     if purpose == Purpose::Upgrade {
@@ -1477,6 +1546,13 @@ function Test-InVendorFolder([string]$rel) {
     return $rel.Substring($prefix.Length).Contains('\')
 }
 
+# Defender's own boot drivers (`System32\drivers\wd\`, IP-1334): Microsoft-signed as Windows components, and the one case where a
+# rollback was fixed only by copying them into NewOS by hand. Only that folder, so nothing else Microsoft ships is carried.
+function Test-DefenderDriver([string]$rel) {
+    if (-not $rel) { return $false }
+    return $rel.StartsWith('System32\drivers\wd\', [System.StringComparison]::OrdinalIgnoreCase)
+}
+
 # The signer certificate's common name, as `GetNameInfo('SimpleName')` gives it. Exactly `Microsoft Windows` is a Windows
 # component; a vendor's early-launch driver (CSBoot.sys) carries Microsoft's ELAM or hardware publisher signature instead.
 function Test-WindowsComponent([string]$signerName) {
@@ -1491,7 +1567,9 @@ function Test-WindowsComponent([string]$signerName) {
 /// Setup leaves WESP (`drivers\wesp.sys`, `wesp_elam.sys`) out on purpose ("excluded from migration because it is a system
 /// object"); a run that copied them as well rolled back (IP-1154, 15 and 17 Dec 2026), so drivers directly in `drivers` stay.
 /// A driver signed as `Microsoft Windows` (exact common name; Windows' own components, as WESP is, including Defender's
-/// `drivers\wd`) is skipped too, so a Microsoft sub-folder setup leaves out is not copied in either.
+/// `drivers\wd`) is skipped too, so a Microsoft sub-folder setup leaves out is not copied in either, **except Defender's own
+/// `drivers\wd\` (`Test-DefenderDriver`, IP-1334)**: one PC's rollback was fixed only by copying those into NewOS by hand, so a
+/// Start 0 driver there is copied with the same signature, SHA-256 and never-overwrite rules.
 /// Only Start 0: drivers that start later may have been dropped on purpose. A file is never overwritten, and only a
 /// validly signed live file is copied, then checked by SHA-256. The result goes to `boot-drivers.json` ([`read_boot_drivers`]).
 /// A failure inside the step is output and never ends the run: setup has already staged.
@@ -1512,7 +1590,7 @@ const BOOT_DRIVERS_PS: &str = r#"        try {
                         if (-not (Test-Path -LiteralPath $live -PathType Leaf)) { [void]$results.Add([ordered]@{ file = $rel; result = 'skipped'; reason = 'the live file does not exist' }); continue }
                         $driverSignature = Get-AuthenticodeSignature -LiteralPath $live
                         if ($driverSignature.Status -ne 'Valid') { [void]$results.Add([ordered]@{ file = $rel; result = 'skipped'; reason = "the live file's signature is $($driverSignature.Status)" }); continue }
-                        if (Test-WindowsComponent $driverSignature.SignerCertificate.GetNameInfo('SimpleName', $false)) { [void]$results.Add([ordered]@{ file = $rel; result = 'skipped'; reason = 'a Windows component, which setup carries or leaves out on purpose' }); continue }
+                        if ((Test-WindowsComponent $driverSignature.SignerCertificate.GetNameInfo('SimpleName', $false)) -and -not (Test-DefenderDriver $rel)) { [void]$results.Add([ordered]@{ file = $rel; result = 'skipped'; reason = 'a Windows component, which setup carries or leaves out on purpose' }); continue }
                         if (Test-Path -LiteralPath $target) { [void]$results.Add([ordered]@{ file = $rel; result = 'present'; reason = '' }); continue }
                         $folder = Split-Path -Parent $target
                         if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder | Out-Null }
@@ -1627,7 +1705,7 @@ fn current_version_key() -> Result<winreg::RegKey> {
         .context("could not open Windows' CurrentVersion key")
 }
 
-fn current_build() -> Result<u32> {
+pub(crate) fn current_build() -> Result<u32> {
     let build: String = current_version_key()?.get_value("CurrentBuildNumber")?;
     build.trim().parse().with_context(|| format!("an unexpected build number: {build}"))
 }
@@ -1656,6 +1734,23 @@ fn free_bytes_on_system_drive() -> Result<u64> {
     )?;
     let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
     text.parse().with_context(|| format!("could not read the free space on the system drive: {text}"))
+}
+
+/// Whether a Windows setup that is not Kintsugi's own is running (IP-1334): `SetupHost.exe` or `setupprep.exe`, whatever folder
+/// it runs from, among `processes` (`running_apps::running_processes`: id and normalised image path) and not one of `ours`, the
+/// ids of setups this agent started. Nothing is started yet where it is asked, so `ours` is empty there; a setup this agent
+/// started earlier is `Stage::Running`, which `tick` handles and never reaches here. A process listing that failed waits too: it
+/// cannot say there is none. Returns the reason to wait.
+fn other_setup_running(processes: std::result::Result<Vec<(u32, String)>, String>, ours: &[u32]) -> Option<String> {
+    let processes = match processes {
+        Ok(processes) => processes,
+        Err(err) => return Some(format!("it could not tell whether Windows setup is already running on this PC ({err})")),
+    };
+    let setup = |image: &str| {
+        let name = image.rsplit('\\').next().unwrap_or(image);
+        name.eq_ignore_ascii_case("SetupHost.exe") || name.eq_ignore_ascii_case("setupprep.exe")
+    };
+    processes.iter().any(|(pid, image)| setup(image) && !ours.contains(pid)).then(|| "Windows setup is already running on this PC".to_string())
 }
 
 fn setup_running() -> bool {
@@ -2025,6 +2120,7 @@ mod tests {
             setup_started_at: Some("2026-12-11 09:30:00".into()),
             copy_failures: 2,
             boot_driver_rule_retry: true,
+            setup_code_retry: true,
         };
         let text = serde_json::to_string(&state).unwrap();
         assert!(text.contains(r#""kind":"staged""#), "{text}");
@@ -2188,6 +2284,20 @@ mod tests {
             assert_eq!(run(r"System32\drivers\wesp.sys"), "False");
             assert_eq!(run(r"System32\drivers\wesp_elam.sys"), "False");
             assert_eq!(run(""), "False");
+        }
+
+        #[test]
+        fn only_defenders_wd_folder_is_a_defender_driver() {
+            let run = |rel: &str| {
+                let script = format!("{RESOLVE_DRIVER_PATH_PS}\nTest-DefenderDriver '{rel}'");
+                let output = crate::os_update::run_powershell_within(&script, std::time::Duration::from_secs(60)).unwrap();
+                String::from_utf8_lossy(&output.stdout).trim().to_string()
+            };
+            assert_eq!(run(r"System32\drivers\wd\WdBoot.sys"), "True");
+            assert_eq!(run(r"system32\DRIVERS\WD\WdFilter.sys"), "True");
+            for other in [r"System32\drivers\wdfilter.sys", r"System32\drivers\wesp.sys", r"System32\drivers\CrowdStrike\CSBoot.sys", r"System32\drivers\wdx\a.sys", ""] {
+                assert_eq!(run(other), "False", "{other}");
+            }
         }
 
         #[test]
@@ -2537,6 +2647,37 @@ mod tests {
         assert!(bitlocker_after_restart(&suspended, || anyhow::bail!("access denied")).unwrap().contains("could not be turned back on after the restart: access denied"));
     }
 
+    /// IP-1334: a setup that is not Kintsugi's own holds the repair install back; a failed listing does too.
+    #[test]
+    fn a_setup_already_running_makes_the_repair_install_wait() {
+        let proc = |pid: u32, image: &str| (pid, image.to_string());
+        let calm = Ok(vec![proc(4, r"c:\windows\system32\svchost.exe"), proc(9, r"c:\program files\kintsugi\agent.exe")]);
+        assert_eq!(other_setup_running(calm, &[]), None);
+        for image in [r"c:\$windows.~bt\sources\setuphost.exe", r"C:\Windows\System32\SetupHost.EXE", r"c:\windows\uus\amd64\setupprep.exe", r"c:\x\setupprep.exe"] {
+            let said = other_setup_running(Ok(vec![proc(7, image)]), &[]);
+            assert_eq!(said.as_deref(), Some("Windows setup is already running on this PC"), "{image}");
+        }
+        assert_eq!(other_setup_running(Ok(vec![proc(7, r"c:\x\setuphost.exe")]), &[7]), None, "a child this agent started");
+        assert!(other_setup_running(Ok(vec![proc(7, r"c:\x\setuphost.exe"), proc(8, r"c:\y\setupprep.exe")]), &[7]).is_some(), "another beside it");
+        assert!(other_setup_running(Ok(vec![proc(7, r"c:\x\mysetuphost.exe.bak")]), &[]).is_none(), "not a look-alike");
+        assert!(other_setup_running(Err("EnumProcesses failed".into()), &[]).is_some_and(|text| text.contains("could not tell")));
+    }
+
+    /// IP-1334: Defender's `drivers\wd\` boot drivers are copied though Microsoft-signed; everything else stays as it was.
+    #[test]
+    fn the_boot_driver_step_also_copies_defenders_wd_folder() {
+        assert!(RESOLVE_DRIVER_PATH_PS.contains("function Test-DefenderDriver"));
+        assert!(RESOLVE_DRIVER_PATH_PS.contains(r"'System32\drivers\wd\'"));
+        let exempt = "-and -not (Test-DefenderDriver $rel)";
+        assert!(BOOT_DRIVERS_PS.contains(exempt));
+        // Still after the signature check and before anything is copied; the folder test, SHA-256 check and never-overwrite stay.
+        assert!(BOOT_DRIVERS_PS.find("$driverSignature.Status -ne 'Valid'").unwrap() < BOOT_DRIVERS_PS.find(exempt).unwrap());
+        assert!(BOOT_DRIVERS_PS.find(exempt).unwrap() < BOOT_DRIVERS_PS.find("Copy-Item").unwrap());
+        assert!(BOOT_DRIVERS_PS.contains("Test-InVendorFolder $rel") && BOOT_DRIVERS_PS.contains("Get-FileHash"));
+        assert!(BOOT_DRIVERS_PS.contains("if (Test-Path -LiteralPath $target) {"), "never overwritten");
+        assert!(!BOOT_DRIVERS_PS.contains("-Force") && !BOOT_DRIVERS_PS.contains("wesp") && !BOOT_DRIVERS_PS.contains("WinSetupMon"));
+    }
+
     /// IP-1154: only a driver in a vendor folder below `System32\drivers` is carried into the new Windows. Asserts the script
     /// text; `real_windows::the_vendor_folder_test_passes_csboot_and_skips_wesp` runs the function for real.
     #[test]
@@ -2613,10 +2754,72 @@ mod tests {
     }
 
     const WEEK: u64 = UNEXPLAINED_RETRY_SECS;
+    const DAY: u64 = SETUP_CODE_RETRY_SECS;
     const START: u64 = 1_800_000_000;
+    const SETUP_CODE_ROLLBACK: &str = "Windows rolled it back after the restart, setup result 0xC1900101-0x20017 (setup's logs: C:\\logs)";
 
     fn tried_once(because: Option<&str>, at: Option<u64>) -> State {
         State { tried: vec!["iso-a".into()], tried_at: at, tried_because: because.map(str::to_string), ..State::default() }
+    }
+
+    /// IP-1334: a rollback with a setup result code and no driver named is tried once more after 24 hours, not before.
+    #[test]
+    fn a_setup_code_rollback_is_tried_once_more_after_a_day() {
+        let mut state = tried_once(Some(SETUP_CODE_ROLLBACK), Some(START));
+        assert!(!state.give_back_setup_code_once(START + DAY - 1), "not before 24 hours");
+        assert_eq!(state.tried, vec!["iso-a".to_string()]);
+        assert!(state.give_back_setup_code_once(START + DAY));
+        assert!(state.tried.is_empty(), "the ISO is on offer again");
+        assert!(state.setup_code_retry);
+        assert_eq!(state.tried_because, None);
+        assert!(state.note.as_deref().is_some_and(|note| note.contains("tried again with the same ISO")));
+        // The same ISO rolls back a second time with a setup code: not given back again, and the note says it needs a person.
+        state.mark_tried("iso-a".into());
+        state.tried_because = Some(SETUP_CODE_ROLLBACK.into());
+        state.tried_at = Some(START);
+        assert!(!state.give_back_setup_code_once(START + 30 * DAY), "once only");
+        let note = rollback_note(SETUP_CODE_ROLLBACK, state.setup_code_retry);
+        assert!(note.contains("rolled back twice") && note.contains("replace or reimage"), "{note}");
+        // The first rollback's note is the ordinary one.
+        assert!(rollback_note(SETUP_CODE_ROLLBACK, false).contains("it is not tried again with the same ISO"));
+        // The unexplained give-back still leaves it alone (a named cause), whatever its week.
+        assert!(!tried_once(Some(SETUP_CODE_ROLLBACK), Some(START)).give_back_unexplained(START + 10 * WEEK));
+    }
+
+    /// IP-1334: only a setup code with no driver named. CSBoot and the other driver causes keep their rule, an unexplained
+    /// one keeps its 7 days, and a refusal or an upgrade is never given back.
+    #[test]
+    fn the_setup_code_retry_leaves_other_rollbacks_alone() {
+        for because in [
+            "Windows rolled it back after the restart, setup result 0xC1900101-0x20017, and setup could not copy CrowdStrike\\CSBoot.sys into the new Windows",
+            "Windows rolled it back after the restart, setup result 0xC1900101-0x20017, and CrowdStrike\\CSBoot.sys missing from the new Windows",
+            "Windows rolled it back after the restart, setup result 0xC1900101-0x20017, and csboot.sys",
+        ] {
+            let mut state = tried_once(Some(because), Some(START));
+            assert!(!state.give_back_setup_code_once(START + 10 * DAY), "{because}");
+            assert_eq!(state.tried.len(), 1);
+            assert!(!state.setup_code_retry);
+        }
+        // CSBoot gets its own give-back, which is unchanged.
+        let mut csboot = tried_once(Some(CSBOOT_ROLLBACK), Some(START));
+        assert!(csboot.give_back_csboot_rollback());
+        // Unexplained: not a setup code, so not here; its own 7 days stand.
+        for because in [ROLLED_BACK, "Windows rolled it back after the restart (setup's logs: C:\\logs)"] {
+            let mut state = tried_once(Some(because), Some(START));
+            assert!(!state.give_back_setup_code_once(START + 10 * DAY), "{because}");
+            assert!(!state.give_back_unexplained(START + WEEK - 1));
+            assert!(state.give_back_unexplained(START + WEEK));
+        }
+        let mut none = tried_once(None, Some(START));
+        assert!(!none.give_back_setup_code_once(START + 10 * DAY));
+        assert!(!State::default().give_back_setup_code_once(START + 10 * DAY), "nothing tried");
+        assert!(!tried_once(Some(SETUP_CODE_ROLLBACK), None).give_back_setup_code_once(START + 10 * DAY), "no time recorded");
+        let mut refused = tried_once(None, Some(START));
+        refused.refuse("iso-r".into(), "setup exit code 0xC1900208".into());
+        assert!(!refused.give_back_setup_code_once(START + 10 * DAY), "a refused medium");
+        let mut upgrade = tried_once(Some(SETUP_CODE_ROLLBACK), Some(START));
+        upgrade.purpose = Purpose::Upgrade;
+        assert!(!upgrade.give_back_setup_code_once(START + 10 * DAY), "an upgrade");
     }
 
     /// IP-1210: a repair install that did not take with no cause found is tried once more after 7 days, with the same ISO.

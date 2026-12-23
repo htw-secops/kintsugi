@@ -523,6 +523,30 @@ pub fn feature_update_state_path() -> PathBuf {
     program_data_root().join("feature-update.json")
 }
 
+/// The last download failure of each Windows update, so a second 0x80240034 within three days is told from a first — see
+/// `os_update::retry_after_repeated_download_failure`. Written by the service only.
+pub fn download_failures_path() -> PathBuf {
+    program_data_root().join("download-failures.json")
+}
+
+/// Windows updates a restart was needed for, saved until the first check-in after the restart says whether any rolled back — see
+/// `os_update::PendingAfterRestart`. Written by the service only.
+pub fn pending_after_restart_path() -> PathBuf {
+    program_data_root().join("pending-after-restart.json")
+}
+
+/// How many times each Windows update has rolled back at restart — see `os_update::settle_pending_after_restart`. Written by
+/// the service only.
+pub fn rolled_back_updates_path() -> PathBuf {
+    program_data_root().join("rolled-back-updates.json")
+}
+
+/// `%SystemRoot%\Logs`, where CBS keeps `CBS\CBS.log` and `CbsPersist_*.log`.
+pub fn windows_logs_dir() -> PathBuf {
+    let root = std::env::var("SystemRoot").ok().filter(|root| !root.trim().is_empty()).unwrap_or_else(|| r"C:\Windows".into());
+    PathBuf::from(root).join("Logs")
+}
+
 /// A PC Windows Update offers no feature upgrade: what Windows' verdict said and what was done about it — see
 /// `feature_repair`. Written by the service only.
 pub fn feature_upgrade_repair_path() -> PathBuf {
