@@ -407,6 +407,11 @@ pub fn can_ask() -> bool {
 /// stray Return must not do that. zenity has `--default-cancel`; kdialog has no such thing, so its labels are reversed
 /// exactly as in `confirm_remote_control`, which keeps Return and every unexpected exit status on the safe side.
 pub fn ask(message: &str, yes_label: &str, no_label: &str, timeout_seconds: u64) -> Result<Option<bool>> {
+    ask_titled(BROWSER_TITLE, message, yes_label, no_label, timeout_seconds)
+}
+
+/// [`ask`] under a window title of the caller's own (the restart question uses "Kintsugi restart").
+pub fn ask_titled(title: &str, message: &str, yes_label: &str, no_label: &str, timeout_seconds: u64) -> Result<Option<bool>> {
     let tool = detect_dialog_tool().context("no dialog program (zenity or kdialog) is installed")?;
     let deadline = now_epoch() + timeout_seconds;
     let answer = match &tool {
@@ -417,7 +422,7 @@ pub fn ask(message: &str, yes_label: &str, no_label: &str, timeout_seconds: u64)
                     "--question",
                     "--no-markup",
                     "--default-cancel",
-                    &format!("--title={BROWSER_TITLE}"),
+                    &format!("--title={title}"),
                     &format!("--text={message}"),
                     &format!("--ok-label={yes_label}"),
                     &format!("--cancel-label={no_label}"),
@@ -432,7 +437,7 @@ pub fn ask(message: &str, yes_label: &str, no_label: &str, timeout_seconds: u64)
             }
         }
         DialogTool::KDialog(path) => {
-            let run = run_until(path, &["--title", BROWSER_TITLE, "--yes-label", no_label, "--no-label", yes_label, "--yesno", message], deadline)?;
+            let run = run_until(path, &["--title", title, "--yes-label", no_label, "--no-label", yes_label, "--yesno", message], deadline)?;
             match run {
                 // 1 is the No button, which this dialog labels with the first choice.
                 DialogRun::Exited(Some(1)) => Some(true),

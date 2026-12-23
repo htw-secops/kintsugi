@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "improved",
+      "text": "With the next Linux agent, a Linux desktop now restarts itself to finish updates such as a new kernel, on the same split as Windows. A restart that has been waiting a week or more gets one hour's notice (a notice, then warnings at 30 and 5 minutes, then the restart). Otherwise the person is asked every hour for up to 8 hours whether to restart now, then gets the same tail. If nobody is signed in it restarts at once. This replaces the earlier note that a Linux desktop is never restarted by Kintsugi: servers still never are."
+    }
+  ]
+}
