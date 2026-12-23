@@ -22,6 +22,7 @@ mod cper;
 mod dialogs;
 mod disk_cleanup;
 mod disk_encryption;
+mod falcon_uninstall;
 mod feature_repair;
 mod feature_update;
 mod forced_patch_run;

@@ -33,5 +33,9 @@ public interface ILogCollectionRepository
 
     Task DeleteAsync(LogCollection collection, CancellationToken cancellationToken);
 
+    /// <summary>Withdraws a request **only if no agent has claimed it**: <c>DELETE ... WHERE Status = 'Requested'</c>. False when a row was not deleted, which means a PC
+    /// claimed it between the caller's read and now; <paramref name="collection"/> is then reloaded, so it shows the claim. An unconditional delete lost that claim (IP-1342 fourth review).</summary>
+    Task<bool> WithdrawIfUnclaimedAsync(LogCollection collection, CancellationToken cancellationToken);
+
     Task<int> DeleteOlderThanAsync(DateTimeOffset cutoffUtc, CancellationToken cancellationToken);
 }

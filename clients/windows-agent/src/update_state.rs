@@ -42,6 +42,10 @@ pub struct UpdateState {
     /// is on it. Set by the check-in after [`collect`]. Its own key: `featureUpgrade` is `feature_repair`'s.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_feature_upgrade: Option<crate::feature_update::Report>,
+    /// Where the in-place repair install is and how the last one ended (`repair_install::report`), which the server's CrowdStrike
+    /// repair route waits on (IP-1342). Set by the check-in after [`collect`]. Absent while idle with no history.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repair_install: Option<crate::repair_install::Report>,
 }
 
 /// `HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate` (and its `AU` subkey). Every field is
@@ -190,6 +194,7 @@ fn parse(stdout: &str) -> UpdateState {
         policy: (policy != UpdatePolicy::default()).then_some(policy),
         feature_upgrade: None,
         pending_feature_upgrade: None,
+        repair_install: None,
     }
 }
 
@@ -314,6 +319,25 @@ mod tests {
             ..UpdateState::default()
         };
         assert_eq!(serde_json::to_string(&state).unwrap(), r#"{"pendingFeatureUpgrade":{"target":"26H2","waiting":"this PC is on battery"}}"#);
+    }
+
+    /// `repairInstall` is the key the server's CrowdStrike repair route reads (`RepairInstallReport`, IP-1342).
+    #[test]
+    fn the_repair_install_goes_under_the_name_the_server_reads() {
+        let state = UpdateState {
+            repair_install: Some(crate::repair_install::Report {
+                stage: "idle",
+                outcome: Some("gaveUp"),
+                outcome_utc: Some("2026-12-23T01:02:03Z".into()),
+            }),
+            ..UpdateState::default()
+        };
+        assert_eq!(
+            serde_json::to_string(&state).unwrap(),
+            r#"{"repairInstall":{"stage":"idle","outcome":"gaveUp","outcomeUtc":"2026-12-23T01:02:03Z"}}"#
+        );
+        let waiting = UpdateState { repair_install: Some(crate::repair_install::Report { stage: "staged", outcome: None, outcome_utc: None }), ..UpdateState::default() };
+        assert_eq!(serde_json::to_string(&waiting).unwrap(), r#"{"repairInstall":{"stage":"staged"}}"#);
     }
 
     #[test]

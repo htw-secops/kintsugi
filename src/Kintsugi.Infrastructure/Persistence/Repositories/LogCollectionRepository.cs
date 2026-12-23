@@ -65,6 +65,33 @@ public class LogCollectionRepository : ILogCollectionRepository
         return Task.CompletedTask;
     }
 
+    public async Task<bool> WithdrawIfUnclaimedAsync(LogCollection collection, CancellationToken cancellationToken)
+    {
+        if (!_context.Database.IsRelational())
+        {
+            // InMemory has no conditional delete: the tests' provider checks the tracked row.
+            if (collection.Status != Kintsugi.Domain.Enums.LogCollectionStatus.Requested)
+            {
+                return false;
+            }
+
+            _context.LogCollections.Remove(collection);
+            return true;
+        }
+
+        var rows = await _context.LogCollections
+            .Where(c => c.Id == collection.Id && c.Status == Kintsugi.Domain.Enums.LogCollectionStatus.Requested)
+            .ExecuteDeleteAsync(cancellationToken);
+        if (rows == 0)
+        {
+            await _context.Entry(collection).ReloadAsync(cancellationToken);
+            return false;
+        }
+
+        _context.Entry(collection).State = EntityState.Detached;
+        return true;
+    }
+
     public Task<int> DeleteOlderThanAsync(DateTimeOffset cutoffUtc, CancellationToken cancellationToken) =>
         _context.LogCollections.Where(c => (c.CompletedUtc ?? c.RequestedUtc) < cutoffUtc).ExecuteDeleteAsync(cancellationToken);
 }
