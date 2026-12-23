@@ -110,6 +110,11 @@ pub struct Inputs<'a> {
     pub schedule: Option<&'a Schedule>,
     /// A fresh per-user heartbeat, or a live graphical session in logind: either means somebody can be warned.
     pub someone_signed_in: bool,
+    /// When the newest live graphical user session began (logind's `REALTIME`, in seconds), when there is at least one and every
+    /// one's start could be read. A new session is always a new sign-in, however quickly it followed the last, and on a shared
+    /// desktop the latest arrival decides. `None` means no logind session (a heartbeat alone) or an unreadable start: then the
+    /// tick-based stretch applies.
+    pub session_start: Option<u64>,
     /// A package manager is running or holds its lock.
     pub installer_busy: bool,
     pub history: &'a History,
@@ -128,6 +133,9 @@ pub enum Action {
     Delete,
     /// The loop guard has stopped restarts: delete the file, keep the anchor (the need has not changed).
     Stop,
+    /// An order is under way (`shutdown -r +5`) and a package manager has started: cancel it with `shutdown -c`, forget the order
+    /// (it never happened: neither the spacing nor the loop guard counts it) and save this schedule, put back as waiting.
+    CancelOrder(Schedule),
     /// `shutdown -r +5` (someone is signed in) or `shutdown -r now` (nobody is).
     Order { immediate: bool },
     /// The loop guard has tripped: report once, and stop ordering.
@@ -162,7 +170,7 @@ fn new_schedule(i: &Inputs, needed_since: u64, force_urgent: bool) -> Schedule {
         needed_since,
         urgent,
         waiting: false,
-        watched_since: i.someone_signed_in.then_some(i.now),
+        watched_since: i.someone_signed_in.then(|| i.session_start.unwrap_or(i.now)),
     }
 }
 
@@ -188,7 +196,14 @@ pub fn decide(i: &Inputs) -> Action {
 
     // Who has been watching: the stretch starts at the first tick somebody is signed in and ends at a tick nobody is. A schedule
     // action below carries it; with nothing else to do, a change is saved on its own.
-    let watched = if i.someone_signed_in { schedule.watched_since.or(Some(i.now)) } else { None };
+    // A heartbeat alone never carries a stretch on from logind's view: only logind's session start, else the ticks, decide it.
+    let watched = if !i.someone_signed_in {
+        None
+    } else if let Some(start) = i.session_start {
+        Some(start)
+    } else {
+        schedule.watched_since.or(Some(i.now))
+    };
     match decide_for(i, schedule, looping, &report, watched) {
         Action::Nothing if watched != schedule.watched_since => Action::Save(Schedule { watched_since: watched, ..schedule.clone() }),
         // A put-back keeps the schedule it was cut from, so it carries the stretch as well.
@@ -198,6 +213,14 @@ pub fn decide(i: &Inputs) -> Action {
 }
 
 fn decide_for(i: &Inputs, schedule: &Schedule, looping: bool, report: &dyn Fn() -> Action, watched: Option<u64>) -> Action {
+    // A `shutdown -r +5` is counting down and an installer has started since: the restart would land in the middle of it.
+    if i.installer_busy && order_is_counting_down(i.history, i.now) {
+        let mut put_back = schedule.clone();
+        put_back.restart_at = i.now + FIVE_MINUTES + POSTPONE;
+        put_back.waiting = true;
+        put_back.watched_since = watched;
+        return Action::CancelOrder(put_back);
+    }
     // More than the notice's hour to go: nothing to do yet.
     if i.now + NOTICE_LEAD < schedule.restart_at {
         return Action::Nothing;
@@ -239,6 +262,22 @@ fn decide_for(i: &Inputs, schedule: &Schedule, looping: bool, report: &dyn Fn() 
         return if looping { report() } else { Action::Save(new_schedule(i, schedule.needed_since, true)) };
     }
     Action::Order { immediate: false }
+}
+
+/// An order was given less than six minutes ago: a `shutdown -r +5` still counting down, or just done.
+pub fn order_is_counting_down(history: &History, now: u64) -> bool {
+    last_order(history).is_some_and(|at| now.saturating_sub(at) < FIVE_MINUTES + 60)
+}
+
+/// The history without its newest order: a cancelled order never happened.
+pub fn cancel_last_order(history: &History) -> History {
+    let mut next = history.clone();
+    if let Some(at) = last_order(history) {
+        if let Some(position) = next.orders.iter().rposition(|(when, _)| *when == at) {
+            next.orders.remove(position);
+        }
+    }
+    next
 }
 
 /// Whether an order was given less than 30 minutes ago.
@@ -407,23 +446,40 @@ fn write_world_readable(path: &Path, text: &str) -> std::io::Result<()> {
 
 // ----- logind: who is signed in -----
 
-/// Whether one `/run/systemd/sessions/<id>` file describes a graphical session that is live: `TYPE=x11` or `TYPE=wayland`, and
-/// `STATE=active` or `online` (not `closing`), and `CLASS=user` (not a greeter). A person at the screen whose per-user agent is not running, or whose heartbeat is
-/// stale, still counts as signed in: an immediate `shutdown -r now` would lose their work.
-pub fn logind_session_is_graphical_and_live(text: &str) -> bool {
-    let value = |key: &str| text.lines().find_map(|line| line.strip_prefix(key)).map(str::trim);
-    // CLASS=user: the login screen (GDM, LightDM, SDDM) is a graphical session of class greeter, and nobody there can lose work.
-    matches!(value("TYPE="), Some("x11" | "wayland")) && matches!(value("STATE="), Some("active" | "online")) && value("CLASS=") == Some("user")
+/// What one `/run/systemd/sessions/<id>` file says about a session that counts as somebody signed in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Session {
+    /// When it began, in seconds (`REALTIME=` is microseconds since the epoch). `None` when missing or unreadable.
+    pub start: Option<u64>,
 }
 
-/// Whether any logind session in `/run/systemd/sessions` is a live graphical one.
-fn graphical_session_exists() -> bool {
+/// A graphical session that is live and somebody's: `TYPE=x11` or `TYPE=wayland`, `STATE=active` or `online` (not `closing`), and a
+/// `CLASS` that starts with `user` (`user`, `user-early`, `user-incomplete`, `user-light` and any later ones: counting too many is
+/// the safe direction). A greeter (GDM, LightDM, SDDM), a `manager` and a session with no class are nobody at the screen. A person
+/// whose per-user agent is not running, or whose heartbeat is stale, still counts: an immediate `shutdown -r now` would lose
+/// their work.
+pub fn parse_session(text: &str) -> Option<Session> {
+    let value = |key: &str| text.lines().find_map(|line| line.strip_prefix(key)).map(str::trim);
+    let counts = matches!(value("TYPE="), Some("x11" | "wayland"))
+        && matches!(value("STATE="), Some("active" | "online"))
+        && value("CLASS=").is_some_and(|class| class.starts_with("user"));
+    counts.then(|| Session { start: value("REALTIME=").and_then(|t| t.parse::<u64>().ok()).filter(|t| *t > 0).map(|micros| micros / 1_000_000) })
+}
+
+/// The newest start among live sessions, when there is one and every start was readable; else `None`.
+pub fn newest_session_start(sessions: &[Session]) -> Option<u64> {
+    sessions.iter().map(|s| s.start).collect::<Option<Vec<u64>>>()?.into_iter().max()
+}
+
+/// Every live graphical user session in `/run/systemd/sessions`.
+fn graphical_sessions() -> Vec<Session> {
     std::fs::read_dir("/run/systemd/sessions")
         .into_iter()
         .flatten()
         .filter_map(|entry| entry.ok())
         .filter(|entry| entry.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit()))
-        .any(|entry| std::fs::read_to_string(entry.path()).is_ok_and(|text| logind_session_is_graphical_and_live(&text)))
+        .filter_map(|entry| parse_session(&std::fs::read_to_string(entry.path()).ok()?))
+        .collect()
 }
 
 // ----- apt busy -----
@@ -510,6 +566,7 @@ pub fn root_tick(last_tick: Option<u64>) {
     let because = state.as_ref().and_then(|s| s.because.clone());
     let pending = pending_kernel(because.as_deref());
 
+    let sessions = graphical_sessions();
     let inputs = Inputs {
         now,
         is_server,
@@ -517,7 +574,8 @@ pub fn root_tick(last_tick: Option<u64>) {
         because: because.as_deref(),
         pending_kernel: pending.as_deref(),
         schedule: current.as_ref(),
-        someone_signed_in: queue::live_ui_agent(&config::queue_dir(), queue::HEARTBEAT_MAX_AGE).is_some() || graphical_session_exists(),
+        someone_signed_in: queue::live_ui_agent(&config::queue_dir(), queue::HEARTBEAT_MAX_AGE).is_some() || !sessions.is_empty(),
+        session_start: newest_session_start(&sessions),
         installer_busy: system::installer_busy(),
         history: &history,
         last_tick,
@@ -552,6 +610,19 @@ pub fn root_tick(last_tick: Option<u64>) {
             history.needed_key = next.kernel.clone();
             history.needed_since = Some(next.needed_since);
             // A schedule due now (nobody signed in) is ordered by the next tick, which applies the same holds as any other.
+        }
+        Action::CancelOrder(next) => {
+            // `-c` only works on a countdown (`+5`); an immediate restart is already under way and the order stays on record.
+            let cancelled = std::process::Command::new("shutdown").arg("-c").output().is_ok_and(|output| output.status.success());
+            if cancelled {
+                logging::info("restart order cancelled: a package manager started during its five minutes; put back");
+                history = cancel_last_order(&history);
+                if save(&schedule_path, &next).is_err() {
+                    logging::warn("could not write the restart schedule after cancelling the order");
+                }
+            } else {
+                logging::warn("could not cancel the restart order (shutdown -c failed)");
+            }
         }
         Action::Order { immediate } => {
             if let Some(current) = current.as_ref() {
@@ -689,10 +760,11 @@ mod tests {
         now: u64,
         key: Option<&'static str>,
         last_tick: Option<u64>,
+        session_start: Option<u64>,
     }
 
     fn base() -> Case {
-        Case { is_server: false, required: Some(true), signed_in: true, busy: false, history: History::default(), schedule: None, now: NOW, key: Some(KERNEL), last_tick: Some(NOW - 60) }
+        Case { is_server: false, required: Some(true), signed_in: true, busy: false, history: History::default(), schedule: None, now: NOW, key: Some(KERNEL), last_tick: Some(NOW - 60), session_start: None }
     }
 
     fn run(case: &Case) -> Action {
@@ -704,6 +776,7 @@ mod tests {
             pending_kernel: case.key,
             schedule: case.schedule.as_ref(),
             someone_signed_in: case.signed_in,
+            session_start: case.session_start,
             installer_busy: case.busy,
             history: &case.history,
             last_tick: case.last_tick,
@@ -742,6 +815,7 @@ mod tests {
                 pending_kernel: Some(KERNEL),
                 schedule: None,
                 someone_signed_in: true,
+                session_start: None,
                 installer_busy: false,
                 history: &History::default(),
                 last_tick: Some(NOW),
@@ -794,6 +868,119 @@ mod tests {
         let other = saved(run(&Case { key: Some("6.8.0-60-generic"), schedule: Some(held), ..base() }));
         assert_eq!(other.needed_since, NOW, "a different pending kernel starts again");
         assert_eq!(other.kernel.as_deref(), Some("6.8.0-60-generic"));
+    }
+
+    fn session_counts(text: &str) -> bool {
+        parse_session(text).is_some()
+    }
+
+    // ----- third review round: logind says when a person arrived; a cancelled order never happened -----
+
+    #[test]
+    fn the_parser_reads_when_a_session_began() {
+        let text = "STATE=active\nTYPE=wayland\nCLASS=user\nREALTIME=1799990000123456\n";
+        assert_eq!(parse_session(text), Some(Session { start: Some(1_799_990_000) }));
+        assert_eq!(parse_session("STATE=active\nTYPE=x11\nCLASS=user\n"), Some(Session { start: None }), "no start: the ticks decide");
+        assert_eq!(parse_session("STATE=active\nTYPE=x11\nCLASS=user\nREALTIME=soon\n"), Some(Session { start: None }));
+        assert_eq!(parse_session("STATE=active\nTYPE=x11\nCLASS=user\nREALTIME=0\n"), Some(Session { start: None }));
+    }
+
+    #[test]
+    fn the_newest_start_decides_and_an_unreadable_one_falls_back_to_the_ticks() {
+        let at = |t| Session { start: Some(t) };
+        assert_eq!(newest_session_start(&[at(10), at(30), at(20)]), Some(30), "on a shared desktop the latest arrival decides");
+        assert_eq!(newest_session_start(&[at(10), Session { start: None }]), None);
+        assert_eq!(newest_session_start(&[]), None);
+    }
+
+    #[test]
+    fn signing_out_and_in_between_two_ticks_gives_a_new_hour() {
+        // One session since long ago was there at the last tick; a new one began a minute ago and the old one is gone. No tick saw
+        // nobody, but the newest start moved.
+        let at = NOW + 300;
+        let schedule = Schedule { watched_since: Some(at - 7200), ..schedule(at) };
+        let new_session = Case { session_start: Some(NOW - 60), schedule: Some(schedule), ..base() };
+        let hour = saved(run(&new_session));
+        assert_eq!(hour.restart_at, NOW + 3600);
+        assert!(hour.urgent);
+    }
+
+    #[test]
+    fn a_second_person_signing_in_at_t_minus_10_gives_a_new_hour_but_not_a_new_hour_before_that() {
+        let at = NOW + 300;
+        let schedule = Schedule { watched_since: Some(at - 7200), ..schedule(at) };
+        // At T-10 the second session starts: the stretch moves to it (saved on its own).
+        let tenth = Case { now: at - 600, last_tick: Some(at - 660), session_start: Some(at - 600), schedule: Some(schedule), ..base() };
+        let moved = saved(run(&tenth));
+        assert_eq!(moved.watched_since, Some(at - 600));
+        // At T-5 the order needs the hour's notice from the newest arrival: it has not had it.
+        let fifth = Case { now: at - 300, last_tick: Some(at - 360), session_start: Some(at - 600), schedule: Some(moved), ..base() };
+        assert!(matches!(run(&fifth), Action::Save(Schedule { urgent: true, .. })));
+    }
+
+    #[test]
+    fn one_session_running_since_before_t_minus_60_is_ordered_at_t_minus_5() {
+        let at = NOW + 300;
+        let schedule = Schedule { watched_since: Some(at - 7200), ..schedule(at) };
+        let case = Case { session_start: Some(at - 7200), schedule: Some(schedule), ..base() };
+        assert_eq!(run(&case), Action::Order { immediate: false });
+    }
+
+    #[test]
+    fn a_heartbeat_alone_does_not_carry_a_stretch_over_logind() {
+        // Logind says the person arrived a minute ago, whatever the old stretch in the file says.
+        let at = NOW + 300;
+        let schedule = Schedule { watched_since: Some(at - 7200), ..schedule(at) };
+        let case = Case { session_start: Some(NOW - 60), schedule: Some(schedule), ..base() };
+        assert!(!matches!(run(&case), Action::Order { .. }));
+    }
+
+    #[test]
+    fn a_missing_start_falls_back_to_the_tick_based_stretch() {
+        let at = NOW + 300;
+        let schedule = Schedule { watched_since: Some(at - 7200), ..schedule(at) };
+        assert_eq!(run(&Case { session_start: None, schedule: Some(schedule), ..base() }), Action::Order { immediate: false });
+    }
+
+    #[test]
+    fn a_package_manager_starting_during_the_five_minutes_cancels_the_order_and_it_never_happened() {
+        let at = NOW + 240; // ordered a minute ago for T-5 = NOW-60
+        let history = ordered(&[NOW - 60], KERNEL);
+        let schedule = Schedule { watched_since: Some(at - 7200), ..schedule(at) };
+        let busy = Case { busy: true, history: history.clone(), schedule: Some(schedule.clone()), ..base() };
+        let Action::CancelOrder(put_back) = run(&busy) else { panic!("expected the order to be cancelled") };
+        assert!(put_back.waiting);
+        assert_eq!(put_back.restart_at, NOW + 300 + 600);
+        // The order is struck from the history, so neither the spacing nor the guard counts it...
+        let after = cancel_last_order(&history);
+        assert!(after.orders.is_empty());
+        assert!(!spacing_holds(&after, NOW));
+        // ...and ten minutes on, with the installer done, the next order is not blocked.
+        let later = Case { now: NOW + 600, last_tick: Some(NOW + 540), history: after, schedule: Some(put_back), ..base() };
+        assert_eq!(run(&later), Action::Order { immediate: false });
+    }
+
+    #[test]
+    fn a_cancel_is_only_for_an_order_counting_down_and_only_while_busy() {
+        let schedule = Schedule { watched_since: Some(NOW - 100_000), ..schedule(NOW + 240) };
+        let old = Case { busy: true, history: ordered(&[NOW - 400], KERNEL), schedule: Some(schedule.clone()), ..base() };
+        assert!(!matches!(run(&old), Action::CancelOrder(_)), "over six minutes on, it has landed or been cancelled");
+        let idle = Case { busy: false, history: ordered(&[NOW - 60], KERNEL), schedule: Some(schedule), ..base() };
+        assert!(!matches!(run(&idle), Action::CancelOrder(_)));
+        let mut twice = ordered(&[NOW - 5000, NOW - 60], KERNEL);
+        twice = cancel_last_order(&twice);
+        assert_eq!(twice.orders.len(), 1, "only the newest is struck");
+    }
+
+    #[test]
+    fn any_user_class_counts_and_greeter_manager_and_none_do_not() {
+        for class in ["user", "user-early", "user-incomplete", "user-light", "user-future"] {
+            assert!(session_counts(&format!("STATE=active\nTYPE=wayland\nCLASS={class}\n")), "{class}");
+        }
+        for class in ["greeter", "manager", "lock-screen", "background"] {
+            assert!(!session_counts(&format!("STATE=active\nTYPE=wayland\nCLASS={class}\n")), "{class}");
+        }
+        assert!(!session_counts("STATE=active\nTYPE=wayland\n"), "a missing class counts for nothing");
     }
 
     // ----- second review round: the hour's notice counts from when the person arrived -----
@@ -886,10 +1073,10 @@ mod tests {
     #[test]
     fn the_login_screen_is_not_a_person() {
         let greeter = "UID=120\nUSER=gdm\nSTATE=active\nTYPE=wayland\nCLASS=greeter\n";
-        assert!(!logind_session_is_graphical_and_live(greeter));
-        assert!(!logind_session_is_graphical_and_live("STATE=online\nTYPE=x11\nCLASS=greeter\n"));
-        assert!(!logind_session_is_graphical_and_live("STATE=active\nTYPE=wayland\n"), "no class is not a user");
-        assert!(logind_session_is_graphical_and_live("STATE=active\nTYPE=wayland\nCLASS=user\n"));
+        assert!(!session_counts(greeter));
+        assert!(!session_counts("STATE=online\nTYPE=x11\nCLASS=greeter\n"));
+        assert!(!session_counts("STATE=active\nTYPE=wayland\n"), "no class is not a user");
+        assert!(session_counts("STATE=active\nTYPE=wayland\nCLASS=user\n"));
     }
 
     // ----- review round: holds, wake gaps, the anchor, logind -----
@@ -960,13 +1147,13 @@ mod tests {
     #[test]
     fn a_live_graphical_logind_session_counts_as_signed_in() {
         let live = "# This is private data.\nUID=1000\nUSER=sam\nSTATE=active\nTYPE=wayland\nCLASS=user\n";
-        assert!(logind_session_is_graphical_and_live(live));
-        assert!(logind_session_is_graphical_and_live("STATE=online\nTYPE=x11\nCLASS=user\n"));
-        assert!(!logind_session_is_graphical_and_live("STATE=closing\nTYPE=x11\nCLASS=user\n"), "closing is on its way out");
-        assert!(!logind_session_is_graphical_and_live("STATE=active\nTYPE=tty\n"), "a text login is nobody at the screen");
-        assert!(!logind_session_is_graphical_and_live("STATE=active\nTYPE=unspecified\n"));
-        assert!(!logind_session_is_graphical_and_live("STATE=active\n"));
-        assert!(!logind_session_is_graphical_and_live(""));
+        assert!(session_counts(live));
+        assert!(session_counts("STATE=online\nTYPE=x11\nCLASS=user\n"));
+        assert!(!session_counts("STATE=closing\nTYPE=x11\nCLASS=user\n"), "closing is on its way out");
+        assert!(!session_counts("STATE=active\nTYPE=tty\n"), "a text login is nobody at the screen");
+        assert!(!session_counts("STATE=active\nTYPE=unspecified\n"));
+        assert!(!session_counts("STATE=active\n"));
+        assert!(!session_counts(""));
     }
 
     // ----- the tail, holds and the guard -----
