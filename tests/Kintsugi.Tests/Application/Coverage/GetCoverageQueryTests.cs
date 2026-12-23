@@ -72,11 +72,12 @@ public class GetCoverageQueryTests
         var stale = AHost("PC-0002", "SERIAL0002");
         var fine = AHost("PC-0003", "SERIAL0003");
         _hosts.AddRange([missing, stale, fine]);
-        _devices.Add(ADevice("aid-2", "PC-0002", "SERIAL0002", Now.AddDays(-30)));
-        _devices.Add(ADevice("aid-3", "PC-0003", "SERIAL0003", Now));
+        // Host.RecordHeartbeat stamps the real clock, so CrowdStrike's last seen is set from each host's own check-in
+        // and the test clock stays at Now (the pull's time). Moving the test clock to the real time instead made this
+        // fail once the real date was more than 26 hours past Now: the CrowdStrike view read as stale.
+        _devices.Add(ADevice("aid-2", "PC-0002", "SERIAL0002", stale.LastSeenUtc!.Value.AddDays(-30)));
+        _devices.Add(ADevice("aid-3", "PC-0003", "SERIAL0003", fine.LastSeenUtc!.Value));
         _agents.AddRange([Falcon(missing.Id, "x1"), Falcon(stale.Id, "aid-2"), Falcon(fine.Id, "aid-3")]);
-        // The stale device was last seen by CrowdStrike 30 days before "now"; the host itself checked in just now.
-        _time.Now = DateTimeOffset.UtcNow;
 
         var coverage = await Run();
 

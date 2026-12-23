@@ -152,4 +152,18 @@ public class AdoptApprovedScriptCommandHandlerTests
         // evidence than the approving server's note of what it happened to be reviewing.
         Assert.Equal("locally-reported-id", row.ApplicationIdentifier);
     }
+
+    [Fact]
+    public async Task Handle_RefusesAPackedScript_WithoutSigningIt()
+    {
+        const string packed = "$b = [Convert]::FromBase64String($blob)\n$g = New-Object IO.Compression.GZipStream($m, [IO.Compression.CompressionMode]::Decompress)\n";
+        GivenApproved(bucket: PlatformBucket.Windows, script: packed);
+        var row = GivenLocalRow(platform: PlatformBucket.Windows);
+
+        var ex = await Assert.ThrowsAsync<DomainException>(() => Adopt(PlatformBucket.Windows));
+
+        Assert.Equal(ScriptPackedPayloadCheck.Reason, ex.Message);
+        Assert.Null(row.ScriptSignature);
+        _signingService.Verify(s => s.Sign(It.IsAny<string>()), Times.Never);
+    }
 }

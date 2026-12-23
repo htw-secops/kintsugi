@@ -198,7 +198,7 @@ impl Plan {
     }
 
     /// Narrows this plan to the applications an administrator actually forced, and drops the OS
-    /// update with it.
+    /// update with it, unless the run is named for the operating system itself.
     ///
     /// Both halves matter. "Force this application" names one row on one screen, so a forced run
     /// that also installed every other pending patch — and an OS update, which on most
@@ -210,14 +210,23 @@ impl Plan {
     /// Lives on `Plan` here rather than in `patch_cycle` (where the macOS agent keeps it, on its
     /// own `PendingWork`) only because `Plan` is this agent's version of that type and it lives in
     /// this file. Kept identical in behaviour to the other two.
+    ///
+    /// **A run named `Linux` is the exception** (IP-1339): that is the name Patch now sends for a
+    /// host's operating system (`os_update::OS_FAILURE_APPLICATION_NAME`, the name its failures are
+    /// filed under), so it keeps the OS update, as the macOS agent's `forced_work` does. A run
+    /// naming only applications still drops it. The retry path is not affected: `split_for_retry`
+    /// clears the flag itself.
     pub fn narrowed_to(self, application_names: &[String]) -> Plan {
+        let os_named =
+            application_names.iter().any(|name| name.eq_ignore_ascii_case(crate::os_update::OS_FAILURE_APPLICATION_NAME));
+        let os_update_available = os_named && self.os_update_available;
         let apps = self
             .apps
             .into_iter()
             .filter(|app| application_names.iter().any(|name| name.eq_ignore_ascii_case(&app.application_name)))
             .collect();
 
-        Plan { apps, os_update_available: false }
+        Plan { apps, os_update_available }
     }
 
     /// This plan without any software title's install or uninstall items — what a scheduled cycle
@@ -869,6 +878,25 @@ mod tests {
         assert_eq!(narrowed.app_names(), vec!["GIMP".to_string()], "matched case-insensitively");
         assert!(!narrowed.os_update_available, "a forced run patches one application, never the OS");
         assert_eq!(narrowed.total(), 1);
+    }
+
+    #[test]
+    fn a_run_named_linux_keeps_the_os_update_and_an_application_run_does_not() {
+        let plan = || Plan {
+            apps: vec![PlannedApp { application_name: "GIMP".to_string(), latest_version: Some("3.0".to_string()), ..Default::default() }],
+            os_update_available: true,
+        };
+
+        let os_run = plan().narrowed_to(&["Linux".to_string()]);
+        assert!(os_run.os_update_available, "Patch now for the operating system installs the OS update");
+        assert!(os_run.apps.is_empty(), "and only that: no application rides along");
+        assert!(!os_run.is_empty());
+
+        assert!(plan().narrowed_to(&["linux".to_string()]).os_update_available, "matched case-insensitively");
+        assert!(!plan().narrowed_to(&["GIMP".to_string()]).os_update_available);
+
+        let nothing_waiting = Plan { apps: Vec::new(), os_update_available: false };
+        assert!(nothing_waiting.narrowed_to(&["Linux".to_string()]).is_empty(), "nothing to install is not made up");
     }
 
     #[test]

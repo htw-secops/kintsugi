@@ -58,9 +58,18 @@ public class HostRepository : IHostRepository
     public async Task AddAsync(Host host, CancellationToken cancellationToken) =>
         await _context.Hosts.AddAsync(host, cancellationToken);
 
-    public Task DeleteAsync(Host host, CancellationToken cancellationToken)
+    public async Task DeleteAsync(Host host, CancellationToken cancellationToken)
     {
+        // A CrowdStrike repair route holds the only record of the Falcon policy and group it made and of a PC it took CrowdStrike off, and its
+        // foreign key restricts the delete. Refused while one is open (a removal, or the hostname merge that deletes the old holder); a
+        // finished one is history and goes with the host.
+        var routes = await _context.FalconRepairRoutes.Where(r => r.HostId == host.Id).ToListAsync(cancellationToken);
+        if (routes.Any(r => r.IsOpen))
+        {
+            throw new Kintsugi.Application.Common.Exceptions.ConflictException("A CrowdStrike repair route is still open for this host, so it is not removed. Cancel the route and let it finish first.");
+        }
+
+        _context.FalconRepairRoutes.RemoveRange(routes);
         _context.Hosts.Remove(host);
-        return Task.CompletedTask;
     }
 }

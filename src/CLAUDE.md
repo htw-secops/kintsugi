@@ -39,6 +39,20 @@ function calls and cannot tell a check runs before the install. Two limits to kn
 for the Script path only), and a repair that goes wrong keeps the original valid script with the finding in its
 notes rather than discarding it. `ScriptDownloadCheckReviewTests` holds the scripts that once slipped through.
 
+**A script that hides its code in a packed blob cannot be signed here.** `ScriptPackedPayloadCheck` refuses a script that has
+`FromBase64String` (or `FromBase64CharArray`) together with `GZipStream`, `DeflateStream`, `ZLibStream` or `BrotliStream`, or,
+for a PowerShell script, passes `-EncodedCommand` (any prefix of it, or `-ec`; introduced by `-`, `/`, an en dash or an em dash;
+a backtick line continuation may come before the word) a base64 word of 100 characters or more. Bash is never read for the
+encoded-command form (`grep -e <hash>`, `[ -e path ]`). `IO.Compression.ZipFile` alone, or base64 alone (a certificate), passes.
+It runs on every path that signs script text: a person's Sign, the server-written signing, the AI repair pass,
+`AdoptApprovedScript` and `ImportApprovedScriptsFromSource` (signing has no single shared point, so each calls it; a new
+script-signing path must too). The software-title and security-agent-install paths sign metadata and an installer hash, not
+script text, so there is nothing for it to read there. Why: on 19 Dec 2026 antivirus (an AMSI verdict,
+"ScriptContainedMaliciousContent") blocked a repair script whose new lines were a gzip blob decoded at run time, before a line
+of it ran. Comments are removed with the download check's own reader first. It only has to catch a script packed by accident:
+signers are trusted and AMSI stays the real control, so a blob split by concatenation or built in a variable is not chased.
+A check that errors is refused with its own reason, not the packed one.
+
 **A script that stops mid-statement cannot be signed, saved, adopted or blessed.** `ScriptSyntaxCheck` runs at
 each of those and on every AI draft (in `ValidateScriptAsync`, so the repair pass is told). For PowerShell it is an
 in-process scan for unclosed braces, brackets, parentheses, strings, here-strings and comments and a last statement
@@ -1536,8 +1550,16 @@ the flasher refuses with 1602), and an alert for a PC that never comes back from
 something it did not ask for.** The Installed Applications screen's "Patch now" raises one
 `ForcedPatchRun` per host: run this application's upgrade script at your next opportunity, rather
 than at your own next scheduled cycle. Five things about it are decisions rather than mechanics.
-Two are raised with nobody pressing anything: the Windows update retried once the disk has room again
-(see "Windows updates downloaded ahead of the install"), and a known-exploited application (below).
+Three are raised with nobody pressing anything: the Windows update retried once the disk has room again
+(see "Windows updates downloaded ahead of the install"), a known-exploited application (below), and a Windows PC
+that is behind on updates (`ChaseBehindWindowsHostsCommand`, see "Chasing a Windows PC that is behind").
+
+**A run named for the operating system is Patch now for the OS, and Linux takes it too (IP-1339).** The handler
+takes any name, so nothing here changed: the admin UI sends `Windows` or `Linux` by the host's system
+(`patchNowNameFor`, one request per system when a selection mixes them), and the Linux agent keeps the OS update
+for a run named `Linux` (`Plan::narrowed_to`) and drops the applications. macOS is not offered it in the UI. The
+automatic known-exploited pass is unchanged: `ForcedRunRules.OperatingSystemRunName` stays Windows and macOS
+(IP-1263), so a Linux OS run is only ever a person's.
 
 **The server still never pushes.** Nothing here opens a connection to a host — the one standing
 socket in the system (remote control) is held by the per-user process, so it is absent on exactly
@@ -1912,7 +1934,7 @@ current state: `InstalledApplication` keeps the version it has now, `PatchFailur
 application with a counter, and a forced run did not say who asked for it.
 
 **Written in the same transaction as the change it describes.** `IHostEventRecorder` only adds to
-the unit of work; the calling handler saves. Eight places write: `RequestForcedPatchRunsCommandHandler`
+the unit of work; the calling handler saves. Nine places write: `ChaseBehindWindowsHostsCommandHandler` (Patch now for a Windows PC that is behind, or the repair install, by its `Requester` or `RepairRequester`), `RequestForcedPatchRunsCommandHandler`
 (Patch now, with the administrator), `ReportUpdateDownloadsCommandHandler` (Patch now once the disk has room,
 by `DiskFreedRequester`), `PatchKnownExploitedCommandHandler` (Patch now for a known-exploited or Critical application, by
 its `Requester` or `CriticalRequester`), `RequestCvePatchNowCommandHandler` (Patch now for one CVE, with the administrator), `ClaimForcedPatchRunsCommandHandler` (the host picked it up),
@@ -2227,6 +2249,42 @@ sources "Kintsugi agent" and "Kintsugi tray", so nothing here changed for it.
 - Reading the log filters on the server (`GetLogEntriesQuery`: severity, text, around a moment, paged), so the
   browser never receives a whole log. The status poll uses a projection without the content.
 - The agents' half (what each OS reads, the 5-minute budget, the caps) is in each agent's `CLAUDE.md`.
+
+## Chasing a Windows PC that is behind
+
+**Nobody presses Patch now for a PC that is behind (IP-1332).** `ChaseBehindWindowsHostsCommand`, run every 15 minutes by
+`BehindHostChaseBackgroundService` (first run three minutes after start), raises a `Windows` forced run for each Windows
+PC that is behind the patch baseline and checking in, on the timeline as "Kintsugi (automatic: Windows is behind)". It was
+done by hand in the December push: DETECTION_MISMATCH and DUE PCs sat until someone pressed the button, and a PC that was off
+when the update shipped never failed, so nothing listed it. The known-exploited pass (`PatchKnownExploitedCommand`) cannot
+catch those: it needs a matching CVE and the agent saying an update is waiting.
+
+A run is raised when all of these hold, each for a reason:
+
+- **A Windows client**, not a server (`ForcedRunRules.IsServer`): servers keep their patch windows.
+- **Reachable** (`ForcedRunRules.IsReachable`: not in maintenance, seen within 24 hours). A PC back after weeks is reachable at
+  its first check-in, so it is chased within 15 minutes of returning.
+- **Its verdict is NON_COMPLIANT, DETECTION_MISMATCH, or DUE for 3 days or more**, from the same `WindowsPatchCompliance.Of`
+  call and inputs as `HostDto`, so the Hosts screen and this pass agree. DUE waits three days after the baseline row's
+  `EffectiveFromUtc` for the agent's own cycle, then is forced well before the 14-day grace ends. REBOOT_REQUIRED is the
+  restart pass's (IP-1331); STALE, UNKNOWN, UNSUPPORTED_OS and COMPLIANT have nothing a run would fix.
+- **No unexpired `Windows` run for the host, collected or not.** That is the 24-hour re-send: a run that did not fix it
+  expires after a day and the next pass raises another. It is also why this pass and the known-exploited pass never raise two.
+- **No outstanding disk-space failure** (`OperatingSystemUpdateFailure.IsDiskSpace`): a retry before there is room fails the
+  same way, and `ReportUpdateDownloadsCommandHandler` retries it once there is.
+- **The agent is not waiting out a failed feature upgrade's three days** (`GetHostActivityQueryHandler.FeatureUpgradeRow(host)?.RetryPausedSince`
+  is null). The agent treats any collected `Windows` run as Patch now and lifts that wait (IP-1177), so a daily automatic lift
+  would retry a broken upgrade every day. That wait stays a person's Patch now (the Autonomy page's "Feature upgrade waiting
+  three days" cause).
+
+**A PC that Windows Update offers nothing to gets the repair install (item 17).** In the same pass, a DETECTION_MISMATCH PC gets
+a `LogCollection` carrying `LogCollection.RepairInstallAction` (the investigation ladder's rung 4), on the timeline as "Kintsugi
+(automatic: Windows Update offers nothing although Windows is behind)", when: a `Windows` run was **collected** at least 24
+hours ago and after the baseline date, and a later scan (`WuScanAtUtc`) still found 0; nothing on the PC explains it (a WSUS
+server, a quality-update deferral, a pause); no feature upgrade is offered or installing (it moves the build by itself); and no
+repair install was requested for it in 14 days; and no log collection is open for it (one open collection per PC; the next pass, 15 minutes later, tries again). It runs only while Device Investigation is on and **Reinstall Windows** is on,
+the administrator's one switch for automatic repair installs. It is a separate request from the Patch now, and both can
+come from one pass.
 
 ## Automatic investigation: a failing device, written up without anyone asking
 
@@ -3568,6 +3626,13 @@ self-update bytes on the Upgrade Scripts screen as a row with a newer server-wri
 taken and signed like any other — `PackageManagerDisplayName(…, isSelfUpdate: true)` survives only to
 label those legacy rows.
 
+**The Snap script refreshes an open snap anyway (IP-1339).** `snap refresh <name>` is refused with "has running
+apps" for a snap somebody has open (opentofu, kubectl, VS Code on 21 Dec). The script keeps that output, and only for
+that text runs `snap refresh --ignore-running <name>` once and exits with its code; any other failure exits with its
+own. The new revision is installed and the open app keeps its old one until it is closed. A changed builder text is a
+new server-written version: it self-signs after the deploy only under the IP-970 rules above (the old text is in
+`server_written_scripts`), so nothing here needs a person's Take.
+
 **What the winget and Homebrew scripts decide, and from which number.** The winget script picks the source from the
 kind of id: a Microsoft Store product id (12 to 14 upper-case letters and digits, no dot) goes to `--source msstore`
 and every `Publisher.Package` id to `--source winget`, because the Windows agent reports Store apps under winget
@@ -3862,6 +3927,88 @@ regex, `[RequireAgentIdentity]`); the wire is hand-mirrored in each agent's `ins
   (`FalconSecurityAgentInstallProvider`), and above all how Falcon names Linux distributions and versions
   (`LinuxOsTokens`). The policy and the jobs are admin-only (`/api/admin/security-agent-install-policy`,
   `/api/hosts/{id}/security-agent-installs`); there is no policy screen yet.
+
+## CrowdStrike out of the way of a repair install (the repair route, IP-1342)
+
+When a Windows repair install rolls back on a CrowdStrike boot driver (`0xC1900101` with `CSBoot`, `CSDeviceControl`,
+`CSFirmwareAnalysis` or `CSAgent` in the failure text: `FalconRepairTrigger`), an administrator can click once, on one PC, and
+Kintsugi does what was done by hand for two PCs on 21 and 22 Dec 2026 (IP-1273): switch uninstall protection off for that one host,
+uninstall Falcon, run the repair again, put Falcon back through its own security-agent install, verify it, and delete everything
+temporary. **Nothing starts a route but that click**: no setting, no background trigger (Shane, 22 Dec: "per pc click").
+
+- **The entity** `FalconRepairRoute` (`falcon_repair_routes`), states `Requested` → `Unprotected` → `ProtectionOff` → `Uninstalled` →
+  `Repairing` → `Reinstalling` → `Verified` → `CleanedUp`, and `Failed` from any of them. **A failed route stays open until all of three are
+  true** (`FalconRepairRoute.IsOpen`, `OpenExpression`): the uninstall request is settled, the Falcon objects are deleted (`CleanupDone`), and nothing is owed to the PC
+  (`ReinstallDone`: Falcon was never removed, or the reinstall job is Verified, or Falcon reported ok again after the uninstall). A PC without CrowdStrike is
+  never lost track of (IP-1342 review). At most one open route per host (**a unique partial index on `HostId` for open routes**, plus the lock below) and
+  `MaxOpenFleetWide` (3) across the fleet. `FalconRepairRouteBackgroundService` runs `AdvanceFalconRepairRoutesCommand` every two minutes.
+- **One click or pass at a time, by a session lock, not a transaction.** Both the start and the pass take `IFalconRepairRouteRepository.LockAsync`: a Postgres
+  **session** advisory lock (`pg_try_advisory_lock`, or the waiting form for a click) on a connection of its own that is not pooled, released with `pg_advisory_unlock` in a
+  `finally` and, failing that, by closing the connection. It is deliberately not `pg_advisory_xact_lock`: that made a pass one transaction, so a late failure (the Falcon
+  client's 60 s timeout, a pod shutdown, a `DbUpdateException`) rolled back the Falcon ids saved straight after each create, and the objects they named could never be deleted
+  (IP-1342 re-review). Now **every `SaveChanges` commits as it happens**. The pass handles each route on its own, read afresh by id: an unexpected failure on one is noted, its unsaved
+  changes dropped (`DiscardUnsavedChanges`), and the others carry on. The client turns `HttpClient`'s own timeout into an `ExternalServiceException`. Other providers (the tests'
+  InMemory) have no lock. **The waiting form is `SELECT pg_advisory_lock(@key)` run with `ExecuteNonQueryAsync`**: the first version read it as a scalar (void is null), took that for "not got" and let go of the lock it had just taken, so every click, cancel and close ran unlocked (IP-1342 third review). A `wait: true` that gets no lock returns null and the handlers refuse with a conflict rather than run unlocked. The lock's connection has TCP keepalive on, so a dead one is noticed in about a minute. **The lock and the token are tested against a real PostgreSQL** (`FalconRepairRoutePostgreSqlTests`, category `FalconRepairPostgreSql`, run by the same `pg_virtualenv` CI step as the KEV tests with `KINTSUGI_TEST_KEV_POSTGRES=1`; locally, point `PGPORT`, `PGUSER`, `PGPASSWORD` at any Postgres): InMemory has neither advisory locks nor `xmin`, which is how this one passed every test.
+- **`xmin` is the route's concurrency token** (a shadow property mapped to Postgres' system column; the migration adds nothing for it). A save after an administrator's cancel or close, made from a route read before it, fails; the pass reloads the route and decides again, so it can never overwrite one, whatever the lock did. **The two Falcon ids are saved by a conditional UPDATE that checks no token** (`SaveGroupIdAsync`/`SavePolicyIdAsync`: `WHERE Id = @id AND GroupId IS NULL`, then the route is reloaded), so a cancel that landed first can never make the save fail and lose the id of an object Falcon had just made; if the reloaded route is no longer `Requested` the step stops and the next attempt cleans up what is stored.
+- **Cancel.** `POST /api/admin/hosts/{id}/falcon-repair-route/cancel` (`CancelFalconRepairRouteCommand`) fails the open route with "Cancelled by <who>", and the
+  ordinary clean-up does the rest, putting CrowdStrike back if it had been removed. A route stuck in `Requested` fails by itself after 30 minutes (`RequestedWithin`):
+  the temporary policy may already be live, so Falcon calls are never retried for ever.
+- **The uninstall request cannot outlive the route.** Its `ExpiresUtc` is capped at `ProtectionOffUtc + 24 h` (`LogCollection.Request(notAfter)`). When a route fails
+  with one outstanding (`SettleUninstallRequestAsync`): one no PC has taken is **deleted**; one a PC is running (`Collecting`) is **waited for**, with the policy still in place, then
+  settled; one that finished with `done` is recorded (`RecordUninstalledAfterFailure`) so the reinstall is queued and the people told. Only then is the clean-up done.
+- **A lost uninstall answer is not a lost Falcon.** Removing the sensor can drop the network, so the agent's `done` may never arrive. Asked again, the agent answers `done` if its flag
+  is the route's, stamped `uninstalled=` and `CSAgent` is gone, and the server also counts a `skipped` "not installed" answer after a request was sent as removed (`FalconUninstallAnswers`):
+  recorded, the reinstall queued, the people told, on the normal path and on the failed one. On the failed path with no answer at all, a PC whose own security-agent report says Falcon
+  is missing, reported after the request, is treated the same.
+- **A claimed request is remembered** (`UninstallClaimedUtc`, the first time a PC took one). A failed route with a claim and no recorded uninstall is **never closed on a guess**
+  (`WatchUnknownUninstallAsync`): a security report made after the claim that says Missing is an uninstall (recorded, reinstall queued, alert); one that says Ok, more than 20 minutes after the
+  claim (the uninstaller's own time and the agent's cached check), closes it as never removed; with neither, it stays open and alerts after 24 hours, then daily.
+- **Two guards on the failed path** (IP-1342 fourth review). An unclaimed uninstall request is withdrawn by `ILogCollectionRepository.WithdrawIfUnclaimedAsync` (`DELETE ... WHERE Status = 'Requested'`);
+  no row deleted means a PC claimed it in between, so the collection is reloaded, the claim recorded and the route waits as for any running request. And an Ok report closes a failed route only if
+  the PC's own check time **and the server's receipt time** (`HostSecurityAgent.LastReportedUtc`) are both past the claim plus `UninstallSettleGrace`: a PC with a fast clock can date an old check as
+  newer, but cannot make the server receive it later.
+- **Close.** A failed route whose clean-up is done but whose CrowdStrike never comes back (the PC is retired or gone) would hold a fleet slot and block the host's removal for good. An
+  administrator closes it (`POST /api/admin/hosts/{id}/falcon-repair-route/close`, `CloseFalconRepairRouteCommand`): it sets `ReinstallDone` and records `ClosedBy` and `ClosedAtUtc`, and a
+  host event says the PC may still be without CrowdStrike. Only a Failed route with `CleanupDone` (`CanBeClosedByAdmin`); anything else is a conflict.
+- **A host with an open route is not removed**: `HostRepository.DeleteAsync` (ConfirmHostRemoval and the hostname merge) and `RequestHostRemoval` refuse with a conflict, and the
+  route's foreign key is `Restrict`, so a delete could never take the record of the Falcon objects with it. A finished route is deleted with its host.
+- **Kintsugi changes only the Falcon objects it made.** The group and policy are named `Kintsugi repair <route id> temporary`
+  (`GroupName`, `PolicyName`, no host name), their ids are stored from Falcon's own answer, and the client's delete calls read the object first and
+  refuse (`left alone`) when its name is anything else. The one change to something already there is Windows sensor update
+  precedence, which puts the temporary policy first and sends every other policy back in the order Falcon listed it.
+- **The Falcon client** (`IFalconRepairRouteClient`, `FalconRepairRouteClient`) needs **Host groups: Write** and **Sensor update
+  policies: Write** on the API client, which Shane grants in the Falcon console himself; Claude never handles the secret. A 403 is a
+  `FalconScopeMissingException` naming the scope in words, kept as the route's error and shown by `GET /api/admin/falcon-repair-route-scopes`
+  (for the Falcon settings screen). **Not confirmed against a live tenant**: the paths, bodies and field names are from Falcon's documentation, and every test uses
+  synthetic answers. **The policy's setting is `build`**, not `sensor_version` (Falcon's docs and its Terraform and Ansible providers name `build`), taken from the third part of the sensor's
+  reported version (`7.18.17106.0` is `17106`; `SensorBuild`); whether a bare number is accepted, rather than the tagged form its docs show (`20008|n-1|tagged|1`), is for the first real run.
+  **The reinstall job's version is the sensor's own four-part string** (`7.18.17106.0`), not the three-part form the install policy pins (`7.18.17106`), and nothing has shown the Sensor Download
+  filter accepts it: **unverified, check on the first real run** (a failure there ends as an alert, not silently).
+  **Precedence** is changed only after the combined policy list (`/policy/combined/sensor-update/v2`) is checked to be in `precedence` order, with the platform default left out of the
+  PATCH; the order is read back afterwards, and either mismatch is a `FalconPrecedenceException` that fails a route still in `Requested` at once (a `FalconRepairFatalException`, as a missing scope is).
+- **Protection off** is when Falcon reports the temporary policy applied to the device, **or** `uninstall_protection` `DISABLED`:
+  the second PC done by hand showed `applied=false` while protection was already off. Limit one hour.
+- **The uninstall** is a log collection carrying only the `falcon-uninstall` action (`LogCollection.FalconUninstallAction`), asked for
+  once protection is off, and read back from the upload's `hardware.actions`. `done` moves the route on (and alerts); `deferred` or a collection
+  nobody answered is asked again inside the 24 hours after protection went off (the PC may be switched off); anything else fails the route.
+- **When the repair has finished is what the agent says** (IP-1342 review). `Repairing` ends when `windowsUpdateState.repairInstall` (`RepairInstallReport`, from the
+  agent's `repair_install::report`) shows an outcome, `repaired` or `gaveUp`, later than the uninstall. A restart is not used: one before setup has started (it waits for mains power) would have put
+  Falcon back under the repair. The 3-day limit (`RepairWithin`) stays, and past it the route fails, still putting Falcon back.
+- **The reinstall** is a `SecurityAgentInstallJob` made by `ForRepairRoute` at the version the PC had (`SensorVersionBefore`), with
+  `BypassReason` set. It ignores the policy's `InstallsEnabled` kill switch and its pinned version, **and nothing else**:
+  a server, maintenance, a removed host and an excluded host still stop it (`SecurityAgentInstallPlanner.WhyNot(..., repairRouteJob)`, at `next` and `claim`).
+  While a route is open the planner makes no job of its own for the host. Installer fetch, caching and verification are the existing
+  flow, and the route follows the job: `Verified` is the job's.
+- **A failed route still cleans up, and still puts Falcon back** when it had already been uninstalled (a limit passed, the repair gave up), and is watched until it is back (`WatchReinstallAsync`):
+  an alert, at most once a day, when the reinstall job Failed or PrechecksFailed or is still not Verified after 3 days. A clean-up Falcon refuses is retried every pass, and the route stays open meanwhile.
+- **Alerts** go to the CVE alert webhook (else the investigation one) when Falcon is uninstalled, when it is verified back, and when a
+  route fails after the uninstall. Every state change is a `FalconRepairRoute` host event.
+- **Autonomy:** a PC with an open route is listed under the cause `falcon-repair` (`AutonomyCauseAnalyzer.FalconRepair`, `PatchNowEligible` false), while it is open only. `AutonomyInputs.LoadAsync`
+  takes the route repository as an optional last argument, so a handler built without it simply has no such cause.
+- **Routes:** `POST` and `GET /api/admin/hosts/{id}/falcon-repair-route` and `GET /api/admin/falcon-repair-route-scopes`, `[RequireAdminSession]`, no
+  nginx change. The POST refuses a host the trigger does not match, a server, a non-Windows host, a Falcon that is not reporting ok with a
+  device id and version, and Falcon not set up. The Windows agent's half is "CrowdStrike out of the way of a repair install" in
+  `clients/windows-agent/CLAUDE.md`.
 
 ## Tagging a host in Falcon while it is behind on patches
 

@@ -70,12 +70,12 @@ class HealthItem extends Equatable {
 
   /// Whether the Patch now button can act on this row.
   ///
-  /// Windows hosts only, for now: the Windows agent is the one that knows how to install the update
-  /// and restart on request, and an instruction a macOS or Linux agent cannot act on would be
-  /// dropped without a word. And only a row about the operating system: an application failure is
-  /// repaired from Failed Updates, where the script is.
+  /// Windows and Linux hosts (IP-1339): those agents install the operating-system update on a forced run
+  /// named for the system. The macOS agent is deliberately not offered it here, and an instruction an agent
+  /// cannot act on would be dropped without a word. And only a row about the operating system: an application
+  /// failure is repaired from Failed Updates, where the script is.
   bool get canPatchNow =>
-      (operatingSystem?.toLowerCase().contains('windows') ?? false) &&
+      patchNowNameFor(operatingSystem) != null &&
       (kind == HealthKind.osUpdate || (kind == HealthKind.offline && osUpdatePending));
 
   @override
@@ -101,6 +101,21 @@ class HealthItem extends Equatable {
 /// restart"; see `OS_FAILURE_APPLICATION_NAME` in its `os_update.rs`.
 const windowsPatchNowName = 'Windows';
 const windowsPatchNowPlatform = 'Windows';
+
+/// The same for a Linux host (`OS_FAILURE_APPLICATION_NAME` in the Linux agent's `os_update.rs`): its forced run
+/// installs the waiting package updates, new kernels included, and never restarts a desktop.
+const linuxPatchNowName = 'Linux';
+
+/// The name Patch now sends for a host's operating system, worked out from its operating-system text the way
+/// `hostSystem` does: `Windows`, `Linux`, or null for macOS and for a host whose system is not known (nothing is
+/// sent that no agent would act on).
+String? patchNowNameFor(String? operatingSystem) {
+  final os = (operatingSystem ?? '').toLowerCase();
+  if (os.isEmpty) return null;
+  if (os.contains('windows')) return windowsPatchNowName;
+  if (os.contains('mac') || os.contains('darwin')) return null;
+  return linuxPatchNowName;
+}
 
 /// Turns the outstanding failures and the host list into the rows Patch Health shows, worst first:
 /// operating system failures, then application failures, then offline hosts; within each, the

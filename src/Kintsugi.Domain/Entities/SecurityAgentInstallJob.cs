@@ -49,6 +49,11 @@ public class SecurityAgentInstallJob : BaseEntity
     public bool RestartRequired { get; private set; }
     public Guid? InstallerId { get; private set; }
 
+    /// <summary>Why this one job may run although the policy's <c>InstallsEnabled</c> is off, and at the version it names rather
+    /// than the policy's pin: the CrowdStrike repair route (IP-1342) took Falcon off this PC for a repair install and this puts
+    /// it back. Null for every other job, which the kill switch still stops.</summary>
+    public string? BypassReason { get; private set; }
+
     private SecurityAgentInstallJob()
     {
     }
@@ -64,6 +69,15 @@ public class SecurityAgentInstallJob : BaseEntity
         {
             HostId = hostId, Provider = provider, Platform = platform, Version = version, Status = SecurityInstallStatus.Queued, NotBeforeUtc = now,
         };
+    }
+
+    /// <summary>The job that puts Falcon back after a repair route removed it. It ignores the policy's kill switch and pin (see
+    /// <see cref="BypassReason"/>) and nothing else: servers, maintenance and removed hosts still stop it.</summary>
+    public static SecurityAgentInstallJob ForRepairRoute(Guid hostId, string provider, string platform, string version, Guid routeId, DateTimeOffset now)
+    {
+        var job = Create(hostId, provider, platform, version, now);
+        job.BypassReason = $"CrowdStrike repair route {routeId:D}: Falcon was removed from this PC for a repair install, so it goes back although installs are off.";
+        return job;
     }
 
     /// <summary>A record that the agent was found stopped, degraded or unknown, so nothing was installed over it.</summary>

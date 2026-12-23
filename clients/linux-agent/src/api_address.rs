@@ -15,6 +15,17 @@
 //! between its own front doors and nowhere else. `PATCHING_AGENT_API_BASE_URL` set in the environment
 //! is an administrator's explicit choice, and nothing here overrides it.
 //!
+//! A fresh install has no stored fallback, because it has never had a check-in answer to learn one
+//! from, so on a network that blocks 8443 it would never check in at all (IP-1337). `fallback_for`
+//! therefore derives one from `api_base_url` when none is stored: the same address with the port
+//! swapped between 8443 and 443 (https only, any other port derives nothing). The derived address is
+//! used exactly where a stored one is, for a check-in that cannot reach the primary and for
+//! enrolment (`enrol_send`: a connect failure or timeout is retried once there, but only at an https
+//! address on the same host, since the enrolment token goes with it; an answer of any kind, including a
+//! rejection, is not retried). A TLS handshake failure counts as a connect failure in `reqwest`, so a
+//! certificate error on 8443 is retried on 443 too; that is accepted, because the retry runs the same
+//! certificate checks.
+//!
 //! The same module is in clients/windows-agent/src/api_address.rs and clients/macos-agent/src/api_address.rs;
 //! keep the three in step.
 
@@ -65,6 +76,77 @@ pub fn after_advertised(primary: &str, fallback: Option<&str>, advertised: &str,
         return None;
     }
     Some(Addresses { primary: primary.to_string(), fallback: Some(advertised.trim().to_string()) })
+}
+
+/// The fallback for `api_base_url` when none is stored: the same address with its port swapped between
+/// 8443 and 443. `None` for an address that is not https, or is on any other port.
+pub fn derive_fallback(api_base_url: &str) -> Option<String> {
+    let mut url = reqwest::Url::parse(api_base_url.trim()).ok()?;
+    if url.scheme() != "https" {
+        return None;
+    }
+    let swapped = match url.port_or_known_default()? {
+        8443 => 443,
+        443 => 8443,
+        _ => return None,
+    };
+    // `set_port(Some(443))` on an https URL stores no port at all, which is the same address.
+    url.set_port(Some(swapped)).ok()?;
+    // `Url` always prints a bare "/" path; keep the form the address was written in.
+    let derived = url.to_string();
+    Some(if url.path() == "/" && !api_base_url.trim().ends_with('/') { derived.trim_end_matches('/').to_string() } else { derived })
+}
+
+/// The address to try when `config.api_base_url` cannot be reached: the stored fallback, else one derived
+/// from the primary. `None` when `PATCHING_AGENT_API_BASE_URL` set the address (an administrator's explicit
+/// choice, which derives nothing).
+pub fn fallback_for(config: &Config) -> Option<String> {
+    if config.api_base_url_from_env {
+        return None;
+    }
+    config.fallback_api_base_url.clone().or_else(|| derive_fallback(&config.api_base_url))
+}
+
+/// Whether a send failed because the server could not be reached at all (nothing connected, or nothing
+/// answered in time), as opposed to the server answering with an error. A TLS handshake failure is reported
+/// by `reqwest` as a connect error, so it counts here, on purpose: the retry is held to the same checks.
+pub fn unreachable(err: &reqwest::Error) -> bool {
+    err.is_connect() || err.is_timeout()
+}
+
+/// Sends an enrolment request to `config`'s address and, only when that cannot be reached, once to
+/// the fallback (`fallback_for`). `send` makes the request against the config it is given. When the
+/// fallback answers (with anything: a rejection is still an answer) both addresses are stored at `path` as
+/// after a successful check-in. The first error is the one returned if the fallback fails too.
+pub fn enrol_send<R>(
+    config: &Config,
+    path: &Path,
+    send: impl Fn(&Config) -> std::result::Result<R, reqwest::Error>,
+) -> std::result::Result<R, reqwest::Error> {
+    let err = match send(config) {
+        Ok(answer) => return Ok(answer),
+        Err(err) if unreachable(&err) => err,
+        Err(err) => return Err(err),
+    };
+    // The enrolment token goes to whatever address this picks, so a stored fallback somebody wrote by hand
+    // (plain http, or another host) is not used for it: only https on the same host, as `follow` requires of
+    // an address the server names. A derived fallback always passes.
+    let Some(fallback) = fallback_for(config).filter(|fallback| same_server(&config.api_base_url, fallback)) else {
+        return Err(err);
+    };
+
+    logging::warn(&format!("could not enrol at {}; trying the fallback address {fallback}", config.api_base_url));
+    match send(&config.at(&fallback)) {
+        Ok(answer) => {
+            let addresses = Addresses { primary: fallback, fallback: Some(config.api_base_url.clone()) };
+            switch(config, addresses, path, "the configured address could not be reached to enrol");
+            Ok(answer)
+        }
+        Err(fallback_err) => {
+            logging::warn(&format!("the fallback address {fallback} did not answer either: {fallback_err:#}"));
+            Err(err)
+        }
+    }
 }
 
 /// The bare key a `key = value` line sets, or `None` for a comment, a blank line or a table header.
@@ -172,9 +254,10 @@ pub fn register<R>(config: &Config, path: &Path, send: impl Fn(&str, bool) -> Re
         Ok(answer) => return Ok((answer, None)),
         Err(err) => err,
     };
-    let Some(fallback) = config.fallback_api_base_url.as_deref().filter(|_| !config.api_base_url_from_env) else {
+    let Some(fallback) = fallback_for(config) else {
         return Err(err);
     };
+    let fallback = fallback.as_str();
 
     logging::warn(&format!("could not check in at {}; trying the fallback address {fallback}", config.api_base_url));
     match send(fallback, false) {
@@ -345,6 +428,103 @@ mod tests {
         assert!(follow(&config(OLD, None), &path, Some("https://patch.example.test:8443/"), probe).is_none());
         assert!(follow(&config(OLD, None), &path, None, probe).is_none());
         assert_eq!(*probed.borrow(), 0);
+    }
+
+    #[test]
+    fn a_fallback_is_derived_by_swapping_8443_and_443() {
+        assert_eq!(derive_fallback("https://patch.example.test:8443").as_deref(), Some("https://patch.example.test"));
+        assert_eq!(derive_fallback("https://patch.example.test").as_deref(), Some("https://patch.example.test:8443"));
+        assert_eq!(derive_fallback("https://patch.example.test:443/").as_deref(), Some("https://patch.example.test:8443/"));
+        assert_eq!(derive_fallback("https://patch.example.test:8443/base").as_deref(), Some("https://patch.example.test/base"));
+    }
+
+    #[test]
+    fn no_fallback_is_derived_for_another_port_or_plain_http() {
+        assert_eq!(derive_fallback("https://patch.example.test:9000"), None);
+        assert_eq!(derive_fallback("http://patch.example.test:8443"), None);
+        assert_eq!(derive_fallback("http://patch.example.test"), None);
+        assert_eq!(derive_fallback("not a url"), None);
+    }
+
+    #[test]
+    fn a_stored_fallback_wins_and_the_environment_override_derives_nothing() {
+        assert_eq!(fallback_for(&config(OLD, None)).as_deref(), Some(NEW));
+        assert_eq!(fallback_for(&config(OLD, Some("https://other.example.test"))).as_deref(), Some("https://other.example.test"));
+        let pinned = Config { api_base_url_from_env: true, ..config(OLD, None) };
+        assert_eq!(fallback_for(&pinned), None);
+    }
+
+    #[test]
+    fn register_uses_a_derived_fallback_when_none_is_stored() {
+        let path = temp_config("derived", "api_base_url = \"https://patch.example.test:8443\"\n");
+        let (answer, moved) = register(&config(OLD, None), &path, |base, _| if base == OLD { anyhow::bail!("blocked") } else { Ok(1) }).unwrap();
+        assert_eq!(answer, 1);
+        let moved = moved.unwrap();
+        assert_eq!((moved.api_base_url.as_str(), moved.fallback_api_base_url.as_deref()), (NEW, Some(OLD)));
+    }
+
+    /// A real connect failure: nothing listens on port 1 of the loopback address.
+    fn refused() -> reqwest::Error {
+        reqwest::blocking::Client::new().get("http://127.0.0.1:1/").send().unwrap_err()
+    }
+
+    #[test]
+    fn enrolment_retries_at_the_fallback_after_a_connect_failure_and_stores_both() {
+        let path = temp_config("enrol", "api_base_url = \"https://patch.example.test:8443\"\n");
+        let tried = RefCell::new(Vec::new());
+        let answer = enrol_send(&config(OLD, None), &path, |c| {
+            tried.borrow_mut().push(c.api_base_url.clone());
+            if c.api_base_url == OLD { Err(refused()) } else { Ok(5) }
+        })
+        .unwrap();
+        assert_eq!(answer, 5);
+        assert_eq!(*tried.borrow(), vec![OLD.to_string(), NEW.to_string()]);
+        let parsed: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(parsed["api_base_url"].as_str(), Some(NEW));
+        assert_eq!(parsed["fallback_api_base_url"].as_str(), Some(OLD));
+    }
+
+    #[test]
+    fn enrolment_does_not_retry_when_the_server_answered_or_the_address_is_pinned() {
+        let path = temp_config("enrol-no-retry", "");
+        let tried = RefCell::new(0);
+        // The server answering (even with a rejection) is `Ok` at this level, so there is one send only.
+        assert!(enrol_send(&config(OLD, None), &path, |_| { *tried.borrow_mut() += 1; Ok(()) }).is_ok());
+        assert_eq!(*tried.borrow(), 1);
+
+        let pinned = Config { api_base_url_from_env: true, ..config(OLD, None) };
+        assert!(enrol_send(&pinned, &path, |_| -> std::result::Result<(), reqwest::Error> { *tried.borrow_mut() += 1; Err(refused()) }).is_err());
+        assert_eq!(*tried.borrow(), 2);
+
+        // Port 9000 derives nothing, so a connect failure is final.
+        assert!(enrol_send(&config("https://patch.example.test:9000", None), &path, |_| -> std::result::Result<(), reqwest::Error> { *tried.borrow_mut() += 1; Err(refused()) }).is_err());
+        assert_eq!(*tried.borrow(), 3);
+    }
+
+    #[test]
+    fn enrolment_never_retries_at_a_hand_written_http_or_other_host_fallback() {
+        let path = temp_config("enrol-unsafe", "");
+        for unsafe_fallback in ["http://patch.example.test", "https://elsewhere.example.test", "http://elsewhere.example.test:8443"] {
+            let tried = RefCell::new(Vec::new());
+            let result = enrol_send(&config(OLD, Some(unsafe_fallback)), &path, |c| -> std::result::Result<(), reqwest::Error> {
+                tried.borrow_mut().push(c.api_base_url.clone());
+                Err(refused())
+            });
+            assert!(result.is_err());
+            assert_eq!(*tried.borrow(), vec![OLD.to_string()], "{unsafe_fallback} must not receive the enrolment token");
+        }
+    }
+
+    #[test]
+    fn enrolment_retries_at_a_stored_https_fallback_on_the_same_host() {
+        let path = temp_config("enrol-stored", "");
+        let tried = RefCell::new(Vec::new());
+        let result = enrol_send(&config(OLD, Some("https://patch.example.test:9443")), &path, |c| {
+            tried.borrow_mut().push(c.api_base_url.clone());
+            if c.api_base_url == OLD { Err(refused()) } else { Ok(()) }
+        });
+        assert!(result.is_ok());
+        assert_eq!(tried.borrow().len(), 2);
     }
 
     #[test]

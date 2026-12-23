@@ -3,8 +3,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kintsugi_web/core/di/locator.dart';
 import 'package:kintsugi_web/core/network/api_exception.dart';
 import 'package:kintsugi_web/data/models/settings_mapper.dart';
+import 'package:kintsugi_web/domain/entities/falcon_repair_route.dart';
 import 'package:kintsugi_web/domain/entities/settings.dart';
 import 'package:kintsugi_web/domain/repositories/repositories.dart';
+import 'package:kintsugi_web/domain/usecases/falcon_repair_route_usecases.dart';
 import 'package:kintsugi_web/domain/usecases/settings_usecases.dart';
 import 'package:kintsugi_web/presentation/settings/falcon_screen.dart';
 
@@ -53,6 +55,15 @@ const _fresh = FalconSettings(
   isConfigured: false,
 );
 
+/// The repair route's scope note on the screen (IP-1342): the two scopes, and no problem reported.
+class _Scopes implements FalconRepairRouteRepository {
+  @override
+  Future<FalconRepairScopes> scopes() async => const FalconRepairScopes(required: ['Host groups: Write', 'Sensor update policies: Write']);
+
+  @override
+  noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 Future<_Repo> _open(WidgetTester tester, FalconSettings stored, {ApiException? failRead}) async {
   tester.view.physicalSize = const Size(1400, 2600);
   tester.view.devicePixelRatio = 1;
@@ -61,7 +72,8 @@ Future<_Repo> _open(WidgetTester tester, FalconSettings stored, {ApiException? f
   await locator.reset();
   locator
     ..registerSingleton(GetFalconSettings(repo))
-    ..registerSingleton(UpdateFalconSettings(repo));
+    ..registerSingleton(UpdateFalconSettings(repo))
+    ..registerSingleton(GetFalconRepairScopes(_Scopes()));
   await tester.pumpWidget(const MaterialApp(home: Scaffold(body: FalconSettingsScreen())));
   await tester.pumpAndSettle();
   return repo;

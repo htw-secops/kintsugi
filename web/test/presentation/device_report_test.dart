@@ -29,7 +29,9 @@ import 'package:kintsugi_web/domain/entities/vulnerability.dart';
 import 'package:kintsugi_web/domain/repositories/repositories.dart';
 import 'package:kintsugi_web/domain/usecases/vulnerability_usecases.dart';
 import 'package:kintsugi_web/domain/usecases/autonomy_usecases.dart';
+import 'package:kintsugi_web/domain/entities/falcon_repair_route.dart';
 import 'package:kintsugi_web/domain/usecases/device_report_usecases.dart';
+import 'package:kintsugi_web/domain/usecases/falcon_repair_route_usecases.dart';
 import 'package:kintsugi_web/presentation/autonomy/autonomy_pdf.dart';
 import 'package:kintsugi_web/presentation/autonomy/autonomy_report.dart';
 import 'package:kintsugi_web/presentation/autonomy/autonomy_screen.dart';
@@ -180,6 +182,15 @@ class _EntryCall {
   final int aroundMinutes;
   final int skip;
   final int take;
+}
+
+/// A PC whose repair was not blocked by CrowdStrike: the repair route panel shows nothing, as on every device page before it.
+class _NoRepairRoute implements FalconRepairRouteRepository {
+  @override
+  Future<FalconRepairStatus> status(String hostId) async => const FalconRepairStatus(blocked: false, canStart: false);
+
+  @override
+  noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 class _Repo implements DeviceReportRepository {
@@ -738,6 +749,7 @@ void main() {
         ..registerSingleton(DeleteLogCollection(repo))
         ..registerSingleton(GetLogEntries(repo))
         ..registerSingleton(DownloadLogCollection(repo))
+        ..registerSingleton(GetFalconRepairStatus(_NoRepairRoute()))
         ..registerSingleton<FileSaver>(saver);
       final router = GoRouter(
         initialLocation: Routes.deviceReport('h1'),
