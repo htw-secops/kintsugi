@@ -224,6 +224,32 @@ public class SecurityAgentsTests
         Assert.Empty(list["without"].SecurityTools!);
     }
 
+    // ---- the per-device install switch (IP-1338) --------------------------------------------------------------------
+
+    [Theory]
+    [InlineData("true", true)]
+    [InlineData("false", false)]
+    [InlineData(null, null)]
+    public async Task TheInstallSwitch_RoundTripsFromTheAgentsJson_ToTheStoredRow_AndTheHostsList(string? wire, bool? expected)
+    {
+        var field = wire is null ? "" : $",\"security_agent_install_enabled\":{wire}";
+        var json = $"{{\"serialNumber\":\"S1\",\"security_agents\":[{{\"provider\":\"{Falcon}\",\"status\":\"ok\",\"status_reason\":null,\"version\":\"7.10.1\",\"device_id\":\"{Aid}\",\"cloud_connected\":null,\"checked_at\":\"2026-12-22T01:00:00Z\"}}]{field}}}";
+        var body = JsonSerializer.Deserialize<ReportSecurityAgentsCommand>(json)!;
+
+        Assert.Equal(expected, body.InstallEnabled);
+        await new ReportSecurityAgentsCommandHandler(
+                _hosts.Object, _repo.Object, new Mock<IUnitOfWork>().Object,
+                new Kintsugi.Application.SecurityAgentInstall.SecurityAgentInstallPlanner(new Mock<ISecurityAgentInstallRepository>().Object, new Mock<ISecurityAgentExpectations>().Object))
+            .Handle(body with { SerialNumber = "S1" }, CancellationToken.None); // the serial comes from the certificate, not the body
+
+        var row = Assert.Single(_agents);
+        Assert.Equal(expected, row.InstallEnabled); // null = an older agent that did not say
+        var hosts = new Mock<IHostRepository>();
+        hosts.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync([_host]);
+        var list = await HostsList(hosts.Object, [row], []);
+        Assert.Equal(expected, Assert.Single(list["pc"].SecurityTools!).InstallEnabled);
+    }
+
     private static async Task<Dictionary<string, Kintsugi.Application.Hosts.HostDto>> HostsList(
         IHostRepository hosts, IReadOnlyList<HostSecurityAgent> rows, IReadOnlyList<(Guid, string)> changed)
     {

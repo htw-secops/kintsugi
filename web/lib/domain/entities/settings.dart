@@ -1025,13 +1025,15 @@ class FalconSettings extends Equatable {
     this.lastError,
     this.browserUpdateApps = const [],
     this.lastSyncDevices,
+    this.lastErrorUtc,
+    this.lastConnectedUtc,
   });
 
   final bool enabled;
   final String clientId;
   final bool hasClientSecret;
 
-  /// The effective value, default included.
+  /// The address the secret is sent to. Empty until a cloud region has been chosen: a blank address no longer means US-1.
   final String apiBaseUrl;
   final bool isApiBaseUrlDefault;
 
@@ -1046,7 +1048,12 @@ class FalconSettings extends Equatable {
   final int? lastSyncFindings;
   final int? lastSyncUnmatched;
   final int? lastSyncStale;
+  /// The last CrowdStrike connection problem, in words, and when it happened. Cleared by any call that works.
   final String? lastError;
+  final DateTime? lastErrorUtc;
+
+  /// When any CrowdStrike call last worked.
+  final DateTime? lastConnectedUtc;
 
   /// How many devices the last good device-list pull held (IP-1320). [lastSyncUtc], [lastSyncStatus] and [lastError] now describe
   /// that pull: the findings sync that used to write them is gone.
@@ -1070,6 +1077,8 @@ class FalconSettings extends Equatable {
         lastSyncUnmatched,
         lastSyncStale,
         lastError,
+        lastErrorUtc,
+        lastConnectedUtc,
         browserUpdateApps,
         lastSyncDevices,
       ];

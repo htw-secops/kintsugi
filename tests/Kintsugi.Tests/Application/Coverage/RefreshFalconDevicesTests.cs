@@ -22,7 +22,7 @@ public class RefreshFalconDevicesTests : IAsyncLifetime
     public async Task InitializeAsync()
     {
         _settings = new FalconSettingsRepository(_context);
-        await _settings.AddAsync(FalconSettings.Create(true, "client-id", "client-secret-made-up", null, null), CancellationToken.None);
+        await _settings.AddAsync(FalconSettings.Create(true, "client-id", "client-secret-made-up", "https://api.crowdstrike.com", null), CancellationToken.None);
         await _context.SaveChangesAsync();
     }
 

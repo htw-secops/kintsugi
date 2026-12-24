@@ -43,7 +43,7 @@ public class FalconRepairRouteTests
     public FalconRepairRouteTests()
     {
         _db.Hosts.Add(_host);
-        _db.FalconSettings.Add(FalconSettings.Create(true, "client", "secret", null, null));
+        _db.FalconSettings.Add(FalconSettings.Create(true, "client", "secret", "https://api.crowdstrike.com", null));
         var row = HostSecurityAgent.Create(_host.Id, "crowdstrike_falcon", _clock.Now);
         row.Report(SecurityAgentStatus.Ok, null, "7.18.17106.0", Device, true, _clock.Now, null, _clock.Now);
         _db.HostSecurityAgents.Add(row);
@@ -986,7 +986,7 @@ public class FalconRepairRouteTests
     private static FalconRepairRouteClient ClientOver(Stub stub)
     {
         var settings = new Mock<IFalconSettingsRepository>();
-        settings.Setup(s => s.GetAsync(It.IsAny<CancellationToken>())).ReturnsAsync(FalconSettings.Create(true, "client", "secret", null, null));
+        settings.Setup(s => s.GetAsync(It.IsAny<CancellationToken>())).ReturnsAsync(FalconSettings.Create(true, "client", "secret", "https://api.crowdstrike.com", null));
         return new FalconRepairRouteClient(new HttpClient(stub), settings.Object);
     }
 

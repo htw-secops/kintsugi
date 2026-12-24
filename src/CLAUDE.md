@@ -3974,6 +3974,36 @@ regex, `[RequireAgentIdentity]`); the wire is hand-mirrored in each agent's `ins
   after 60 minutes.
 - **Verified means two things:** the agent's own report says `ok` with a device id (after the install), and
   `DeviceExistsAsync` (Hosts API) finds that id within 30 minutes; otherwise `verification_timeout`, flagged.
+- **A failing Falcon connection says why, once, and clears (IP-1338).** Redirects are never followed (the token request
+  carries the secret). `FalconApi.FailureAsync` turns a 301/302/307/308 into "CrowdStrike answered from another cloud
+  region (<host>). Set the API address on Settings > CrowdStrike to https://<host>." (the host only when the `Location`
+  header is a CrowdStrike API host, so a hostile redirect is never suggested), or, with no usable `Location`, "the API
+  address is probably for the wrong cloud region (US-1, US-2, EU-1, US-GOV-1)". **A blank API address is not US-1 any
+  more:** `FalconApi.RootAsync` refuses it ("No Falcon API address is set"; it and its other refusals are kept on
+  `LastError` but are plain `ExternalServiceException`s), and the settings validator and `FalconSettings.Apply` refuse an
+  empty one only while the integration is Enabled, so a blank row can still be switched off. Only `FalconConnectionException`
+  (HTTP status, redirect, unreachable, not JSON) counts as a failed pass or appears in the alert; "installer larger than the
+  limit" or "no installer at the pinned version" never do. Every Falcon client (`FalconApi`, the install
+  provider, `FalconHostTagger`) records on the tracked `FalconSettings` row: any call that works clears `LastError` and sets
+  `LastConnectedUtc`; any that fails sets `LastError` and `LastErrorUtc` (saved by the caller's next save). `next` still answers
+  the agent "no job" when Falcon fails (the agent contract is unchanged), but now also puts the scrubbed words on the job
+  (`Error`, status stays `Queued`) and on the settings, and logs a warning with the job id. **The alert:**
+  `RunSecurityAgentInstallMaintenanceCommand` counts a pass that reached Falcon or did not (`FalconSettings.FailedPasses`).
+  While an error is open and the pass made no Falcon call, it asks Falcon for the customer id (never stored) so a
+  connection that came back is noticed. On the third failed pass in a row it posts one message, "Kintsugi cannot reach
+  CrowdStrike: <sentence> Security agent installs and Falcon tagging are paused until it works.", through
+  `IChatWebhookClient` to `DeviceInvestigationSettings.CveAlertWebhookUrl` (else the main Slack webhook, as the other
+  alerts). `ConnectionAlertSent` keeps it to once until a pass has worked; no webhook means only the settings error, and a
+  post that fails is tried again next pass. **The per-device switch:** each agent reports `security_agent_install_enabled`
+  (does `security-agent-install-enabled` exist), top level in the security agent report, optional; it is stored on the host's
+  `host_security_agents` rows as `InstallEnabled` (null = an older agent) and the device page shows "CrowdStrike install:
+  allowed on this device" / "not allowed on this device (no switch file)". The scopes the calls use: **Hosts: Read**
+  (device lookup), **Sensor Download: Read** (installer list, download, customer id), and **Hosts: Write** only for tagging;
+  "Vulnerabilities: Read" is no longer used (since 16 Dec). The settings row has no concurrency token, so an agent poll
+  (`next`) and the background pass can overwrite each other's `LastError` or pass counters; that costs at most a miscount
+  of one pass, which is accepted. The failure kind (`FalconFailureKind`: Auth, Permission, RateLimit, Server, Network,
+  Redirect, Other) lives on `FalconConnectionException` for the pass only (no column) and chooses the alert's lead-in.
+  `FalconApi.Describe` keeps the caller's hint ("check the client ID and secret", the scope) only for 400, 401 and 403.
 - **Not confirmed against the live API:** the Sensor Download endpoints, the filter and the field names
   (`FalconSecurityAgentInstallProvider`), and above all how Falcon names Linux distributions and versions
   (`LinuxOsTokens`). The policy and the jobs are admin-only (`/api/admin/security-agent-install-policy`,

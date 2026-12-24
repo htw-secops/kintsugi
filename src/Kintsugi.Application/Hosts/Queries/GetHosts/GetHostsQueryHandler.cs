@@ -163,7 +163,7 @@ public class GetHostsQueryHandler : IRequestHandler<GetHostsQuery, IReadOnlyList
                     Snipe = coverageContext.SnipePulledUtc is null || host.Role != HostRole.EndUserDevice ? null : HostSnipeDto.From(coverageContext.SnipeFor(host), snipeUrl, coverageContext.SnipePulledUtc.Value),
                     SecurityTools = securityRows[host.Id]
                         .OrderBy(r => r.Provider, StringComparer.Ordinal)
-                        .Select(r => new SecurityToolDto(r.Provider, r.Status.ToString().ToLowerInvariant(), r.StatusReason, r.Version, r.CheckedAtUtc, r.LastReportedUtc))
+                        .Select(r => new SecurityToolDto(r.Provider, r.Status.ToString().ToLowerInvariant(), r.StatusReason, r.Version, r.CheckedAtUtc, r.LastReportedUtc, r.InstallEnabled))
                         .ToList(),
                 };
                 return dto.WithRecoveryKey(escrowed.Contains(host.Id));

@@ -7,7 +7,7 @@ public class FalconSettingsSyncTests
 {
     private static readonly DateTimeOffset T0 = new(2026, 12, 9, 6, 0, 0, TimeSpan.Zero);
 
-    private static FalconSettings Configured() => FalconSettings.Create(true, "id", "secret", null, null);
+    private static FalconSettings Configured() => FalconSettings.Create(true, "id", "secret", "https://api.crowdstrike.com", null);
 
     [Fact]
     public void AFailedSync_MovesLastSyncUtc_ButNotTheLastSuccess()
@@ -39,5 +39,39 @@ public class FalconSettingsSyncTests
     {
         Assert.False(Configured().IsCurrent(T0));
         Assert.Null(Configured().LastSuccessUtc);
+    }
+
+    [Fact]
+    public void ASuccess_ClearsTheErrorAndItsTime_AndRecordsWhenItWorked()
+    {
+        var settings = Configured();
+        var at = DateTimeOffset.Parse("2026-12-22T01:00:00Z");
+        settings.RecordConnectionError("CrowdStrike redirected the request.", at.AddHours(-1));
+        Assert.NotNull(settings.LastErrorUtc);
+
+        settings.RecordConnected(at);
+
+        Assert.Null(settings.LastError);
+        Assert.Null(settings.LastErrorUtc);
+        Assert.Equal(at, settings.LastConnectedUtc);
+    }
+
+    [Fact]
+    public void TheAlertIsDueOnTheThirdFailedPass_UntilItIsMarkedSent_AndAGoodPassStartsAgain()
+    {
+        var settings = Configured();
+
+        Assert.False(settings.RecordFailedPass());
+        Assert.False(settings.RecordFailedPass());
+        Assert.True(settings.RecordFailedPass());
+        Assert.True(settings.RecordFailedPass(), "still due while the post has not gone out");
+        settings.MarkConnectionAlertSent();
+        Assert.False(settings.RecordFailedPass());
+
+        settings.RecordGoodPass();
+
+        Assert.Equal(0, settings.FailedPasses);
+        Assert.False(settings.ConnectionAlertSent);
+        Assert.False(settings.RecordFailedPass());
     }
 }

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kintsugi_web/core/di/locator.dart';
 import 'package:kintsugi_web/core/theme/app_theme.dart';
+import 'package:kintsugi_web/data/models/host_mapper.dart';
 import 'package:kintsugi_web/data/models/security_agent_install_mapper.dart';
 import 'package:kintsugi_web/domain/entities/enums.dart';
 import 'package:kintsugi_web/domain/entities/host.dart';
@@ -35,12 +36,12 @@ SecurityAgentInstall _job(
   flaggedForIt: flagged,
 );
 
-Future<void> _open(WidgetTester tester, List<SecurityAgentInstall> jobs) async {
+Future<void> _open(WidgetTester tester, List<SecurityAgentInstall> jobs, {List<SecurityTool> tools = const []}) async {
   locator.registerSingleton(GetHostSecurityAgentInstalls(_Repo(jobs)));
   tester.view.physicalSize = const Size(900, 2400);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
-  const host = HostSummary(
+  final host = HostSummary(
     id: 'h1',
     hostname: 'laptop-01',
     serialNumber: 'SER-1',
@@ -55,11 +56,12 @@ Future<void> _open(WidgetTester tester, List<SecurityAgentInstall> jobs) async {
     unpatchedCveCount: 0,
     patchedCveCount: 0,
     removalRequested: false,
+    securityTools: tools,
   );
   await tester.pumpWidget(
     MaterialApp(
       theme: AppTheme.light(),
-      home: const Scaffold(body: HostDetailsPanel(host: host)),
+      home: Scaffold(body: HostDetailsPanel(host: host)),
     ),
   );
   await tester.pumpAndSettle();
@@ -86,6 +88,44 @@ void main() {
     expect(job.attempts, 2);
     expect(job.flaggedForIt, isTrue);
     expect(job.createdAtUtc, isNotNull);
+  });
+
+  test('the mapper reads the install switch the agent reported, and null for an older agent', () {
+    // host_mapper reads securityTools[].installEnabled; the entity keeps null as "the agent did not say".
+    const allowed = SecurityTool(provider: 'crowdstrike_falcon', status: 'missing', installEnabled: true);
+    const older = SecurityTool(provider: 'crowdstrike_falcon', status: 'missing');
+    expect(allowed.installEnabled, isTrue);
+    expect(older.installEnabled, isNull);
+  });
+
+  test('installEnabled reads a boolean, and anything else (a string, a number) as null', () {
+    List<bool?> read(Object? value) => hostFromJson({
+          'id': 'a',
+          'securityTools': [
+            {'provider': 'crowdstrike_falcon', 'installEnabled': value},
+          ],
+        }).securityTools.map((t) => t.installEnabled).toList();
+
+    expect(read(true), [true]);
+    expect(read(false), [false]);
+    expect(read('true'), [null]);
+    expect(read(1), [null]);
+    expect(read(null), [null]);
+  });
+
+  testWidgets('the device page says whether CrowdStrike may be installed on it', (tester) async {
+    await _open(tester, const [], tools: const [SecurityTool(provider: 'crowdstrike_falcon', status: 'missing', installEnabled: true)]);
+    expect(find.text('CrowdStrike install: allowed on this device'), findsOneWidget);
+  });
+
+  testWidgets('without the switch file it says not allowed, and an older agent says nothing', (tester) async {
+    await _open(tester, const [], tools: const [SecurityTool(provider: 'crowdstrike_falcon', status: 'missing', installEnabled: false)]);
+    expect(find.text('CrowdStrike install: not allowed on this device (no switch file)'), findsOneWidget);
+  });
+
+  testWidgets('an older agent that did not say shows no install line', (tester) async {
+    await _open(tester, const [], tools: const [SecurityTool(provider: 'crowdstrike_falcon', status: 'missing')]);
+    expect(find.textContaining('CrowdStrike install:'), findsNothing);
   });
 
   testWidgets('shows nothing when there are no attempts', (tester) async {

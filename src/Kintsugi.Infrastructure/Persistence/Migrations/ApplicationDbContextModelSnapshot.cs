@@ -1431,20 +1431,32 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                         .HasMaxLength(256)
                         .HasColumnType("character varying(256)");
 
+                    b.Property<bool>("ConnectionAlertSent")
+                        .HasColumnType("boolean");
+
                     b.Property<DateTimeOffset>("CreatedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<bool>("Enabled")
                         .HasColumnType("boolean");
 
+                    b.Property<int>("FailedPasses")
+                        .HasColumnType("integer");
+
                     b.Property<int>("GraceHours")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("integer")
                         .HasDefaultValue(48);
 
+                    b.Property<DateTimeOffset?>("LastConnectedUtc")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("LastError")
                         .HasMaxLength(1000)
                         .HasColumnType("character varying(1000)");
+
+                    b.Property<DateTimeOffset?>("LastErrorUtc")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<DateTimeOffset?>("LastSuccessUtc")
                         .HasColumnType("timestamp with time zone");
@@ -2299,6 +2311,9 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
 
                     b.Property<Guid>("HostId")
                         .HasColumnType("uuid");
+
+                    b.Property<bool?>("InstallEnabled")
+                        .HasColumnType("boolean");
 
                     b.Property<DateTimeOffset>("LastReportedUtc")
                         .HasColumnType("timestamp with time zone");

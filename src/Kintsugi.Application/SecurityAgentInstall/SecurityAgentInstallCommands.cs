@@ -2,6 +2,7 @@ using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using FluentValidation;
 using MediatR;
+using Microsoft.Extensions.Logging;
 using Kintsugi.Application.Common.Exceptions;
 using Kintsugi.Application.Common.Interfaces;
 using Kintsugi.Application.UpgradePaths;
@@ -182,13 +183,17 @@ public class NextSecurityAgentInstallCommandHandler : IRequestHandler<NextSecuri
     private readonly IUnitOfWork _unitOfWork;
     private readonly TimeProvider _time;
     private readonly IArtifactSigningService _signing;
+    private readonly IFalconSettingsRepository _falconSettings;
+    private readonly ILogger<NextSecurityAgentInstallCommandHandler> _logger;
 
     public NextSecurityAgentInstallCommandHandler(
         IHostRepository hosts, ISecurityAgentRepository agents, ISecurityAgentInstallRepository repository,
         IEnumerable<ISecurityAgentInstallProvider> providers, IUnitOfWork unitOfWork, TimeProvider time,
-        IArtifactSigningService signing)
+        IArtifactSigningService signing, IFalconSettingsRepository falconSettings, ILogger<NextSecurityAgentInstallCommandHandler> logger)
     {
         _signing = signing;
+        _falconSettings = falconSettings;
+        _logger = logger;
         _hosts = hosts;
         _agents = agents;
         _repository = repository;
@@ -252,9 +257,22 @@ public class NextSecurityAgentInstallCommandHandler : IRequestHandler<NextSecuri
             offer = await provider.FindInstallerAsync(
                 new InstallerQuery(platform, facts.Architecture, facts.DistroId, facts.DistroVersion, facts.PackageFormat, version), cancellationToken);
         }
-        catch (ExternalServiceException)
+        catch (ExternalServiceException ex)
         {
-            return none; // the vendor cannot be asked right now: fail closed, try again next cycle
+            // The vendor cannot be asked right now: fail closed and try again next cycle. The agent still hears "no job" (its
+            // contract does not change), but the words are kept where a person looks: on the job and on the Falcon settings.
+            var why = InstallHandlerSupport.Scrub(ex.Message) ?? "Falcon could not be asked.";
+            _logger.LogWarning("Security agent install job {JobId}: the vendor could not be asked: {Error}", job.Id, why);
+            job.NoteVendorError(why);
+            (await _falconSettings.GetAsync(cancellationToken))?.RecordConnectionError(why, now);
+            await _unitOfWork.SaveChangesAsync(cancellationToken);
+            return none;
+        }
+
+        if (offer is not null)
+        {
+            // The call worked (the client already cleared the settings' error); a stale job error goes too.
+            job.NoteVendorError("");
         }
 
         if (offer is null)

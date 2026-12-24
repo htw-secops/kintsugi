@@ -8,9 +8,11 @@ namespace Kintsugi.Application.Hosts;
 
 /// <summary>What the device's agent last found for one security tool. Vendor-neutral: <c>Provider</c> is a plain id such as
 /// <c>crowdstrike_falcon</c>, so a new brand is a new value. <c>CheckedAtUtc</c> is when the agent ran the check (up to an hour
-/// old); it is not the vendor's own "last seen".</summary>
+/// old); it is not the vendor's own "last seen". <c>InstallEnabled</c> is whether the device has its per-device install switch
+/// (the <c>security-agent-install-enabled</c> file): true allowed, false not allowed, null an older agent that did not say.</summary>
 public record SecurityToolDto(
-    string Provider, string Status, string? StatusReason, string? Version, DateTimeOffset CheckedAtUtc, DateTimeOffset LastReportedUtc);
+    string Provider, string Status, string? StatusReason, string? Version, DateTimeOffset CheckedAtUtc, DateTimeOffset LastReportedUtc,
+    bool? InstallEnabled = null);
 
 public record HostDto(
     Guid Id,

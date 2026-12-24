@@ -39,6 +39,10 @@ public class HostSecurityAgent : BaseEntity
     public string? DetailJson { get; private set; }
     public DateTimeOffset LastReportedUtc { get; private set; }
 
+    /// <summary>Whether the device has its per-device install switch (<c>security-agent-install-enabled</c>), as its agent last
+    /// reported it for the whole device. Null is an older agent that did not say.</summary>
+    public bool? InstallEnabled { get; private set; }
+
     private HostSecurityAgent()
     {
     }
@@ -55,8 +59,9 @@ public class HostSecurityAgent : BaseEntity
 
     public void Report(
         SecurityAgentStatus status, string? statusReason, string? version, string? deviceId,
-        bool? cloudConnected, DateTimeOffset checkedAtUtc, string? detailJson, DateTimeOffset now)
+        bool? cloudConnected, DateTimeOffset checkedAtUtc, string? detailJson, DateTimeOffset now, bool? installEnabled = null)
     {
+        InstallEnabled = installEnabled;
         Status = status;
         StatusReason = statusReason;
         Version = version;

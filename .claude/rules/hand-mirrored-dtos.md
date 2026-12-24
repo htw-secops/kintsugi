@@ -290,7 +290,9 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   `security_agents.rs` `Entry` (one file, identical in the three crates): `security_agents[]` of `provider`,
   `status` (`ok|stopped|missing|degraded|unknown`), `status_reason` (`access_denied|timeout|not_found|parse_error|
   unsupported_platform`), `version`, `device_id`, `cloud_connected` (null is unknown), `checked_at`, optional
-  `detail`. The validator refuses a word it does not know, so a new status or reason needs the server first.
+  `detail`. The report also carries a top-level optional boolean `security_agent_install_enabled` (whether the device's
+  `security-agent-install-enabled` file exists; `ReportSecurityAgentsCommand.InstallEnabled`, stored on the rows, and
+  `SecurityToolDto.InstallEnabled` / `SecurityTool.installEnabled` in the host list; an older agent leaves it out = null). The validator refuses a word it does not know, so a new status or reason needs the server first.
   The config-defined providers (`SecurityAgentProvidersDto`) are read by the same file's `parse_definitions`.
   The admin UI reads `securityAgents`, `securityAgentsReason` and `securityAgentDeviceIdChanged` from `HostDto`
   in `host_mapper.dart`.
