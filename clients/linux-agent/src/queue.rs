@@ -86,6 +86,10 @@ pub enum RequestKind {
     /// only while a relaunch is actually pending (`browser_probe::answer`). Does nothing unless `browser-relaunch-enabled`
     /// exists in the state directory.
     BrowserPrompt,
+    /// "Restart now", the answer to the hourly question a regular restart schedule asks (`restart_schedule`). No body, and
+    /// nothing it could carry: the service restarts only if a restart schedule file exists, `restart_state()` still says a
+    /// restart is needed, the host is a desktop, the loop guard has not stopped restarts and apt is idle (`restart_now`).
+    RestartNow,
 }
 
 impl RequestKind {
@@ -100,11 +104,12 @@ impl RequestKind {
             RequestKind::CheckIn => "check-in.request",
             RequestKind::ForcedPatchRuns => "forced-patch-runs.request",
             RequestKind::BrowserPrompt => "browser-prompt.request",
+            RequestKind::RestartNow => "restart-now.request",
         }
     }
 
     fn from_file_name(file_name: &str) -> Option<Self> {
-        for kind in [RequestKind::Plan, RequestKind::AppPatch, RequestKind::OsUpdate, RequestKind::CheckIn, RequestKind::ForcedPatchRuns, RequestKind::BrowserPrompt] {
+        for kind in [RequestKind::Plan, RequestKind::AppPatch, RequestKind::OsUpdate, RequestKind::CheckIn, RequestKind::ForcedPatchRuns, RequestKind::BrowserPrompt, RequestKind::RestartNow] {
             if file_name.ends_with(kind.extension()) {
                 return Some(kind);
             }
@@ -440,6 +445,10 @@ pub trait RequestHandler {
     fn browser_prompt(&mut self, _body: &str) -> Result<String> {
         Ok(String::new())
     }
+    /// Answers a [`RequestKind::RestartNow`]. Refused by default: only the root service may restart.
+    fn restart_now(&mut self) -> Result<String> {
+        anyhow::bail!("this handler does not restart the computer")
+    }
 }
 
 /// The service's half of the handoff: processes every pending request found, oldest first, so a
@@ -593,6 +602,10 @@ fn run_request(kind: RequestKind, body: &str, handler: &mut impl RequestHandler)
             Err(err) => RequestResult { success: false, output: format!("{err:#}"), data: None, forced: Vec::new() },
         },
         RequestKind::BrowserPrompt => match handler.browser_prompt(body) {
+            Ok(output) => RequestResult { success: true, output, data: None, forced: Vec::new() },
+            Err(err) => RequestResult { success: false, output: format!("{err:#}"), data: None, forced: Vec::new() },
+        },
+        RequestKind::RestartNow => match handler.restart_now() {
             Ok(output) => RequestResult { success: true, output, data: None, forced: Vec::new() },
             Err(err) => RequestResult { success: false, output: format!("{err:#}"), data: None, forced: Vec::new() },
         },
@@ -781,7 +794,7 @@ mod tests {
 
     #[test]
     fn request_kind_round_trips_through_its_file_name() {
-        for kind in [RequestKind::Plan, RequestKind::AppPatch, RequestKind::OsUpdate, RequestKind::CheckIn, RequestKind::ForcedPatchRuns, RequestKind::BrowserPrompt] {
+        for kind in [RequestKind::Plan, RequestKind::AppPatch, RequestKind::OsUpdate, RequestKind::CheckIn, RequestKind::ForcedPatchRuns, RequestKind::BrowserPrompt, RequestKind::RestartNow] {
             let name = format!("1756512000-42-0.{}", kind.extension());
             assert_eq!(RequestKind::from_file_name(&name), Some(kind));
         }

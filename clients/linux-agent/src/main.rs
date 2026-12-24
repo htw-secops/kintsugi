@@ -40,6 +40,7 @@ mod install_security_agent;
 mod security_agents;
 mod security_install;
 mod security_probe;
+mod restart_schedule;
 mod server_patch;
 mod self_update;
 mod status;
@@ -327,6 +328,10 @@ fn run_remote_control_service() -> Result<()> {
         "kintsugi-agent (--remote-control) starting; api_base_url={} serial_number={serial_number}",
         config.api_base_url
     ));
+
+    // This is the one root unit that is always running, so it also keeps a desktop's restart schedule (IP-1340): a tick a
+    // minute, because "five minutes before the restart" cannot be hit from an hourly timer. See `restart_schedule`.
+    std::thread::spawn(restart_schedule::run_root_loop);
 
     // Never returns. systemd restarts the unit if it does.
     remote_control::run(serial_number);
@@ -1212,6 +1217,10 @@ impl RequestHandler for ServiceHandler<'_> {
     /// invocation, exactly as `run_daemon` does — see `check_in`'s own requirement. Builds its own
     /// client rather than reusing `self.client`, because a check-in may *enroll* (the identity this
     /// handler was given could be one the server has since refused) and the client has to follow.
+    fn restart_now(&mut self) -> Result<String> {
+        restart_schedule::restart_now()
+    }
+
     fn browser_prompt(&mut self, body: &str) -> Result<String> {
         Ok(browser_probe::answer(body))
     }
@@ -1484,6 +1493,60 @@ fn install_self_service(queue_dir: &std::path::Path, index: usize) {
     });
 }
 
+/// The restart notices (IP-1340): re-reads the root service's schedule each tick and shows each notice once per
+/// `restart_at`, remembered in `shown`. See `restart_schedule`.
+fn show_restart_notice(shown: &mut Option<(u64, restart_schedule::Notice)>) {
+    use restart_schedule::Notice;
+    let Some(schedule) = restart_schedule::load(&config::restart_schedule_path()) else {
+        *shown = None;
+        return;
+    };
+    let already = shown.filter(|(at, _)| *at == schedule.restart_at).map(|(_, notice)| notice);
+    // A put-back schedule has a new `restart_at` and is `waiting`: its notice is the Waiting one, said once, not every ten minutes.
+    let already = if schedule.waiting && already.is_none() { shown.map(|(_, n)| n).filter(|n| *n == Notice::Waiting) } else { already };
+    let Some(notice) = restart_schedule::due(&schedule, schedule::now_epoch(), already) else { return };
+    *shown = Some((schedule.restart_at, notice));
+    let at = restart_schedule::local_hhmm(schedule.restart_at);
+    let text = restart_schedule::notice_text(notice, &at);
+    match notice {
+        // The hourly question (regular schedule). On a thread of its own: it waits up to ten minutes for an answer, and this
+        // tick must go on. "Later", a closed window and the timeout all do nothing: the next question is an hour away and
+        // `restart_at` never moves.
+        Notice::Reminder(_) => {
+            // One question at a time: a second would open beside the first if `restart_at` changed while it was up.
+            static QUESTION_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if QUESTION_OPEN.compare_exchange(false, true, std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst).is_err() {
+                return;
+            }
+            std::thread::spawn(move || {
+                struct Open;
+                impl Drop for Open {
+                    fn drop(&mut self) {
+                        QUESTION_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
+                    }
+                }
+                let _open = Open;
+                match dialogs::ask_titled("Kintsugi restart", &text, "Restart now", "Later", 600) {
+                Ok(Some(true)) => {
+                    logging::info("the person chose Restart now");
+                    match queue::submit(&config::queue_dir(), RequestKind::RestartNow, "", Duration::from_secs(60)) {
+                        Ok(result) if result.success => {}
+                        Ok(result) => dialogs::notify("Kintsugi restart", &format!("Kintsugi could not restart this computer now: {}.", result.output.trim())),
+                        Err(err) => {
+                            logging::warn(&format!("Restart now could not be sent: {err:#}"));
+                            dialogs::notify("Kintsugi restart", "Kintsugi could not restart this computer now. It will do it at the time shown.");
+                        }
+                    }
+                }
+                Ok(_) => {}
+                Err(err) => logging::warn(&format!("could not ask about restarting: {err:#}")),
+                }
+            });
+        }
+        _ => dialogs::notify("Kintsugi restart", &text),
+    }
+}
+
 /// Puts the root service's hourly minute back on the menu's "Next check-in" line, which also
 /// un-greys both actions after a `CheckInStatus::InProgress`. `run_scheduler` gets this for free by
 /// clearing `shown_check_in` and letting its next tick recompute; the wait above has no such tick.
@@ -1653,6 +1716,7 @@ fn run_scheduler(
     // menu is only touched when the list actually changed.
     let self_service_path = config::self_service_path();
     let mut shown_offers: Option<Vec<self_service::Offer>> = None;
+    let mut shown_restart_notice: Option<(u64, restart_schedule::Notice)> = None;
 
     loop {
         // Tells the root service this host has somebody driving it, so it doesn't start patching
@@ -1702,6 +1766,8 @@ fn run_scheduler(
             tray_menu::report_check_in(next_check_in);
             shown_check_in = Some(next_check_in);
         }
+
+        show_restart_notice(&mut shown_restart_notice);
 
         let offers = self_service::load(&self_service_path);
         if shown_offers.as_ref() != Some(&offers) {

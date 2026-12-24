@@ -300,6 +300,67 @@ Shane's "both" (22 Dec):
   read keeps everything. A package with no `N.N.N-N` ABI in its name (`linux-image-generic`, a Raspberry Pi kernel) is never a
   candidate. This is the one place the agent removes packages: `autoremove` is still never run.
 
+## Desktop restarts: two schedules (`restart_schedule.rs`, IP-1340)
+
+A Linux desktop restarts itself into a new kernel on the same split as Windows (IP-1331 part G). Fixed in code: no server setting,
+no server change, no DTO. Servers never restart this way; they keep `server_patch`. The push session chose "Linux follows Windows"
+on 23 Dec under the owner's delegation and told him; he can overrule it.
+
+- **Urgent** (the restart has been needed for 7 days or more): `restart_at` = now + 1 h. Notices at T-60 ("Updates are installed...
+  at HH:MM"), T-30 and T-5; the root orders `shutdown -r +5 "..."` at T-5; restart at T.
+- **Regular** (less): `restart_at` = now + 8 h. Each whole hour from the schedule's start, while more than an hour remains
+  (T-8h to T-2h), the session asks "Restart now?" (`dialogs::ask_titled`, ten minutes). "Later", a closed window and the timeout do
+  nothing, and `restart_at` never moves. Then the same T-60 / T-30 / T-5 tail; the T-60 one is the plain notice, not another question.
+- **The anchor** is `Schedule.needed_since`: the first time the root tick saw `restart_state()` need a restart for this pending
+  kernel (else this `because` text, `pending_kernel`). Kept across rewrites, agent restarts and power-off; reset when the need clears
+  (the file is deleted) or the pending kernel changes. Never file times: dpkg keeps a package's build mtime on `/boot` files, so they
+  would make a fresh kernel look weeks old. A device that was already waiting when this agent arrived therefore starts regular.
+- **A missed schedule** (`restart_at` passed by more than 5 minutes: the device was off or asleep) is replaced by `restart_at` =
+  now + 1 h, urgent, anchor kept: no restart without the hour's notice. A regular schedule that turns urgent while open is left alone.
+- **Nobody signed in** (no live per-user heartbeat, and no live x11 or wayland session in `/run/systemd/sessions`): the schedule is
+  due at once and the next tick orders `shutdown -r now`, in both. **Every order**, this one included, first waits for the package
+  manager (dpkg/apt, dnf, yum, rpm or PackageKit running or locked: put back 10 minutes) and for the 30-minute spacing (kept in
+  `restart-history.json`, so a restart that did not boot the new kernel is not repeated every few minutes).
+- **The hour's notice counts from when the person arrived, not from when the schedule was written.** `Schedule.watched_since` is the
+  first tick of the current unbroken stretch in which somebody was signed in (a fresh heartbeat, or a logind graphical session of
+  `CLASS` starting `user`: `user`, `user-early`, `user-incomplete`, `user-light` and later ones count; a greeter, `manager` and a session with
+  no class are not a person); a tick that sees nobody clears it. `shutdown -r +5` is ordered only when
+  `watched_since <= restart_at - 60 min`; if somebody is signed in but arrived later (signed in after the schedule was written,
+  booted with nobody at the first tick, signed out and back in), `restart_at` = now + 1 h, urgent, `watched_since` = now, anchor
+  kept, with the notices from the start. Nobody signed in is unchanged: `shutdown -r now`, after the spacing and the installer hold,
+  so a desktop left at the login screen restarts at once. "Restart now" also obeys the 30-minute spacing (refused and logged).
+- **Logind decides when a person arrived.** When at least one live graphical user session exists and every one's `REALTIME=` (microseconds)
+  is readable, `watched_since` is the **newest** session start, in seconds: a new session is always a new sign-in, however quickly it
+  followed the last, and on a shared desktop the latest arrival decides. The heartbeat still counts as somebody signed in (never
+  `shutdown -r now`) but never carries a stretch on; with no logind session, or an unreadable start, the tick-based stretch above applies.
+- **A package manager starting during the five minutes cancels the order.** While a `shutdown -r +5` is well before the countdown fires (the history's
+  last order under 270 seconds old, so the cancel cannot race the shutdown it recalls; the schedule still there) and the installer check turns busy, the root runs `shutdown -c`, removes
+  that order from the history (it never happened, so neither the 30-minute spacing nor the loop guard counts it) and puts `restart_at` back
+  as waiting. **Only a countdown of ours that is still pending in this boot is cancelled**: the history records each order's kind
+  (`Countdown` for `+5`, `Immediate` for `now` and "Restart now"; an entry with no kind reads as `Immediate`), and the cancel needs the last
+  order to be a `Countdown` given under 270 s ago and after `btime` in `/proc/stat`, `/run/systemd/shutdown/scheduled` to exist, and an installer busy. Otherwise
+  no `shutdown -c` is run and the order stays on record, so the 30-minute spacing and the loop guard still count a restart that happened.
+  If `shutdown -c` fails the order stays on record too.
+- **The 30-minute spacing survives a change of running kernel.** `History.last_order_at` is what the spacing (and "Restart now") reads; a
+  new running kernel empties `orders`, which is all the loop guard counts, and never `last_order_at`, so a computer restarted a moment ago
+  is not restarted again whatever kernel it boots. A history file from before this field falls back to the newest of `orders`.
+- **Waking or booting inside the last hour**: the root remembers its last tick. A gap of more than 5 minutes (or a fresh start) with
+  `now >= restart_at - 1 h` and somebody signed in counts as missed: `restart_at` = now + 1 h, urgent, anchor kept.
+- **The anchor is also in `restart-history.json`** (`needed_key`, `needed_since`), so the loop guard, which deletes the schedule file,
+  does not lose it. It is cleared only when the need clears, and replaced when the key changes.
+- **A panic in a tick** is caught and logged each minute; the loop goes on. Only one "Restart now?" question is open at a time.
+- **Who runs it**: `restart_schedule::root_tick`, once a minute in the resident `--remote-control` unit (the hourly timer cannot hit
+  "five minutes before"), which is the schedule's only writer; the per-user agent re-reads `restart-schedule.json` (`0644`) each tick and
+  shows what is due. A host whose role `server_answer()` cannot say is treated as not restartable.
+- **Holds**: never while the dpkg/apt lock is held or an apt, dpkg or unattended-upgrade process runs (`restart_at` +10 minutes and the
+  "waiting for updates" notice); at most one order per 30 minutes; the loop guard (3 orders in 24 h for the same pending kernel stops
+  them and files one `Linux` failure, "Kintsugi restarted this computer 3 times in 24 hours and the new kernel <kernel> is still not
+  running"; cleared when the running kernel changes).
+- **`RequestKind::RestartNow`** (`restart-now.request`, no body) is what "Restart now" sends to `kintsugi-agent-queue.service`. It runs
+  `shutdown -r now` only if a schedule file exists, `restart_state()` still says a restart is needed, the host is a desktop, the loop
+  guard has not stopped restarts and apt is idle; otherwise it does nothing and says why. The order is recorded like any other, so the
+  guard counts it.
+
 ## Wi-Fi (`wifi.rs`, 0.34)
 
 Networks from the admin UI's Wi-Fi screen (IP-1266, this half IP-1270), replacing the NinjaOne Linux Wi-Fi
