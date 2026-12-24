@@ -1149,6 +1149,10 @@ attributing another product's CVEs to yours. The bulk result is reported with ev
 named: "12 of 40" and nothing else reads as a success, and the twenty-eight it passed over are
 precisely the ones that still need somebody.
 
+**Every bulk yes has a bulk no.** A group offers Confirm all and All N not applicable over the
+same unconfirmed members, and the selection toolbar offers Not applicable
+(`/mappings/not-applicable`), which also removes the findings of any confirmed row ticked.
+
 **The row's tick and the panel's Confirm are different actions.** The tick accepts the pair the row
 already carries, which the server confirms without asking NVD again — every stored suggestion was
 checked against the dictionary before it was written. The panel's button confirms what has just

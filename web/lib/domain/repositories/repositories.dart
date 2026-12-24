@@ -788,6 +788,8 @@ abstract interface class VulnerabilityRepository {
   /// Returns several subjects to the queue at once, discarding what each was matched against.
   Future<BulkMappingResult> resetMappings(List<String> ids);
 
+  Future<BulkMappingResult> markMappingsNotApplicable(List<String> ids);
+
   /// Says a CVE does not affect a product at any version, and removes the findings it produced.
   Future<void> markCveNotAffected({required String cpeMappingId, required String cveId, required String reason});
 

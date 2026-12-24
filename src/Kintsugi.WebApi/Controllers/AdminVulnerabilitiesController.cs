@@ -12,6 +12,7 @@ using Kintsugi.Application.Vulnerabilities.Commands.RequestCvePatchNow;
 using Kintsugi.Application.Vulnerabilities.Commands.ResetCpeMapping;
 using Kintsugi.Application.Vulnerabilities.Commands.ResetCpeMappings;
 using Kintsugi.Application.Vulnerabilities.Commands.SetCpeMappingNotApplicable;
+using Kintsugi.Application.Vulnerabilities.Commands.SetCpeMappingsNotApplicable;
 using Kintsugi.Application.Vulnerabilities.Queries.GetCpeMappings;
 using Kintsugi.Application.Vulnerabilities.Queries.GetCveImpact;
 using Kintsugi.Application.Vulnerabilities.Queries.GetCveRemediation;
@@ -248,6 +249,14 @@ public class AdminVulnerabilitiesController : ControllerBase
     public async Task<ActionResult<BulkCpeMappingResultDto>> ResetMany(
         [FromBody] BulkCpeMappingRequest request, CancellationToken cancellationToken) =>
         Ok(await _sender.Send(new ResetCpeMappingsCommand(request.Ids ?? Array.Empty<Guid>()), cancellationToken));
+
+    /// <summary>Marks several subjects not applicable at once.</summary>
+    [HttpPost("mappings/not-applicable")]
+    [ProducesResponseType(typeof(BulkCpeMappingResultDto), StatusCodes.Status200OK)]
+    public async Task<ActionResult<BulkCpeMappingResultDto>> NotApplicableMany(
+        [FromBody] BulkCpeMappingRequest request, CancellationToken cancellationToken) =>
+        Ok(await _sender.Send(
+            new SetCpeMappingsNotApplicableCommand(request.Ids ?? Array.Empty<Guid>()), cancellationToken));
 
     /// <summary>Records that a subject has no meaningful CPE, taking it out of the "not assessed"
     /// count — a decision rather than a gap.</summary>

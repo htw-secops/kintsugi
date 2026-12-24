@@ -407,6 +407,7 @@ void _registerUseCases() {
     ..registerSingleton(ConfirmCpeMappings(vulnerabilities))
     ..registerSingleton(ResetCpeMappings(vulnerabilities))
     ..registerSingleton(MarkCpeMappingNotApplicable(vulnerabilities))
+    ..registerSingleton(MarkCpeMappingsNotApplicable(vulnerabilities))
     ..registerSingleton(ResetCpeMapping(vulnerabilities))
     ..registerSingleton(MarkCveNotAffected(vulnerabilities))
     ..registerSingleton(RemoveCveNotAffected(vulnerabilities))

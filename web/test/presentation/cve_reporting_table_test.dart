@@ -884,6 +884,9 @@ class _FakeVulnerabilityRepository implements VulnerabilityRepository {
   Future<BulkMappingResult> resetMappings(List<String> ids) => throw UnimplementedError();
 
   @override
+  Future<BulkMappingResult> markMappingsNotApplicable(List<String> ids) => throw UnimplementedError();
+
+  @override
   Future<void> markMappingNotApplicable({required String id, String? notes}) =>
       throw UnimplementedError();
 
