@@ -29,15 +29,6 @@ class GetKevBacklog {
   Future<KevBacklog> call({int days = 60}) => _repository.kevBacklog(days: days);
 }
 
-/// Which devices run an operating system its vendor no longer fixes.
-class GetEndOfLifeReport {
-  const GetEndOfLifeReport(this._repository);
-
-  final AutonomyRepository _repository;
-
-  Future<EndOfLifeReport> call() => _repository.endOfLifeReport();
-}
-
 /// The outstanding exploited CVEs with their ages, for the report behind the KEV chart.
 class GetExposureReport {
   const GetExposureReport(this._repository);
@@ -45,6 +36,33 @@ class GetExposureReport {
   final AutonomyRepository _repository;
 
   Future<ExposureReport> call() => _repository.exposureReport();
+}
+
+/// Records or clears who answers for an exploited CVE, by when, and what protects devices until then.
+class SetCveTreatment {
+  const SetCveTreatment(this._repository);
+
+  final AutonomyRepository _repository;
+
+  Future<void> call(String cveId, {required String owner, DateTime? targetDate, String? interimControl}) =>
+      _repository.setCveTreatment(cveId, owner: owner, targetDate: targetDate, interimControl: interimControl);
+}
+
+class ClearCveTreatment {
+  const ClearCveTreatment(this._repository);
+
+  final AutonomyRepository _repository;
+
+  Future<void> call(String cveId) => _repository.clearCveTreatment(cveId);
+}
+
+/// Which devices run an operating system its vendor no longer fixes.
+class GetEndOfLifeReport {
+  const GetEndOfLifeReport(this._repository);
+
+  final AutonomyRepository _repository;
+
+  Future<EndOfLifeReport> call() => _repository.endOfLifeReport();
 }
 
 /// A page of the devices held up by one cause, so a fleet of any size is read a page at a time.

@@ -1,3 +1,4 @@
+import 'bar_3d.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -94,7 +95,32 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
   List<ExposedApplication>? _exposedApps;
   String? _mappingError;
   ReportOptions _options = const ReportOptions();
+
+  /// The exploited-CVE and operating-system reports, for the optional report sections. Null until read, and left null if
+  /// they cannot be: a ticked section then says it could not be read, rather than showing zeros.
+  ExposureReport? _exposure;
+  EndOfLifeReport? _endOfLife;
   final _commentary = TextEditingController();
+
+  /// The customer's questions and our answers, one pair of boxes each. Held here, not saved: the administrator checks them
+  /// against their own policy each time.
+  final _policyRows = <_PolicyRow>[
+    for (final i in defaultPolicyItems) _PolicyRow(TextEditingController(text: i.question), TextEditingController(text: i.answer)),
+  ];
+
+  List<PolicyItem> get _policyItems => [for (final r in _policyRows) PolicyItem(r.question.text, r.answer.text, topic: r.topic)];
+
+  ReportDocument _buildReport(Autonomy data, DateTime now) => buildAutonomyReport(
+        data,
+        _options.copyWith(commentary: _commentary.text, policyItems: _policyItems),
+        now,
+        exposure: _exposure,
+        endOfLife: _endOfLife,
+        kev: _kev,
+        assessed: _assessed,
+        notAssessed: _notAssessed,
+        exposedApps: _exposedApps,
+      );
 
   @override
   void initState() {
@@ -104,6 +130,7 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
     _loadKev();
     _kevPoll = Timer.periodic(const Duration(minutes: 1), (_) => _loadKev());
     _loadMappingReview();
+    _loadReportData();
     _loadMostExposed();
     _load();
   }
@@ -113,6 +140,10 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
     _kevPoll?.cancel();
     _kevExpiry?.cancel();
     _commentary.dispose();
+    for (final r in _policyRows) {
+      r.question.dispose();
+      r.answer.dispose();
+    }
     super.dispose();
   }
 
@@ -138,6 +169,26 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
       }
     } finally {
       _readingKev = false;
+    }
+  }
+
+  Future<void> _loadReportData() async {
+    // Registered or not, as the mapping card is: a test that pumps this page alone has neither report.
+    if (locator.isRegistered<GetExposureReport>()) {
+      try {
+        final exposure = await locator<GetExposureReport>()();
+        if (mounted) setState(() => _exposure = exposure);
+      } on ApiException {
+        if (mounted) setState(() => _exposure = null);
+      }
+    }
+    if (locator.isRegistered<GetEndOfLifeReport>()) {
+      try {
+        final endOfLife = await locator<GetEndOfLifeReport>()();
+        if (mounted) setState(() => _endOfLife = endOfLife);
+      } on ApiException {
+        if (mounted) setState(() => _endOfLife = null);
+      }
     }
   }
 
@@ -283,7 +334,7 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
     });
     try {
       final now = DateTime.now();
-      final bytes = await reportToPdf(buildAutonomyReport(data, _options.copyWith(commentary: _commentary.text), now));
+      final bytes = await reportToPdf(_buildReport(data, now));
       await locator<FileSaver>().save(
         bytes,
         'kintsugi-patching-report-${DateFormat('yyyy-MM-dd').format(now)}.pdf',
@@ -400,9 +451,11 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
       ];
 
   List<Widget> _report(Autonomy data) {
-    final document = buildAutonomyReport(data, _options.copyWith(commentary: _commentary.text), DateTime.now());
+    final document = _buildReport(data, DateTime.now());
+    final internal = _options.audience == ReportAudience.internal;
 
-    Widget option(String label, bool value, void Function(bool) onChanged) => InkWell(
+    Widget option(String label, bool value, void Function(bool) onChanged, {Key? key}) => InkWell(
+          key: key,
           onTap: () => setState(() => onChanged(!value)),
           child: Row(mainAxisSize: MainAxisSize.min, children: [
             Checkbox(value: value, onChanged: (v) => setState(() => onChanged(v ?? false))),
@@ -411,11 +464,47 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
           ]),
         );
 
+    // A section for the customer's questions, with its own detail boxes underneath. The detail names CVEs, people or
+    // operating systems, so it is offered only while the section is ticked and starts unticked.
+    Widget group(String label, bool value, void Function(bool) onChanged, String key, List<Widget> details) => Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            option(label, value, onChanged, key: Key(key)),
+            if (value)
+              Padding(
+                padding: const EdgeInsets.only(left: 28),
+                child: Wrap(children: details),
+              ),
+          ],
+        );
+
     return [
       KintsugiPanel(
         child: Padding(
           padding: const EdgeInsets.all(14),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Wrap(
+              spacing: 12,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text('AUDIENCE', style: AppTheme.label(color: context.palette.muted, size: 10.5)),
+                SegmentedButton<ReportAudience>(
+                  key: const Key('report-audience'),
+                  showSelectedIcon: false,
+                  segments: const [
+                    ButtonSegment(value: ReportAudience.internal, label: Text('Internal')),
+                    ButtonSegment(value: ReportAudience.customer, label: Text('Customer')),
+                  ],
+                  selected: {_options.audience},
+                  onSelectionChanged: (v) => setState(() => _options = _options.copyWith(audience: v.first)),
+                ),
+                Text(
+                  internal ? 'Includes why patching is slow and how to be faster.' : 'Leaves those out and never names a device or an owner.',
+                  style: AppTheme.label(color: context.palette.muted, size: 10.5),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
             Wrap(
               spacing: 4,
               runSpacing: 4,
@@ -425,14 +514,125 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
                 const SizedBox(width: 8),
                 option('Executive summary', _options.summary, (v) => _options = _options.copyWith(summary: v)),
                 option('KPIs and RAG bands', _options.kpis, (v) => _options = _options.copyWith(kpis: v)),
-                option('Why patching is slow', _options.causes, (v) => _options = _options.copyWith(causes: v)),
+                if (internal) option('Why patching is slow', _options.causes, (v) => _options = _options.copyWith(causes: v)),
                 option('Device health', _options.health, (v) => _options = _options.copyWith(health: v)),
-                option('How to be faster', _options.faster, (v) => _options = _options.copyWith(faster: v)),
+                if (internal) option('How to be faster', _options.faster, (v) => _options = _options.copyWith(faster: v)),
                 option('Trends', _options.trends, (v) => _options = _options.copyWith(trends: v)),
                 option('Patches over time', _options.chart, (v) => _options = _options.copyWith(chart: v)),
                 PrimaryButton(label: 'Download PDF', busy: _saving, onPressed: () => _download(data)),
               ],
             ),
+            const SizedBox(height: 8),
+            Text('FOR A CUSTOMER\'S QUESTIONS', style: AppTheme.label(color: context.palette.muted, size: 10.5)),
+            Wrap(
+              spacing: 24,
+              crossAxisAlignment: WrapCrossAlignment.start,
+              children: [
+                group('KEV backlog', _options.kev, (v) => _options = _options.copyWith(kev: v), 'report-kev', const []),
+                group('Most exposed', _options.mostExposed, (v) => _options = _options.copyWith(mostExposed: v), 'report-most-exposed', [
+                  if (internal)
+                    option('Name the devices', _options.mostExposedNames, (v) => _options = _options.copyWith(mostExposedNames: v),
+                        key: const Key('report-most-exposed-names')),
+                ]),
+                group('Outstanding exploited vulnerabilities', _options.exposure, (v) => _options = _options.copyWith(exposure: v), 'report-exposure', [
+                  option('List each CVE', _options.exposureCves, (v) => _options = _options.copyWith(exposureCves: v), key: const Key('report-exposure-cves')),
+                ]),
+                group('Who answers for each CVE', _options.ownership, (v) => _options = _options.copyWith(ownership: v), 'report-ownership', [
+                  // Never offered on a customer's copy, which prints the counts only.
+                  if (internal)
+                    option('Owner names, target dates and controls', _options.ownershipDetail, (v) => _options = _options.copyWith(ownershipDetail: v),
+                        key: const Key('report-ownership-detail')),
+                ]),
+                group('Security policy and procedures', _options.policy, (v) => _options = _options.copyWith(policy: v), 'report-policy', const []),
+                group('Operating system support', _options.osSupport, (v) => _options = _options.copyWith(osSupport: v), 'report-os', [
+                  option('List each operating system', _options.osSupportRows, (v) => _options = _options.copyWith(osSupportRows: v),
+                      key: const Key('report-os-rows')),
+                ]),
+              ],
+            ),
+            if (_options.policy) ...[
+              const SizedBox(height: 12),
+              Wrap(spacing: 12, crossAxisAlignment: WrapCrossAlignment.center, children: [
+                Text('PLACE THE QUESTIONS', style: AppTheme.label(color: context.palette.muted, size: 10.5)),
+                SegmentedButton<bool>(
+                  key: const Key('report-policy-place'),
+                  showSelectedIcon: false,
+                  segments: const [
+                    ButtonSegment(value: true, label: Text('At the top')),
+                    ButtonSegment(value: false, label: Text('At the end')),
+                  ],
+                  selected: {_options.policyFirst},
+                  onSelectionChanged: (v) => setState(() => _options = _options.copyWith(policyFirst: v.first)),
+                ),
+              ]),
+              const SizedBox(height: 12),
+              LabelledField(
+                label: 'Questions and answers for this customer',
+                hints: const [
+                  HintText('Numbered in the report in this order; a question under a topic reads 1.1, 1.2. An item with no question is left out. This is your policy, not Kintsugi\'s: check every answer before you send the report.'),
+                ],
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  for (var i = 0; i < _policyRows.length; i++)
+                    Padding(
+                      padding: EdgeInsets.only(bottom: 10, top: _policyRows[i].topic && i > 0 ? 8 : 0),
+                      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        SizedBox(
+                          width: 40,
+                          child: Padding(
+                            padding: const EdgeInsets.only(top: 10),
+                            child: Text(policyNumbers(_policyItems)[i], style: TextStyle(fontWeight: _policyRows[i].topic ? FontWeight.bold : FontWeight.normal)),
+                          ),
+                        ),
+                        Expanded(
+                          child: Column(children: [
+                            KintsugiTextField(
+                              key: Key('report-policy-question-$i'),
+                              controller: _policyRows[i].question,
+                              hintText: _policyRows[i].topic ? 'Topic heading' : 'Question',
+                              maxLength: policyQuestionLimit,
+                              onChanged: (_) => setState(() {}),
+                            ),
+                            if (!_policyRows[i].topic) ...[
+                              const SizedBox(height: 6),
+                              KintsugiTextField(
+                                key: Key('report-policy-answer-$i'),
+                                controller: _policyRows[i].answer,
+                                hintText: 'Answer',
+                                minLines: 2,
+                                maxLines: 6,
+                                maxLength: policyAnswerLimit,
+                                onChanged: (_) => setState(() {}),
+                              ),
+                            ],
+                          ]),
+                        ),
+                        IconButton(
+                          key: Key('report-policy-remove-$i'),
+                          tooltip: _policyRows[i].topic ? 'Remove this topic' : 'Remove this question',
+                          icon: const Icon(Icons.close),
+                          onPressed: () => setState(() {
+                            final r = _policyRows.removeAt(i);
+                            r.question.dispose();
+                            r.answer.dispose();
+                          }),
+                        ),
+                      ]),
+                    ),
+                  Wrap(spacing: 8, children: [
+                    SecondaryButton(
+                      key: const Key('report-policy-add-topic'),
+                      label: '+ Add topic',
+                      onPressed: () => setState(() => _policyRows.add(_PolicyRow(TextEditingController(), TextEditingController(), topic: true))),
+                    ),
+                    SecondaryButton(
+                      key: const Key('report-policy-add'),
+                      label: '+ Add question',
+                      onPressed: () => setState(() => _policyRows.add(_PolicyRow(TextEditingController(), TextEditingController()))),
+                    ),
+                  ]),
+                ]),
+              ),
+            ],
             const SizedBox(height: 12),
             LabelledField(
               label: 'Commentary',
@@ -447,11 +647,20 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
         ),
       ),
       const SizedBox(height: 6),
-      const HintText('Made in your browser. Nothing is sent anywhere. The report names no devices: it says why patching is slow.'),
+      const HintText('Made in your browser. Nothing is sent anywhere. The report names no devices unless you tick Name the devices. The sections for a customer show counts only until you tick their detail. The preview is exactly what is downloaded.'),
       const SizedBox(height: 12),
       ReportPreview(document: document),
     ];
   }
+}
+
+/// One row of the security policy list: a topic heading, or a question with its answer. Owns its two boxes.
+class _PolicyRow {
+  _PolicyRow(this.question, this.answer, {this.topic = false});
+
+  final TextEditingController question;
+  final TextEditingController answer;
+  final bool topic;
 }
 
 class _TabButton extends StatelessWidget {
@@ -532,51 +741,123 @@ class _Bars extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = context.palette;
     final max = bars.fold<int>(0, (m, b) => b.$2 + b.$3 > m ? b.$2 + b.$3 : m);
-    const area = 120.0;
+    // The scale tops out at the tallest bar; with nothing to draw it is 4, so the grid still reads.
+    final top = max == 0 ? 4 : max;
+    const area = 170.0, head = 22.0, foot = 26.0, axis = 34.0;
+    final small = TextStyle(fontSize: 10, color: palette.muted);
 
-    return SizedBox(
-      height: area + 48,
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          for (var i = 0; i < bars.length; i++)
-            Expanded(
-              // The label is inside the tappable column, so a month is chosen by its name as well as
-              // by its bar: a bar of height zero would otherwise have nothing to click.
-              child: InkWell(
-                onTap: onTap == null ? null : () => onTap!(i),
-                child: Container(
-                  margin: const EdgeInsets.symmetric(horizontal: 2),
-                  decoration: selected == i
-                      ? BoxDecoration(border: Border.all(color: palette.action), color: palette.action.withValues(alpha: 0.08))
-                      : null,
-                  child: Column(
-                    children: [
+    Widget bar(int i, double w, double h, Color c, {required bool roundTop}) => Container(
+          width: w,
+          height: h,
+          decoration: BoxDecoration(color: c, borderRadius: BorderRadius.vertical(top: Radius.circular(roundTop ? 5 : 0))),
+        );
+
+    // A few months must not stretch into slabs: a slot is at most 96 wide and the group sits left; many bars share the width.
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: axis + bars.length * 96.0),
+        child: SizedBox(
+          height: head + area + foot,
+          child: Stack(
+            children: [
+              // Grid: the scale's top, half and zero.
+              for (final f in const [0.0, 0.5, 1.0])
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  top: head + area * (1 - f) - 6,
+                  child: Row(children: [
+                    SizedBox(width: axis - 6, child: Text(f == 0 ? '0' : '${(top * f).round()}', textAlign: TextAlign.right, style: small)),
+                    const SizedBox(width: 6),
+                    Expanded(child: Container(height: 1, margin: const EdgeInsets.only(top: 6), color: palette.border.withValues(alpha: f == 0 ? 0.9 : 0.4))),
+                  ]),
+                ),
+              if (max == 0)
+                Positioned(
+                  left: axis,
+                  right: 0,
+                  top: head,
+                  height: area,
+                  child: Center(child: Text('No patches in this period', style: TextStyle(fontSize: 12, color: palette.muted))),
+                ),
+              Positioned.fill(
+                left: axis,
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (var i = 0; i < bars.length; i++)
                       Expanded(
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.end,
-                          children: [
-                            if (bars.length <= 14) Text('${bars[i].$2 + bars[i].$3}', style: const TextStyle(fontSize: 11)),
-                            if (max > 0 && bars[i].$3 > 0) Container(height: bars[i].$3 / max * area, color: palette.amber),
-                            if (max > 0 && bars[i].$2 > 0) Container(height: bars[i].$2 / max * area, color: palette.action),
-                            if (max == 0 || bars[i].$2 + bars[i].$3 == 0) Container(height: 1, color: palette.border),
-                          ],
+                        // The label is inside the tappable column, so a month is chosen by its name as well as
+                        // by its bar: a bar of height zero would otherwise have nothing to click.
+                        child: InkWell(
+                          onTap: onTap == null ? null : () => onTap!(i),
+                          child: Container(
+                            margin: const EdgeInsets.symmetric(horizontal: 2),
+                            decoration: selected == i ? BoxDecoration(borderRadius: BorderRadius.circular(6), color: palette.action.withValues(alpha: 0.10)) : null,
+                            child: LayoutBuilder(builder: (context, c) {
+                              final w = (c.maxWidth - 16).clamp(3.0, 44.0);
+                              final own = bars[i].$2, admin = bars[i].$3;
+                              // A 3D box adds its depth on top, so its front stops that much short of the scale's top.
+                              final plot = bars.length <= 14 ? area - 7 : area;
+                              return Column(children: [
+                                const SizedBox(height: head),
+                                SizedBox(
+                                  height: area,
+                                  child: Stack(alignment: Alignment.bottomCenter, children: [
+                                    // The faint full-height track shows where a bar could reach.
+                                    Container(
+                                      width: w,
+                                      decoration: BoxDecoration(
+                                        color: palette.border.withValues(alpha: 0.07),
+                                        borderRadius: const BorderRadius.vertical(top: Radius.circular(5)),
+                                      ),
+                                    ),
+                                    // The label rises above the plot into the head, so it may overflow the area by design.
+                                    OverflowBox(
+                                      maxHeight: area + head,
+                                      alignment: Alignment.bottomCenter,
+                                      child: Column(mainAxisAlignment: MainAxisAlignment.end, mainAxisSize: MainAxisSize.min, children: [
+                                        if (bars.length <= 14 && own + admin > 0)
+                                          Padding(
+                                            padding: const EdgeInsets.only(bottom: 3),
+                                            child: Text('${own + admin}', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700)),
+                                          ),
+                                        // A few bars carry the trend, so they get depth; a long run of days stays flat to be readable.
+                                        if (bars.length <= 14)
+                                          Bar3D(
+                                            width: w + 6,
+                                            segments: [
+                                              if (own > 0) (own / top * plot, palette.action),
+                                              if (admin > 0) (admin / top * plot, palette.amber),
+                                            ],
+                                          )
+                                        else ...[
+                                          if (admin > 0) bar(i, w, admin / top * area, palette.amber, roundTop: true),
+                                          if (own > 0) bar(i, w, own / top * area, palette.action, roundTop: admin == 0),
+                                        ],
+                                      ]),
+                                    ),
+                                  ]),
+                                ),
+                                const SizedBox(height: 6),
+                                Text(
+                                  bars.length > 14 && i % 5 != 0 ? '' : bars[i].$1,
+                                  overflow: TextOverflow.clip,
+                                  maxLines: 1,
+                                  style: TextStyle(fontSize: 11, fontWeight: selected == i ? FontWeight.w700 : FontWeight.w400, color: selected == i ? palette.action : palette.muted),
+                                ),
+                              ]);
+                            }),
+                          ),
                         ),
                       ),
-                      const SizedBox(height: 4),
-                      Text(
-                        bars.length > 14 && i % 5 != 0 ? '' : bars[i].$1,
-                        overflow: TextOverflow.clip,
-                        maxLines: 1,
-                        style: TextStyle(fontSize: 11, color: selected == i ? palette.action : palette.muted),
-                      ),
-                      const SizedBox(height: 4),
-                    ],
-                  ),
+                  ],
                 ),
               ),
-            ),
-        ],
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -632,6 +913,10 @@ class _MonthsChart extends StatelessWidget {
                 selected: months.indexWhere((m) => m.month == selected),
                 onTap: (i) => onSelect(months[i].month),
               ),
+              if (monthsRead(months) case final read?) ...[
+                const SizedBox(height: 8),
+                Text(read, style: const TextStyle(fontWeight: FontWeight.w700)),
+              ],
               if (selected != null) ...[
                 const SizedBox(height: 8),
                 HintText('Showing ${monthLabel(selected!)} below.'),
@@ -663,7 +948,11 @@ class _DailyChart extends StatelessWidget {
             const SizedBox(height: 6),
             const _Legend(),
             const SizedBox(height: 8),
-            _Bars(bars: [for (final b in data.buckets) (fmt.format(b.startUtc), b.own, b.admin)]),
+            // A period with no patches would draw a row of empty slots that says nothing, so it says so in words.
+            if (data.buckets.every((b) => b.own + b.admin == 0))
+              const HintText('No patches landed in this period.')
+            else
+              _Bars(bars: [for (final b in data.buckets) (fmt.format(b.startUtc), b.own, b.admin)]),
           ],
         ),
       ),
