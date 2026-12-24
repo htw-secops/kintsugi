@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using Kintsugi.Application.Common.Exceptions;
 using Kintsugi.Application.Common.Interfaces;
@@ -76,6 +77,8 @@ public class SecurityAgentInstallTests
         public byte[] Served { get; set; } = Bytes;
         public string AdvertisedSha { get; set; } = BytesSha;
         public bool Down { get; set; }
+        public bool PlainError { get; set; }
+        public FalconFailureKind DownKind { get; set; } = FalconFailureKind.Other;
         public HashSet<string> Devices { get; } = [];
         public InstallerQuery? LastQuery { get; private set; }
         public bool HasInstaller { get; set; } = true;
@@ -83,17 +86,45 @@ public class SecurityAgentInstallTests
         public Task<InstallerOffer?> FindInstallerAsync(InstallerQuery query, CancellationToken ct)
         {
             LastQuery = query;
-            if (Down) throw new ExternalServiceException("vendor down");
+            if (Down) throw new FalconConnectionException("vendor down", DownKind);
             return Task.FromResult<InstallerOffer?>(HasInstaller ? new InstallerOffer(query.Version, "exe", "setup.exe", AdvertisedSha, Bytes.Length) : null);
         }
 
         public Task<Stream> OpenInstallerAsync(string sha256, CancellationToken ct) => Task.FromResult<Stream>(new MemoryStream(Served));
-        public Task<string> GetCustomerIdAsync(CancellationToken ct) => Down ? throw new ExternalServiceException("vendor down") : Task.FromResult(Cid);
+        public Task<string> GetCustomerIdAsync(CancellationToken ct) => PlainError ? throw new ExternalServiceException("The installer is larger than the limit.") : Down ? throw new FalconConnectionException("vendor down", DownKind) : Task.FromResult(Cid);
         public Task<bool> DeviceExistsAsync(string deviceId, CancellationToken ct) =>
-            Down ? throw new ExternalServiceException("vendor down") : Task.FromResult(Devices.Contains(deviceId));
+            Down ? throw new FalconConnectionException("vendor down", DownKind) : Task.FromResult(Devices.Contains(deviceId));
+    }
+
+    private sealed class FalconSettingsFake : IFalconSettingsRepository
+    {
+        public FalconSettings? Row { get; set; } = FalconSettings.Create(false, "client-id", "s3cret-value", "https://api.us-2.crowdstrike.com", null);
+        public Task<FalconSettings?> GetAsync(CancellationToken ct) => Task.FromResult(Row);
+        public Task AddAsync(FalconSettings settings, CancellationToken ct) { Row = settings; return Task.CompletedTask; }
+    }
+
+    private sealed class Alerts : IDeviceInvestigationRepository
+    {
+        public DeviceInvestigationSettings? Settings { get; set; }
+        public Task<DeviceInvestigationSettings?> GetSettingsAsync(CancellationToken ct) => Task.FromResult(Settings);
+        public Task AddSettingsAsync(DeviceInvestigationSettings settings, CancellationToken ct) => Task.CompletedTask;
+        public Task AddAsync(DeviceInvestigation investigation, CancellationToken ct) => Task.CompletedTask;
+        public Task<DeviceInvestigation?> GetLatestForHostAsync(Guid hostId, CancellationToken ct) => Task.FromResult<DeviceInvestigation?>(null);
+        public Task<IReadOnlyList<DeviceInvestigation>> GetForHostSinceAsync(Guid hostId, DateTimeOffset sinceUtc, CancellationToken ct) => Task.FromResult<IReadOnlyList<DeviceInvestigation>>([]);
+        public Task<IReadOnlyList<DeviceInvestigation>> GetUnfinishedAsync(DateTimeOffset alertSinceUtc, CancellationToken ct) => Task.FromResult<IReadOnlyList<DeviceInvestigation>>([]);
+    }
+
+    private sealed class Chat : IChatWebhookClient
+    {
+        public List<(string Url, string Text)> Posts { get; } = [];
+        public Task PostAsync(string webhookUrl, string text, CancellationToken ct) { Posts.Add((webhookUrl, text)); return Task.CompletedTask; }
     }
 
     // ---- fixture -----------------------------------------------------------------------------------------------
+
+    private readonly FalconSettingsFake _falconSettings = new();
+    private readonly Alerts _alerts = new();
+    private readonly Chat _chat = new();
 
     private readonly Clock _clock = new();
     private readonly Repo _repo = new();
@@ -153,7 +184,7 @@ public class SecurityAgentInstallTests
         new(platform, arch, "Windows 11", "10.0.22631", null, null, null, null);
 
     private Task<NextInstallDto> Next(string serial = "S1", InstallFacts? facts = null) =>
-        new NextSecurityAgentInstallCommandHandler(_hosts.Object, _agentsRepo.Object, _repo, Providers, _uow.Object, _clock, _signing.Object)
+        new NextSecurityAgentInstallCommandHandler(_hosts.Object, _agentsRepo.Object, _repo, Providers, _uow.Object, _clock, _signing.Object, _falconSettings, NullLogger<NextSecurityAgentInstallCommandHandler>.Instance)
             .Handle(new NextSecurityAgentInstallCommand(serial, facts ?? Facts()), CancellationToken.None);
 
     private Task<ClaimInstallDto> Claim(Guid job, string serial = "S1") =>
@@ -165,7 +196,7 @@ public class SecurityAgentInstallTests
             .Handle(new ReportSecurityAgentInstallCommand("S1", job, status, reason, error, restart), CancellationToken.None);
 
     private Task<InstallMaintenanceResult> Maintain() =>
-        new RunSecurityAgentInstallMaintenanceCommandHandler(_repo, _agentsRepo.Object, Providers, _storage, _uow.Object, _clock)
+        new RunSecurityAgentInstallMaintenanceCommandHandler(_repo, _agentsRepo.Object, Providers, _storage, _uow.Object, _clock, _falconSettings, _alerts, _chat)
             .Handle(new RunSecurityAgentInstallMaintenanceCommand(), CancellationToken.None);
 
     /// <summary>Missing -> job queued -> installer cached -> offered. Returns the offered job id.</summary>
@@ -328,7 +359,7 @@ public class SecurityAgentInstallTests
         _repo.Installers.Add(installer);
         foreach (var j in _repo.Jobs) j.AssignInstaller(installer.Id);
 
-        var maintenance = new RunSecurityAgentInstallMaintenanceCommandHandler(_repo, _agentsRepo.Object, [counting.Object], _storage, _uow.Object, _clock);
+        var maintenance = new RunSecurityAgentInstallMaintenanceCommandHandler(_repo, _agentsRepo.Object, [counting.Object], _storage, _uow.Object, _clock, _falconSettings, _alerts, _chat);
         await maintenance.Handle(new RunSecurityAgentInstallMaintenanceCommand(), default);
         await maintenance.Handle(new RunSecurityAgentInstallMaintenanceCommand(), default);
 
@@ -624,9 +655,9 @@ public class SecurityAgentInstallTests
         SetAgent(SecurityAgentStatus.Missing, provider: "acme_edr");
         await ReportMissing("acme_edr");
 
-        var next = new NextSecurityAgentInstallCommandHandler(_hosts.Object, _agentsRepo.Object, _repo, providers, _uow.Object, _clock, _signing.Object);
+        var next = new NextSecurityAgentInstallCommandHandler(_hosts.Object, _agentsRepo.Object, _repo, providers, _uow.Object, _clock, _signing.Object, _falconSettings, NullLogger<NextSecurityAgentInstallCommandHandler>.Instance);
         await next.Handle(new NextSecurityAgentInstallCommand("S1", Facts()), default);
-        await new RunSecurityAgentInstallMaintenanceCommandHandler(_repo, _agentsRepo.Object, providers, _storage, _uow.Object, _clock)
+        await new RunSecurityAgentInstallMaintenanceCommandHandler(_repo, _agentsRepo.Object, providers, _storage, _uow.Object, _clock, _falconSettings, _alerts, _chat)
             .Handle(new RunSecurityAgentInstallMaintenanceCommand(), default);
         var offer = (await next.Handle(new NextSecurityAgentInstallCommand("S1", Facts()), default)).Job!;
         var claim = await new ClaimSecurityAgentInstallCommandHandler(_hosts.Object, _repo, providers, _uow.Object, _clock)
@@ -650,5 +681,136 @@ public class SecurityAgentInstallTests
             .Handle(new GetSecurityAgentInstallPolicyQuery(), default).Result;
         Assert.True(dto.HasProvisioningToken);
         Assert.DoesNotContain(Token, System.Text.Json.JsonSerializer.Serialize(dto));
+    }
+
+    // ---- a Falcon connection that is failing (IP-1338) ---------------------------------------------------------
+
+    private const string Hook = "https://hooks.slack.com/services/T000/B000/XXXX";
+
+    [Fact]
+    public async Task WhenTheVendorCannotBeAsked_NextStillSaysNoJob_ButTheJobAndTheSettingsKeepTheWords()
+    {
+        SetAgent(SecurityAgentStatus.Missing);
+        await ReportMissing();
+        _provider.Down = true;
+
+        var next = await Next();
+
+        Assert.Null(next.Job);
+        var job = Assert.Single(_repo.Jobs);
+        Assert.Equal(SecurityInstallStatus.Queued, job.Status); // still queued: the next cycle asks again
+        Assert.Equal("vendor down", job.Error);
+        Assert.Equal("vendor down", _falconSettings.Row!.LastError);
+        Assert.NotNull(_falconSettings.Row.LastErrorUtc);
+    }
+
+    [Fact]
+    public async Task ABackgroundFailureAlertsOnceOnTheThirdPass_AndNotAgainUntilAPassHasWorked()
+    {
+        _alerts.Settings = DeviceInvestigationSettings.Create(false, null, null, cveAlertWebhookUrl: Hook);
+        _falconSettings.Row!.RecordConnectionError("an earlier failure", _clock.Now); // a failure is open, so the pass asks Falcon
+        _provider.Down = true;
+
+        await Maintain();
+        await Maintain();
+        Assert.Empty(_chat.Posts);
+
+        await Maintain();
+        var post = Assert.Single(_chat.Posts);
+        Assert.Equal(Hook, post.Url);
+        Assert.Equal("Kintsugi cannot reach CrowdStrike: vendor down. Security agent installs and Falcon tagging are paused until it works.", post.Text);
+
+        await Maintain();
+        await Maintain();
+        Assert.Single(_chat.Posts); // still failing: said once
+
+        _provider.Down = false;
+        await Maintain(); // a pass that worked: the run of failures is over
+        Assert.Equal(0, _falconSettings.Row.FailedPasses);
+        Assert.False(_falconSettings.Row.ConnectionAlertSent);
+
+        _provider.Down = true;
+        _falconSettings.Row.RecordConnectionError("failing again", _clock.Now);
+        await Maintain();
+        await Maintain();
+        await Maintain();
+        Assert.Equal(2, _chat.Posts.Count); // a new run of failures alerts again
+    }
+
+    [Theory]
+    [InlineData(FalconFailureKind.Auth, "CrowdStrike refused Kintsugi's API client:")]
+    [InlineData(FalconFailureKind.Permission, "CrowdStrike refused Kintsugi's API client:")]
+    [InlineData(FalconFailureKind.Server, "CrowdStrike is having a problem on its side:")]
+    [InlineData(FalconFailureKind.Network, "Kintsugi cannot reach CrowdStrike:")]
+    [InlineData(FalconFailureKind.Redirect, "Kintsugi cannot reach CrowdStrike:")]
+    [InlineData(FalconFailureKind.RateLimit, "Kintsugi cannot reach CrowdStrike:")]
+    [InlineData(FalconFailureKind.Other, "Kintsugi cannot reach CrowdStrike:")]
+    public async Task TheAlertLeadInIsChosenByTheKindOfFailure(FalconFailureKind kind, string leadIn)
+    {
+        _alerts.Settings = DeviceInvestigationSettings.Create(false, null, null, cveAlertWebhookUrl: Hook);
+        _falconSettings.Row!.RecordConnectionError("an earlier failure", _clock.Now);
+        _provider.Down = true;
+        _provider.DownKind = kind;
+
+        await Maintain();
+        await Maintain();
+        await Maintain();
+
+        Assert.Equal($"{leadIn} vendor down. Security agent installs and Falcon tagging are paused until it works.", Assert.Single(_chat.Posts).Text);
+    }
+
+    [Fact]
+    public async Task TheRecoveryProbe_AsksTheFalconProviderByItsId_NotTheFirstRegisteredOne()
+    {
+        _falconSettings.Row!.RecordConnectionError("an earlier failure", _clock.Now);
+        var other = new FakeProvider("acme_edr") { Down = true };
+        var providers = new ISecurityAgentInstallProvider[] { other, _provider };
+
+        await new RunSecurityAgentInstallMaintenanceCommandHandler(_repo, _agentsRepo.Object, providers, _storage, _uow.Object, _clock, _falconSettings, _alerts, _chat)
+            .Handle(new RunSecurityAgentInstallMaintenanceCommand(), default);
+
+        Assert.Equal(0, _falconSettings.Row.FailedPasses); // the first provider is down; the Falcon one answered
+    }
+
+    [Fact]
+    public async Task AnErrorThatIsNotAConnectionFailure_NeverCountsAsAFailedPass_NorAppearsInTheAlert()
+    {
+        _alerts.Settings = DeviceInvestigationSettings.Create(false, null, null, cveAlertWebhookUrl: Hook);
+        _falconSettings.Row!.RecordConnectionError("an earlier failure", _clock.Now);
+        _provider.PlainError = true; // e.g. "installer is larger than the limit", "no installer at the pinned version"
+
+        for (var i = 0; i < 5; i++)
+        {
+            await Maintain();
+        }
+
+        Assert.Equal(0, _falconSettings.Row.FailedPasses);
+        Assert.Empty(_chat.Posts);
+    }
+
+    [Fact]
+    public async Task WithNoWebhook_TheFailureIsOnlyOnTheSettings()
+    {
+        _falconSettings.Row!.RecordConnectionError("an earlier failure", _clock.Now);
+        _provider.Down = true;
+
+        for (var i = 0; i < 4; i++)
+        {
+            await Maintain();
+        }
+
+        Assert.Empty(_chat.Posts);
+        Assert.NotNull(_falconSettings.Row.LastError);
+    }
+
+    [Fact]
+    public async Task APassWithNoFalconCallAndNoOpenFailure_ChangesNothing()
+    {
+        _provider.Down = true; // would fail, but nothing asks it
+
+        await Maintain();
+
+        Assert.Equal(0, _falconSettings.Row!.FailedPasses);
+        Assert.Null(_falconSettings.Row.LastError);
     }
 }

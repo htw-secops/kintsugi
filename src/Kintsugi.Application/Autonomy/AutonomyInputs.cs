@@ -16,6 +16,7 @@ public record AutonomyInputs(
     IReadOnlyList<HostHealthAssessment> Health,
     AutonomyHolds? Holds = null,
     IReadOnlyList<FalconRepairRoute>? OpenFalconRoutes = null,
+    IReadOnlyDictionary<Guid, Vulnerabilities.ReleaseUpgradeDto>? ReleaseUpgrades = null,
     FleetHygiene? Hygiene = null)
 {
     /// <summary>End-user devices in stock waiting for a wipe or disposal: left out of <see cref="Hosts"/> and every figure
@@ -32,6 +33,7 @@ public record AutonomyInputs(
         CancellationToken cancellationToken,
         IHostEventRepository? events = null,
         IFalconRepairRouteRepository? falconRoutes = null,
+        Vulnerabilities.HostVendorVerdictReader? verdicts = null,
         FleetHygieneReader? hygieneReader = null)
     {
         // End-user devices only (IP-1129): a server is left out of every figure here, so its failures, updates
@@ -83,8 +85,15 @@ public record AutonomyInputs(
 
         // The CrowdStrike repair route (IP-1342): a PC with one open is a cause of its own, only while it is open.
         var routes = falconRoutes is null ? null : (await falconRoutes.GetOpenAsync(cancellationToken)).Where(r => ids.Contains(r.HostId)).ToList();
-        return new AutonomyInputs(all, open, appUpdates, health, holds, routes, hygiene);
+
+        // Linux hosts on an Ubuntu release only a newer one clears (IP-1341): read only where a handler asks for the cause.
+        var upgrades = verdicts is null ? null : await verdicts.ReleaseUpgradesAsync(
+            all.Where(h => !string.IsNullOrWhiteSpace(h.OperatingSystemId))
+                .Select(h => new Vulnerabilities.HostVendorVerdictReader.HostFacts(h.Id, h.OperatingSystemId, h.OperatingSystemVersionId)).ToList(),
+            cancellationToken);
+
+        return new AutonomyInputs(all, open, appUpdates, health, holds, routes, upgrades, hygiene);
     }
 
-    public IReadOnlyList<CauseEntry> Causes(DateTimeOffset now) => AutonomyCauseAnalyzer.Analyze(Hosts, OpenFailures, AppUpdates, now, Holds, OpenFalconRoutes, Hygiene);
+    public IReadOnlyList<CauseEntry> Causes(DateTimeOffset now) => AutonomyCauseAnalyzer.Analyze(Hosts, OpenFailures, AppUpdates, now, Holds, OpenFalconRoutes, ReleaseUpgrades, Hygiene);
 }

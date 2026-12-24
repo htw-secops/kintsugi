@@ -74,6 +74,7 @@ HostSummary hostFromJson(Map<String, dynamic> json) => HostSummary(
             statusReason: t['statusReason'] as String?,
             version: t['version'] as String?,
             checkedUtc: dateTimeFromJson(t['checkedAtUtc']),
+            installEnabled: t['installEnabled'] is bool ? t['installEnabled'] as bool : null,
           ),
       ],
       diskEncryption: _text(json['diskEncryption'])?.toLowerCase(),

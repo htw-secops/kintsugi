@@ -49,7 +49,7 @@ const _fresh = FalconSettings(
   enabled: false,
   clientId: '',
   hasClientSecret: false,
-  apiBaseUrl: 'https://api.crowdstrike.com',
+  apiBaseUrl: '',
   isApiBaseUrlDefault: true,
   graceHours: 48,
   isConfigured: false,
@@ -101,6 +101,11 @@ void main() {
     expect(s.graceHours, 24);
     expect(s.lastSyncFindings, 12);
     expect(s.browserUpdateApps, ['edge']);
+    expect(s.lastError, isNull);
+    final failing = falconSettingsFromJson({'lastError': 'x', 'lastErrorUtc': '2026-12-22T01:00:00Z', 'lastConnectedUtc': '2026-12-22T00:00:00Z'});
+    expect(failing.lastError, 'x');
+    expect(failing.lastErrorUtc, isNotNull);
+    expect(failing.lastConnectedUtc, isNotNull);
     expect(falconSettingsFromJson({}).graceHours, 48);
     expect(falconSettingsFromJson({}).isApiBaseUrlDefault, isTrue);
   });
@@ -125,18 +130,77 @@ void main() {
     expect(find.text('Remove the stored secret'), findsOneWidget);
   });
 
-  testWidgets('saving sends a blank secret as null, an untouched default address as empty, and the chosen browsers', (tester) async {
+  testWidgets('saving sends a blank secret as null, the address that was typed, and the chosen browsers', (tester) async {
     final repo = await _open(tester, _fresh);
+    await tester.enterText(find.widgetWithText(TextField, 'Required, for example https://api.eu-1.crowdstrike.com'), 'https://api.eu-1.crowdstrike.com');
 
     await tester.tap(find.text('Microsoft Edge'));
     await tester.pump();
     await _save(tester);
 
     expect(repo.sent!['clientSecret'], isNull);
-    expect(repo.sent!['apiBaseUrl'], '');
+    expect(repo.sent!['apiBaseUrl'], 'https://api.eu-1.crowdstrike.com');
     expect(repo.sent!['graceHours'], 48);
     expect(repo.sent!['browserUpdateApps'], ['edge']);
     expect(find.text('CrowdStrike settings saved.'), findsOneWidget);
+  });
+
+  testWidgets('a blank address is sent as it is, so the server can say to choose the region', (tester) async {
+    final repo = await _open(tester, _fresh);
+    repo.refuse = const ApiException('Choose your CrowdStrike cloud region: enter the API address.');
+
+    await _save(tester);
+
+    expect(find.textContaining('Choose your CrowdStrike cloud region'), findsOneWidget);
+    expect(find.textContaining('Vulnerabilities: Read'), findsNothing);
+  });
+
+  testWidgets('shows the last connection error with its time', (tester) async {
+    final when = DateTime.now().subtract(const Duration(minutes: 5));
+    await _open(
+      tester,
+      FalconSettings(
+        enabled: false,
+        clientId: 'c',
+        hasClientSecret: true,
+        apiBaseUrl: 'https://api.crowdstrike.com',
+        isApiBaseUrlDefault: false,
+        graceHours: 48,
+        isConfigured: true,
+        lastError: 'CrowdStrike answered from another cloud region (api.eu-1.crowdstrike.com).',
+        lastErrorUtc: when,
+      ),
+    );
+    expect(find.textContaining('another cloud region (api.eu-1.crowdstrike.com).'), findsOneWidget);
+    expect(find.textContaining('Connected'), findsNothing);
+  });
+
+  testWidgets('shows Connected, with how long ago, once a call has worked and no error is held', (tester) async {
+    final when = DateTime.now().subtract(const Duration(minutes: 5));
+    const base = FalconSettings(
+      enabled: false,
+      clientId: 'c',
+      hasClientSecret: true,
+      apiBaseUrl: 'https://api.crowdstrike.com',
+      isApiBaseUrlDefault: false,
+      graceHours: 48,
+      isConfigured: true,
+    );
+    await _open(
+      tester,
+      FalconSettings(
+        enabled: base.enabled,
+        clientId: base.clientId,
+        hasClientSecret: true,
+        apiBaseUrl: base.apiBaseUrl,
+        isApiBaseUrlDefault: false,
+        graceHours: 48,
+        isConfigured: true,
+        lastConnectedUtc: when,
+      ),
+    );
+    expect(find.textContaining('Connected'), findsOneWidget);
+    expect(find.textContaining('another cloud region'), findsNothing);
   });
 
   testWidgets('a failed load leaves Save off, so the empty form cannot overwrite the stored settings', (tester) async {

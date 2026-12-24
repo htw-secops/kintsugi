@@ -473,3 +473,22 @@ everything else.
   hosts, or zenity/kdialog. The pure parts (finding installs, the commands chosen, the schedule, the words) are tested with
   fakes; `SIGTERM` saving the session, `--version` of a deleted binary, `flatpak info`'s `Version:` line and `systemd-run
   --user` are from documentation and must be checked on a real machine.
+
+
+## What needs a vulnerable package (IP-1341)
+
+A KEV or critical finding on a package such as `mozjs91` is often "cannot be removed", not "not patched": GNOME needs it.
+The check-in answer carries `explainPackages` (`RegisterHostResponse.explain_packages`, `CreateHostResult.ExplainPackages`): up to
+ten source packages with a finding on this host. After the package scan `package_dependants::collect` maps each to its installed
+binaries (`dpkg-query -W -f='${binary:Package} ${source:Package}\n'`) and asks `apt-cache rdepends --installed --no-recommends
+--no-suggests --no-enhances --no-conflicts --no-breaks --no-replaces <binary>` (only real dependencies, not packages that merely Break or Replace it) of each (at most 20 binaries a source), leaving out the package's own siblings (a `-dev` of the
+same source is part of it, not something that needs it). The answer, at most 50 names a source, is sent as `packageDependants` on
+the package report in the same check-in, and only when the package report itself is going out and the answer is not empty.
+
+**Bounded**: it runs inline in the check-in before the package report is posted, so every call goes through `upgrade::run_bounded` with a 10 s limit (the process tree is killed), and after 60 s in total it stops asking and sends what it has.
+
+Three things keep it safe. **Read-only**: nothing installs, removes or changes a package. **Fixed arguments**: every name that reaches
+a command line is first held to a Debian package name (`valid_package_name`: lower case, digits, `+ - .`, starts with a letter or digit,
+so never an option), whether the server sent it or dpkg did. **Debian family only**: the binary-to-source map is dpkg's, so any other
+distribution sends nothing, which the server reads as no information and never as "nothing depends on it". A failure logs a warning and
+the check-in goes on: this is explanation, not inventory.

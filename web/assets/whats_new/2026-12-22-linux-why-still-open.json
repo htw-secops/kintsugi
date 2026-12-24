@@ -1,0 +1,16 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "A Linux finding now says when Ubuntu has no fix. A known-exploited or critical CVE on an Ubuntu or Pop!_OS device shows Ubuntu's own status for that release (no fix released: deferred, ignored or needed; fixed in a version, or fixed only through Ubuntu Pro (ESM); or not affected, which says there is nothing to patch), on the device page and on CVE Reporting. \"No fix available from the vendor\" is not a patching failure."
+    },
+    {
+      "kind": "new",
+      "text": "A device page now says \"Release upgrade needed\" when a newer long-term release fixes an exploited or critical CVE that the release the device runs will not, and the Autonomy page lists those devices as a report-only cause, after the patching causes. Kintsugi never runs a release upgrade."
+    },
+    {
+      "kind": "improved",
+      "text": "A Linux device's vulnerability counts now refresh within minutes of a patch run, instead of after the next assessment pass."
+    }
+  ]
+}

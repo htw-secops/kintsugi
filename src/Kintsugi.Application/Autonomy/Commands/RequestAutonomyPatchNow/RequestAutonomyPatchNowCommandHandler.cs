@@ -46,7 +46,7 @@ public class RequestAutonomyPatchNowCommandHandler : IRequestHandler<RequestAuto
 
     public async Task<AutonomyPatchNowResult> Handle(RequestAutonomyPatchNowCommand request, CancellationToken cancellationToken)
     {
-        var inputs = await AutonomyInputs.LoadAsync(_hosts, _failures, _upgradePaths, _downloads, _forcedRuns, _baselines, cancellationToken, null, _falconRoutes, _hygieneReader);
+        var inputs = await AutonomyInputs.LoadAsync(_hosts, _failures, _upgradePaths, _downloads, _forcedRuns, _baselines, cancellationToken, null, _falconRoutes, hygieneReader: _hygieneReader);
         var cause = inputs.Causes(DateTimeOffset.UtcNow).FirstOrDefault(c => c.Key == request.Key)
             ?? throw new NotFoundException($"No cause '{request.Key}' is holding patching up.");
 

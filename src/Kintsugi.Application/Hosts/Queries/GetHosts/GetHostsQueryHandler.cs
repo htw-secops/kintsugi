@@ -164,7 +164,7 @@ public class GetHostsQueryHandler : IRequestHandler<GetHostsQuery, IReadOnlyList
                     Membership = coverageContext.SnipePulledUtc is null ? null : FleetMembershipRules.Word(FleetMembershipRules.Of(host, coverageContext.SnipeFor(host))),
                     SecurityTools = securityRows[host.Id]
                         .OrderBy(r => r.Provider, StringComparer.Ordinal)
-                        .Select(r => new SecurityToolDto(r.Provider, r.Status.ToString().ToLowerInvariant(), r.StatusReason, r.Version, r.CheckedAtUtc, r.LastReportedUtc))
+                        .Select(r => new SecurityToolDto(r.Provider, r.Status.ToString().ToLowerInvariant(), r.StatusReason, r.Version, r.CheckedAtUtc, r.LastReportedUtc, r.InstallEnabled))
                         .ToList(),
                 };
                 return dto.WithRecoveryKey(escrowed.Contains(host.Id));

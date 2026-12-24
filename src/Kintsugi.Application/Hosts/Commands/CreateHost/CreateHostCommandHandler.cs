@@ -20,11 +20,14 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
     private readonly IRestartPolicyRepository _restartPolicy;
     private readonly IWindowsPatchBaselineRepository _baselines;
     private readonly ILocationSettingsRepository _locationSettings;
+    private readonly IDistroCveStatusRepository? _findings;
 
     public CreateHostCommandHandler(
         IHostRepository hostRepository, IUnitOfWork unitOfWork, ICheckInLoadBalancer loadBalancer, IPatchFailureRepository failures,
-        IRestartPolicyRepository restartPolicy, IWindowsPatchBaselineRepository baselines, ILocationSettingsRepository locationSettings)
+        IRestartPolicyRepository restartPolicy, IWindowsPatchBaselineRepository baselines, ILocationSettingsRepository locationSettings,
+        IDistroCveStatusRepository? findings = null)
     {
+        _findings = findings;
         _locationSettings = locationSettings;
         _baselines = baselines;
         _restartPolicy = restartPolicy;
@@ -92,6 +95,7 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
             {
                 ServerPatching = ServerPatchingDto.For(existing, DateTimeOffset.UtcNow),
                 Location = Location.LocationPolicyResolver.For(existing, await _locationSettings.GetAsync(cancellationToken)),
+                ExplainPackages = await ExplainPackagesAsync(existing, cancellationToken),
             };
         }
 
@@ -133,6 +137,29 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
         };
     }
 
+    /// <summary>The source packages on this Linux host with a known-exploited or critical finding, worst first, at most ten
+    /// (IP-1341). Read from the stored OSV matches, so it costs one query and asks nothing of OSV or NVD.</summary>
+    private async Task<IReadOnlyList<string>> ExplainPackagesAsync(Host host, CancellationToken cancellationToken)
+    {
+        if (_findings is null || string.IsNullOrWhiteSpace(host.OperatingSystemId)) return [];
+        var own = OsvEcosystem.For(host.OperatingSystemId, host.OperatingSystemVersionId);
+        var ubuntu = OsvEcosystem.UbuntuArchiveFor(host.OperatingSystemId, host.OperatingSystemVersionId) is null
+            ? null : OsvEcosystem.For("ubuntu", host.OperatingSystemVersionId);
+        var ecosystems = new[] { own, ubuntu }.Where(e => e is not null).Cast<string>().Distinct().ToList();
+        if (ecosystems.Count == 0) return [];
+
+        var archive = OsvEcosystem.UbuntuArchiveFor(host.OperatingSystemId, host.OperatingSystemVersionId);
+        return (await _findings.GetHostPackageFindingsAsync([host.Id], ecosystems, cancellationToken))
+            // A derivative's packages count only where verified against its base's archive, as everywhere else.
+            .Where(f => archive is null || f.Ecosystem != ubuntu || f.Archive == archive)
+            .GroupBy(f => f.SourcePackage, StringComparer.Ordinal)
+            .OrderByDescending(g => g.Any(f => f.KnownExploited)).ThenByDescending(g => g.Max(f => f.CvssBaseScore ?? 0))
+            .ThenBy(g => g.Key, StringComparer.Ordinal)
+            .Select(g => g.Key)
+            .Take(CreateHostResult.MaxExplainedPackages)
+            .ToList();
+    }
+
     /// <summary>The restart policy this host's agent is to follow, resolved here from its department, which never leaves the
     /// server. Only Windows hosts get one: only the Windows agent restarts anything.</summary>
     private async Task<HostRestartPolicyDto?> RestartPolicyFor(Host host, CancellationToken cancellationToken)
@@ -143,7 +170,9 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
         }
 
         var settings = await _restartPolicy.GetSettingsAsync(cancellationToken) ?? RestartPolicySettings.Defaults();
-        return RestartPolicyResolver.For(host.Department, settings, await _restartPolicy.GetRulesAsync(cancellationToken));
+        var now = DateTimeOffset.UtcNow;
+        var urgent = RestartUrgency.IsUrgent(host.OperatingSystem, host.OperatingSystemVersionId, host.Role == HostRole.Server, await _baselines.GetAllAsync(cancellationToken), now);
+        return RestartPolicyResolver.For(host.Department, settings, await _restartPolicy.GetRulesAsync(cancellationToken), urgent);
     }
 
     /// <summary>

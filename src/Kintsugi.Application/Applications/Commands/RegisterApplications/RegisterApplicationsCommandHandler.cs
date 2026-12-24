@@ -17,6 +17,7 @@ public class RegisterApplicationsCommandHandler : IRequestHandler<RegisterApplic
     private readonly IUnitOfWork _unitOfWork;
     private readonly PatchFailures.PatchFailureReconciler _reconciler;
     private readonly IPatchFailureRepository _patchFailureRepository;
+    private readonly IHostPackageDependantsRepository _dependants;
 
     public RegisterApplicationsCommandHandler(
         IHostRepository hostRepository,
@@ -25,8 +26,10 @@ public class RegisterApplicationsCommandHandler : IRequestHandler<RegisterApplic
         IUpgradePathRepository upgradePathRepository,
         IUnitOfWork unitOfWork,
         PatchFailures.PatchFailureReconciler reconciler,
-        IPatchFailureRepository patchFailureRepository)
+        IPatchFailureRepository patchFailureRepository,
+        IHostPackageDependantsRepository dependants)
     {
+        _dependants = dependants;
         _hostRepository = hostRepository;
         _installedApplicationRepository = installedApplicationRepository;
         _installedPackageRepository = installedPackageRepository;
@@ -63,6 +66,12 @@ public class RegisterApplicationsCommandHandler : IRequestHandler<RegisterApplic
         await _installedPackageRepository.RecordInventoryAsync(host.Id, now, complete,
             packages, additional, request.ApplicationInventoryComplete == true ? request.AllUserProfilesScanned : null,
             RecentProfiles(host, request, now), WindowsPackages(host, request, publishers), cancellationToken);
+
+        // What needs the packages the server asked about (IP-1341). Linux only; absent leaves the stored answer alone.
+        if (request.PackageDependants is { } dependants && !string.IsNullOrWhiteSpace(host.OperatingSystemId))
+        {
+            await _dependants.ReplaceForHostAsync(host.Id, dependants, now, cancellationToken);
+        }
 
         await _unitOfWork.SaveChangesAsync(cancellationToken);
         return new RegisterApplicationsResult(host.Id, applicationCount, packageCount);

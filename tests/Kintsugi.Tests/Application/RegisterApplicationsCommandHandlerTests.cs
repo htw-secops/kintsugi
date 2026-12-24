@@ -28,6 +28,8 @@ public class RegisterApplicationsCommandHandlerTests
     /// cases the signed-row guard exists to separate.</summary>
     private static readonly string HomebrewScript = HomebrewUpgradeScript.Build();
 
+    private readonly Mock<IHostPackageDependantsRepository> _dependants = new();
+
     public RegisterApplicationsCommandHandlerTests()
     {
         // Moq answers an unstubbed list-returning method with null, not an empty list.
@@ -42,7 +44,7 @@ public class RegisterApplicationsCommandHandlerTests
             new Kintsugi.Application.PatchFailures.PatchFailureReconciler(
                 _patchFailureRepository.Object, _installedApplicationRepository.Object, _upgradePathRepository.Object,
                 Mock.Of<ISoftwareTitleRepository>(), _hostRepository.Object),
-            _patchFailureRepository.Object);
+            _patchFailureRepository.Object, _dependants.Object);
 
     private void SetUpHost(Host? host)
     {

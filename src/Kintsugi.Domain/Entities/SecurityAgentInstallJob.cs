@@ -113,6 +113,14 @@ public class SecurityAgentInstallJob : BaseEntity
         MarkUpdated();
     }
 
+    /// <summary>The vendor could not be asked for this job. It stays queued (the next cycle asks again) and keeps the words, so the
+    /// reason is visible where the install is. The text holds no secret: the caller scrubs it.</summary>
+    public void NoteVendorError(string error)
+    {
+        Error = Text(error);
+        MarkUpdated();
+    }
+
     public void PrechecksFailed(string reason, string? error)
     {
         Status = SecurityInstallStatus.PrechecksFailed;

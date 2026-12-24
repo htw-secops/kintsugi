@@ -932,6 +932,23 @@ class _FindingDetail extends StatelessWidget {
                   ],
                 ),
               ),
+            // Ubuntu's own verdict (IP-1341): a "no fix" here is the vendor's decision, not a patch run that failed.
+            for (final status in finding.vendorStatuses)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Row(
+                  children: [
+                    StatusChip.neutral('Ubuntu ${status.release}'),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        '${status.sourcePackage}: ${status.line}'
+                        '${status.hint == null ? '' : ' · ${status.hint}'}',
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             // Which database answered, said once per kind rather than per row. Not decoration:
             // a distribution package's answer accounts for that distribution's backported fixes
             // and an application's does not have to, so the two claims mean different things and

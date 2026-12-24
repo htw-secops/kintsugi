@@ -6,7 +6,7 @@ using Kintsugi.Domain.Enums;
 
 namespace Kintsugi.Application.Autonomy;
 
-public enum CauseCategory { Disconnected, Restart, Maintenance, Failure, Stock, Exposed }
+public enum CauseCategory { Disconnected, Restart, Maintenance, Failure, ReleaseUpgrade, Stock, Exposed }
 
 /// <summary>A device that is held up by one cause.</summary>
 /// <param name="Days">How long it has been held up. The unit the cost of a cause is added up in.</param>
@@ -69,6 +69,11 @@ public static class AutonomyCauseAnalyzer
     public const string UnassignedExposed = "unassigned-exposed";
     public const string FailurePrefix = "failure:";
 
+    /// <summary>Linux only and report only (IP-1341): Ubuntu has fixed an exploited or critical CVE in a newer LTS but
+    /// not in the release the device runs. Nothing patches it and nothing runs a release upgrade, so it is never
+    /// Patch-now eligible and is left out of the page's totals.</summary>
+    public const string ReleaseUpgrade = "release-upgrade";
+
     /// <summary>The agent's fixed phrase (<c>feature_update::host_blocks</c>) for a feature upgrade held by battery.</summary>
     public const string OnBatteryPhrase = "this PC is on battery";
 
@@ -82,6 +87,7 @@ public static class AutonomyCauseAnalyzer
         DateTimeOffset now,
         AutonomyHolds? holds = null,
         IReadOnlyList<FalconRepairRoute>? openFalconRoutes = null,
+        IReadOnlyDictionary<Guid, Vulnerabilities.ReleaseUpgradeDto>? releaseUpgrades = null,
         FleetHygiene? hygiene = null)
     {
         holds ??= AutonomyHolds.None;
@@ -384,6 +390,24 @@ public static class AutonomyCauseAnalyzer
             .OrderByDescending(c => c.Devices.Count);
 
         causes.AddRange(failureCauses);
+
+        // Last, after every patching cause: it is a finding to report, not a delay Kintsugi can shorten.
+        var upgrading = (releaseUpgrades ?? new Dictionary<Guid, Vulnerabilities.ReleaseUpgradeDto>())
+            .Where(kv => byId.ContainsKey(kv.Key))
+            .Select(kv => new CauseDevice(
+                kv.Key, byId[kv.Key].Hostname, Connected: byId[kv.Key].StatusAt(now) == HostStatus.Online, PatchNowEligible: false,
+                Days: 0, Detail: $"Ubuntu {kv.Value.FromRelease} · {kv.Value.Cves.Count} CVE{(kv.Value.Cves.Count == 1 ? "" : "s")} · needs {kv.Value.ToRelease} or later"))
+            .OrderBy(d => d.Hostname, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (upgrading.Count > 0)
+        {
+            causes.Add(new(ReleaseUpgrade, "Linux: only a release upgrade clears it", CauseCategory.ReleaseUpgrade, true,
+                "Ubuntu has fixed an exploited or critical vulnerability in a newer long-term release but has decided not to fix it in the "
+                    + "release this device runs. Patching cannot clear it, so this is not a patching failure.",
+                "Plan a move to the newer release (report only: Kintsugi never runs a release upgrade). Until then the device's page says which CVEs wait on it.",
+                upgrading));
+        }
+
         return causes;
     }
 

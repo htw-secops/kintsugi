@@ -22,6 +22,10 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
 - **`HostRestartPolicyDto.maxUptimeDays`** (0 is off, at most `RestartPolicySettings.MaxMaxUptimeDays`, 90) is mirrored by
   `restart_config::ServerRestartPolicy.max_uptime_days` (`Option`, absent is off) and held to the same ceiling by
   `days_up_past_limit`, where anything past it is off. The admin UI reads and writes `maxUptimeDays` in `restart_policy_mapper.dart`.
+- **`HostRestartPolicyDto.urgent`** (last, defaulted false; set only for a standard-treatment PC a week or more out of date,
+  `RestartUrgency`) is mirrored by `ServerRestartPolicy.urgent` (`#[serde(default)]`, read by `to_policy` only for the standard
+  treatment). Every other field keeps the regular value, so an agent without it keeps the regular schedule. The admin UI does not
+  read it.
 - **`HostRestartPolicyDto.deadlineHours` and `deadlineDays` are both sent**, mirrored by `ServerRestartPolicy.deadline_hours`
   (`Option`, read first) and `deadline_days` (required by every agent before 0.78.0, so removing it from the DTO breaks their
   check-in parse). The admin UI and the update command carry hours only (`deadlineHours`).
@@ -31,6 +35,11 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   `timer|wake|networkChange`, `ok|deviceLocationOff|serviceDisabled|accessDenied|noFix|error`), never ordinals: the C# enums are
   `LocationSource`, `LocationTrigger` and `LocationStatus`, read leniently (an unknown word maps to `unknown` / `timer` / `error`).
   The answer is `{accepted, skipped, location}`. An agent that predates `location` on the check-in answer ignores it.
+- **`CreateHostResult.ExplainPackages` and `RegisterApplicationsCommand.PackageDependants`** (IP-1341) are mirrored by the Linux agent only
+  (`RegisterHostResponse.explain_packages`, `RegisterApplicationsRequest.package_dependants`); the other agents ignore the first and never
+  send the second, which is why both are optional. `MaxExplainedPackages` (10) and `HostPackageDependants.MaxDependants` (50) on the server
+  are `MAX_EXPLAINED_PACKAGES` and `MAX_DEPENDANTS` in `package_dependants.rs`; raise the server's first. The admin UI reads the answer as
+  `HostExploitedItem.neededBy` in `host_exploited_mapper.dart`, and Ubuntu's verdict (`vendorVerdict`, `releaseUpgrade`) the same way.
 - Rust request/response structs mirror C# command/DTO shapes by hand with explicit `serde(rename)`
   — changing a command's JSON shape means changing the matching struct in **all three** agents.
 - **`RegisterHostResponse` reads `suggestedCheckInMinute` and `removalRequested` at the top level of
@@ -286,7 +295,9 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   `security_agents.rs` `Entry` (one file, identical in the three crates): `security_agents[]` of `provider`,
   `status` (`ok|stopped|missing|degraded|unknown`), `status_reason` (`access_denied|timeout|not_found|parse_error|
   unsupported_platform`), `version`, `device_id`, `cloud_connected` (null is unknown), `checked_at`, optional
-  `detail`. The validator refuses a word it does not know, so a new status or reason needs the server first.
+  `detail`. The report also carries a top-level optional boolean `security_agent_install_enabled` (whether the device's
+  `security-agent-install-enabled` file exists; `ReportSecurityAgentsCommand.InstallEnabled`, stored on the rows, and
+  `SecurityToolDto.InstallEnabled` / `SecurityTool.installEnabled` in the host list; an older agent leaves it out = null). The validator refuses a word it does not know, so a new status or reason needs the server first.
   The config-defined providers (`SecurityAgentProvidersDto`) are read by the same file's `parse_definitions`.
   The admin UI reads `securityAgents`, `securityAgentsReason` and `securityAgentDeviceIdChanged` from `HostDto`
   in `host_mapper.dart`.

@@ -1254,6 +1254,70 @@ host's applications down with it and leave the Applications screen quietly wrong
 server's figure before raising the agents', never after.
 
 
+### Linux: why a finding is still open (IP-1341)
+
+OSV lists the CVEs Ubuntu **has fixed**. It says nothing about the ones Ubuntu decided not to fix, which are the
+findings that look like a failed patch run. So after a full pass `VulnerabilityAssessmentBackgroundService` sends
+`RefreshUbuntuCveStatusesCommand` (same run slot, same cancellation), which reads
+`https://ubuntu.com/security/cves/<id>.json` through `IUbuntuCveClient` for KEV-listed (CISA or VulnCheck) or CVSS 9.0+
+CVEs matched on an `Ubuntu:` package: at most 200 a pass, never fetched first then oldest, skipping any fetched in the last
+24 hours. It stores `distro_cve_statuses` (CVE, distro, release **codename**, source package, status, fixed version), replaced
+as a set per CVE; an empty answer is stored as a `-`/`-`/`DNE` row so a CVE Ubuntu has no record of is not asked again today
+(`GetAsync` never returns it). A failure is a problem line and changes nothing already held. The id is the only thing sent.
+
+`UbuntuRelease` is the one version → codename table (20.04 focal, 22.04 jammy, 24.04 noble, 26.04 resolute: read from Ubuntu's
+own CVE data), Pop!_OS by the same version; a version not in it gets **no verdict**, never a guess. Add the next LTS the day Ubuntu
+names it. `HostVendorVerdictReader` turns the rows into what the screens show, computed on read, never stored:
+- **A line per finding**, for that host's release and the finding's own source package: "Ubuntu: no fix released (deferred)",
+  "(ignored)", "(needed)", "fixed in <version>", "not affected". `deferred` and `ignored` carry `NoVendorFix`
+  ("no fix available from the vendor", the wording IP-1263's containment steps use for "no update", not "patch failed"); a
+  `not-affected` finding stays listed with `NotAffected` (and is not `NoVendorFix`: nothing to patch is not "no fix"; the screens say
+  "Ubuntu says this release is not affected, so there is nothing to patch."), and the device page's CISA KEV badge does not count it.
+  **ESM is not a normal fix.** Each status carries its archive `Pocket` (`distro_cve_statuses.Pocket`, nullable, 32); a pocket whose name
+  starts with `esm` (any case: `esm-infra`, `esm-apps`) is `DistroCveStatus.IsEsm`. For one (package, release) `UbuntuCveClient.Parse` keeps
+  `released` in a normal pocket, then `released` in an ESM pocket, then anything else, whatever order Ubuntu lists them. An ESM-only fix reads
+  "Ubuntu: fixed in X through Ubuntu Pro (ESM) only: a patch run clears it only on a device attached to Ubuntu Pro", is ranked after a normal
+  fix, and never counts as a later release fixing the CVE for the release-upgrade rule. A device whose own release has only an ESM
+  fix gets no release-upgrade note either: that rule starts only from an `ignored` or `deferred` status, and this one is `released`. That
+  is the safe direction (Kintsugi says nothing rather than something wrong), left as it is.
+  **Being polite to ubuntu.com:** a plain `Kintsugi` User-Agent, about 250 ms between calls, and a 429 stops the pass (logged once as a
+  warning by the caller, the rest left for the next pass). A failure reading Ubuntu is a warning on the run and never sets `Succeeded = false`.
+  On the device page it rides `HostExploitedItemDto.VendorVerdict`; on CVE Reporting `VulnerabilityFindingDto.VendorStatuses`
+  (one per LTS release and source package, at most 12, read for the page only).
+- **Release upgrade needed**: for an exploited or critical finding whose release status is `ignored` or `deferred` (and not
+  `released`/`needed`), when a later LTS really fixes it: some package there is `released` or `not-affected`, **no** package of
+  the CVE there is `ignored`, `deferred` or `needed`, and a later-release row counts only for a package not already
+  `released`/`not-affected` on the host's own release (firefox "not affected" everywhere says nothing about the package the host is
+  stuck on). "Release upgrade needed: Ubuntu fixed <CVE> in <LTS> but not in <release> (status <s>)". Tested against the saved real
+  CVE-2024-9680, where it **does not fire**: mozjs91 is ignored on 22.04 and gone on 24.04, but GNOME's mozjs115 and mozjs102 are
+  ignored on 24.04, so an upgrade fixes nothing. The finding's own Ubuntu status (ignored) says why it is still open. It is
+  `HostExploitedDto.ReleaseUpgrade` and the Autonomy cause `release-upgrade` (`CauseCategory.ReleaseUpgrade`): Linux only, last
+  in the list, never Patch-now eligible, and left out of the page's totals and shares so no patching figure moves. Report
+  only: nothing runs a release upgrade.
+
+**What needs the package.** The check-in answer (`POST /api/host`, `CreateHostResult.ExplainPackages`, read by the Linux agent's
+`RegisterHostResponse.explain_packages`) names up to ten source packages with a KEV or critical finding on this host, KEV
+first, then score: read from the stored OSV matches (`GetHostPackageFindingsAsync`), so it asks OSV and NVD nothing. It rides an
+existing response and no new agent route, so `nginx/default.conf` is untouched. The agent answers on the package report it sends
+straight after (`POST /api/applications`, `RegisterApplicationsCommand.PackageDependants`, source → dependants, at most 50):
+`RegisterApplicationsCommandValidator` holds every key and name to a Debian package name and refuses more than ten packages or fifty
+dependants. `host_package_dependants` (host, source package, `text[]`, reported time) is **replaced as the host's whole set** by a
+report that carries the field and left alone by one that does not, so an older agent or a failed `apt-cache` never erases an answer.
+`HostExploitedItemDto.NeededBy` reads it for a package finding only, by source package. Names only: display, never an input to
+matching, scoring or anything an agent runs.
+
+**The Linux re-check.** A device's counts are derived at read time from installed packages × assessments (the Hosts screen's CVE
+columns, `GetPackageCveMatchesAsync` joined to `GetHostPackageTriplesAsync`), so nothing is stored per host to recompute; what
+lagged was the assessment of the *new* package versions a patch run installs, which waited for the next pass.
+`GetPackageAssessmentsDueAsync` already takes never-assessed triples first (`OrderByDescending(LastAssessedUtc == null)`), so a
+full pass reaches them before anything stale. `LinuxRecheckBackgroundService` (every 5 minutes) asks
+`GetLinuxHostsPatchedThenReportedPackagesAsync` for Linux hosts whose latest `OperatingSystemPatched` event (recorded by
+`ReportOperatingSystemPatchedCommand`) is followed by a package report, remembers each host's patch time in memory so a patch
+is re-checked once, and sends `RunVulnerabilityAssessmentCommand(PackagesOnly: true, PackagesOnlyHostIds)`: the OSV stage alone,
+for those hosts' triples that are not yet answered, with no CISA, VulnCheck, NVD, discovery or suggestion step. It takes the slot
+the hourly KEV pass takes (`TryStartKevCheck`) and, refused, leaves the hosts unhandled for the next tick.
+
+
 ## Audit event shipping: the Auditing settings
 
 Settings > Auditing names the logging platform a record of what happens here is shipped to —
@@ -3097,6 +3161,19 @@ whether a call or presentation holds a restart back once. The values and their l
 `AdminSettingsController` (`[RequireAdminSession]`, outside nginx's agent regex), which saves the policy and replaces
 its department rules in one request. The agent can read none of it and write nothing.
 
+**The restart happens at the deadline itself** (the next Windows agent): the final warning and the countdown run in the
+minutes before it, instead of the countdown starting at the deadline. With a 1-hour deadline, a 30-minute warning and a
+5-minute countdown a PC restarts one hour after its updates finish; an older agent keeps the old timing (65 minutes).
+
+**A PC a week or more out of date is urgent** (`RestartUrgency.IsUrgent`, beside `WindowsPatchCompliance`, which supplies the baseline
+row through `BehindSince`, so Patch Health and this agree). A Windows client is urgent when its running build has a baseline row, its
+UBR is below `MinUbr` and Microsoft released that row 7 or more days ago, or when its build is no longer serviced
+(`UNSUPPORTED_OS`). Not a server, a non-Windows host, a host with no revision, or a serviced build with no row. The check-in sets
+`HostRestartPolicyDto.Urgent` (last, defaulted) only when the treatment is Standard; every other field keeps the **regular** values, so an
+agent older than this change ignores the flag and keeps the regular schedule (no version gate needed). The urgent schedule lives in
+the Windows agent (`clients/windows-agent/CLAUDE.md`): one hour from when urgency is first seen, a 30-minute warning, a 5-minute
+countdown, no snooze, extension or call hold. Linux and macOS do not follow it.
+
 **`MaxUptimeDays` makes a PC up too long need a restart** (0, the default and the migration's value, is off; at most 90).
 It is set apart from the numbers (`SetMaxUptimeDays`, like `SetRollout`), because it decides what starts a restart rather
 than how one goes, and is off until set because on the day it is switched on most of the fleet is already past a week. It
@@ -3961,6 +4038,36 @@ regex, `[RequireAgentIdentity]`); the wire is hand-mirrored in each agent's `ins
   after 60 minutes.
 - **Verified means two things:** the agent's own report says `ok` with a device id (after the install), and
   `DeviceExistsAsync` (Hosts API) finds that id within 30 minutes; otherwise `verification_timeout`, flagged.
+- **A failing Falcon connection says why, once, and clears (IP-1338).** Redirects are never followed (the token request
+  carries the secret). `FalconApi.FailureAsync` turns a 301/302/307/308 into "CrowdStrike answered from another cloud
+  region (<host>). Set the API address on Settings > CrowdStrike to https://<host>." (the host only when the `Location`
+  header is a CrowdStrike API host, so a hostile redirect is never suggested), or, with no usable `Location`, "the API
+  address is probably for the wrong cloud region (US-1, US-2, EU-1, US-GOV-1)". **A blank API address is not US-1 any
+  more:** `FalconApi.RootAsync` refuses it ("No Falcon API address is set"; it and its other refusals are kept on
+  `LastError` but are plain `ExternalServiceException`s), and the settings validator and `FalconSettings.Apply` refuse an
+  empty one only while the integration is Enabled, so a blank row can still be switched off. Only `FalconConnectionException`
+  (HTTP status, redirect, unreachable, not JSON) counts as a failed pass or appears in the alert; "installer larger than the
+  limit" or "no installer at the pinned version" never do. Every Falcon client (`FalconApi`, the install
+  provider, `FalconHostTagger`) records on the tracked `FalconSettings` row: any call that works clears `LastError` and sets
+  `LastConnectedUtc`; any that fails sets `LastError` and `LastErrorUtc` (saved by the caller's next save). `next` still answers
+  the agent "no job" when Falcon fails (the agent contract is unchanged), but now also puts the scrubbed words on the job
+  (`Error`, status stays `Queued`) and on the settings, and logs a warning with the job id. **The alert:**
+  `RunSecurityAgentInstallMaintenanceCommand` counts a pass that reached Falcon or did not (`FalconSettings.FailedPasses`).
+  While an error is open and the pass made no Falcon call, it asks Falcon for the customer id (never stored) so a
+  connection that came back is noticed. On the third failed pass in a row it posts one message, "Kintsugi cannot reach
+  CrowdStrike: <sentence> Security agent installs and Falcon tagging are paused until it works.", through
+  `IChatWebhookClient` to `DeviceInvestigationSettings.CveAlertWebhookUrl` (else the main Slack webhook, as the other
+  alerts). `ConnectionAlertSent` keeps it to once until a pass has worked; no webhook means only the settings error, and a
+  post that fails is tried again next pass. **The per-device switch:** each agent reports `security_agent_install_enabled`
+  (does `security-agent-install-enabled` exist), top level in the security agent report, optional; it is stored on the host's
+  `host_security_agents` rows as `InstallEnabled` (null = an older agent) and the device page shows "CrowdStrike install:
+  allowed on this device" / "not allowed on this device (no switch file)". The scopes the calls use: **Hosts: Read**
+  (device lookup), **Sensor Download: Read** (installer list, download, customer id), and **Hosts: Write** only for tagging;
+  "Vulnerabilities: Read" is no longer used (since 16 Dec). The settings row has no concurrency token, so an agent poll
+  (`next`) and the background pass can overwrite each other's `LastError` or pass counters; that costs at most a miscount
+  of one pass, which is accepted. The failure kind (`FalconFailureKind`: Auth, Permission, RateLimit, Server, Network,
+  Redirect, Other) lives on `FalconConnectionException` for the pass only (no column) and chooses the alert's lead-in.
+  `FalconApi.Describe` keeps the caller's hint ("check the client ID and secret", the scope) only for 400, 401 and 403.
 - **Not confirmed against the live API:** the Sensor Download endpoints, the filter and the field names
   (`FalconSecurityAgentInstallProvider`), and above all how Falcon names Linux distributions and versions
   (`LinuxOsTokens`). The policy and the jobs are admin-only (`/api/admin/security-agent-install-policy`,

@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Kintsugi.Application.Common.Interfaces;
 using Kintsugi.Application.Vulnerabilities;
 using Kintsugi.Domain.Entities;
+using Kintsugi.Domain.Enums;
 
 namespace Kintsugi.Infrastructure.Persistence.Repositories;
 
@@ -147,6 +148,48 @@ public class InstalledPackageRepository : IInstalledPackageRepository
             .Select(r => r.HostId)
             .Distinct()
             .ToList();
+    }
+
+    public async Task<IReadOnlyList<PackageTriple>> GetPackageTriplesForHostsAsync(
+        IReadOnlyCollection<Guid> hostIds, CancellationToken cancellationToken)
+    {
+        if (hostIds.Count == 0) return [];
+        var rows = await (
+            from package in _context.InstalledPackages.AsNoTracking()
+            join host in _context.Hosts.AsNoTracking() on package.HostId equals host.Id
+            where host.DeletedAtUtc == null && hostIds.Contains(host.Id)
+            select new
+            {
+                package.Name, package.Version,
+                UbuntuArchive = package.Source == "dpkg" ? package.UbuntuArchive : null,
+                host.OperatingSystemId, host.OperatingSystemVersionId
+            }).Distinct().ToListAsync(cancellationToken);
+        return rows
+            .Select(r => (Ecosystem: OsvEcosystem.ForPackage(r.OperatingSystemId, r.OperatingSystemVersionId, r.UbuntuArchive), r.Name, r.Version))
+            .Where(t => t.Ecosystem is not null)
+            .Select(t => new PackageTriple(t.Ecosystem!, t.Name, t.Version))
+            .Distinct().ToList();
+    }
+
+    public async Task<IReadOnlyList<HostPatchedAt>> GetLinuxHostsPatchedThenReportedPackagesAsync(
+        DateTimeOffset sinceUtc, CancellationToken cancellationToken)
+    {
+        // The latest patch event per host after the cut, compared with when that host's packages last arrived.
+        var patched = await _context.HostEvents.AsNoTracking()
+            .Where(e => e.Kind == HostEventKind.OperatingSystemPatched && e.OccurredUtc > sinceUtc)
+            .GroupBy(e => e.HostId)
+            .Select(g => new { HostId = g.Key, At = g.Max(e => e.OccurredUtc) })
+            .ToListAsync(cancellationToken);
+        if (patched.Count == 0) return [];
+
+        var ids = patched.Select(p => p.HostId).ToList();
+        var linux = await (
+            from host in _context.Hosts.AsNoTracking()
+            join receipt in _context.SoftwareInventoryReceipts.AsNoTracking() on host.Id equals receipt.HostId
+            where ids.Contains(host.Id) && host.DeletedAtUtc == null && host.OperatingSystemId != null && host.OperatingSystemId != ""
+            select new { host.Id, receipt.PackagesUtc }).ToListAsync(cancellationToken);
+        var patchedAt = patched.ToDictionary(p => p.HostId, p => p.At);
+        return linux.Where(l => l.PackagesUtc is { } at && at > patchedAt[l.Id]).Select(l => new HostPatchedAt(l.Id, patchedAt[l.Id])).ToList();
     }
 
     public async Task<IReadOnlyList<HostPackageTriple>> GetHostPackageTriplesAsync(

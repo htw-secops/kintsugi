@@ -138,8 +138,10 @@ public partial class FalconSecurityAgentInstallProvider : ISecurityAgentInstallP
             response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
             if (!response.IsSuccessStatusCode)
             {
-                throw new ExternalServiceException(Describe(response.StatusCode, "Falcon refused the installer download: check the API client has the Sensor Download read scope"));
+                throw await FalconApi.FailureAsync(_settings, response, "Falcon refused the installer download: check the API client has the Sensor Download read scope", cancellationToken);
             }
+
+            await FalconApi.ConnectedAsync(_settings, cancellationToken);
 
             if (response.Content.Headers.ContentLength > ISecurityAgentInstallProvider.MaxInstallerBytes)
             {
@@ -152,7 +154,7 @@ public partial class FalconSecurityAgentInstallProvider : ISecurityAgentInstallP
         {
             response?.Dispose();
             request.Dispose();
-            throw new ExternalServiceException($"Falcon could not be reached ({ex.HttpRequestError}).");
+            throw await FalconApi.UnreachableAsync(_settings, ex, cancellationToken);
         }
         catch
         {
@@ -186,24 +188,26 @@ public partial class FalconSecurityAgentInstallProvider : ISecurityAgentInstallP
             using var response = await _http.SendAsync(request, cancellationToken);
             if (response.StatusCode == HttpStatusCode.NotFound)
             {
+                await FalconApi.ConnectedAsync(_settings, cancellationToken);
                 return false;
             }
 
             if (!response.IsSuccessStatusCode)
             {
-                throw new ExternalServiceException(Describe(response.StatusCode, "Falcon refused the host lookup: check the API client has the Hosts read scope"));
+                throw await FalconApi.FailureAsync(_settings, response, "Falcon refused the host lookup: check the API client has the Hosts read scope", cancellationToken);
             }
 
             using var doc = JsonDocument.Parse(await ReadBodyAsync(response, cancellationToken));
+            await FalconApi.ConnectedAsync(_settings, cancellationToken);
             return Resources(doc.RootElement).Count > 0;
         }
         catch (HttpRequestException ex)
         {
-            throw new ExternalServiceException($"Falcon could not be reached ({ex.HttpRequestError}).");
+            throw await FalconApi.UnreachableAsync(_settings, ex, cancellationToken);
         }
         catch (JsonException)
         {
-            throw new ExternalServiceException("Falcon answered with something that is not the expected JSON.");
+            throw await FalconApi.NotJsonAsync(_settings, cancellationToken);
         }
     }
 
@@ -221,18 +225,20 @@ public partial class FalconSecurityAgentInstallProvider : ISecurityAgentInstallP
             using var response = await _http.SendAsync(request, cancellationToken);
             if (!response.IsSuccessStatusCode)
             {
-                throw new ExternalServiceException(Describe(response.StatusCode, "Falcon refused the request: check the API client has the Sensor Download read scope"));
+                throw await FalconApi.FailureAsync(_settings, response, "Falcon refused the request: check the API client has the Sensor Download read scope", cancellationToken);
             }
 
-            return JsonDocument.Parse(await ReadBodyAsync(response, cancellationToken));
+            var doc = JsonDocument.Parse(await ReadBodyAsync(response, cancellationToken));
+            await FalconApi.ConnectedAsync(_settings, cancellationToken);
+            return doc;
         }
         catch (HttpRequestException ex)
         {
-            throw new ExternalServiceException($"Falcon could not be reached ({ex.HttpRequestError}).");
+            throw await FalconApi.UnreachableAsync(_settings, ex, cancellationToken);
         }
         catch (JsonException)
         {
-            throw new ExternalServiceException("Falcon answered with something that is not the expected JSON.");
+            throw await FalconApi.NotJsonAsync(_settings, cancellationToken);
         }
     }
 
@@ -242,8 +248,6 @@ public partial class FalconSecurityAgentInstallProvider : ISecurityAgentInstallP
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         return request;
     }
-
-    private static string Describe(HttpStatusCode status, string hint) => FalconApi.Describe(status, hint);
 
     private static Task<string> ReadBodyAsync(HttpResponseMessage response, CancellationToken cancellationToken) => FalconApi.ReadBodyAsync(response, cancellationToken);
 

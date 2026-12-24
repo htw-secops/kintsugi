@@ -378,6 +378,8 @@ FalconSettings falconSettingsFromJson(Map<String, dynamic> json) => FalconSettin
       lastSyncUnmatched: (json['lastSyncUnmatched'] as num?)?.toInt(),
       lastSyncStale: (json['lastSyncStale'] as num?)?.toInt(),
       lastError: json['lastError'] as String?,
+      lastErrorUtc: dateTimeFromJson(json['lastErrorUtc']),
+      lastConnectedUtc: dateTimeFromJson(json['lastConnectedUtc']),
       browserUpdateApps: stringListFromJson(json['browserUpdateApps']),
       lastSyncDevices: (json['lastSyncDevices'] as num?)?.toInt(),
     );

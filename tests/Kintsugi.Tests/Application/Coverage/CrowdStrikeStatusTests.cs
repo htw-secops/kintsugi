@@ -78,7 +78,7 @@ public class CrowdStrikeStatusTests
     {
         Assert.False(CrowdStrikeStatus.ViewAvailable(null, Now));
 
-        var settings = FalconSettings.Create(true, "client-id", "client-secret", null, null);
+        var settings = FalconSettings.Create(true, "client-id", "client-secret", "https://api.crowdstrike.com", null);
         Assert.False(CrowdStrikeStatus.ViewAvailable(settings, Now)); // never pulled
 
         settings.RecordDevicePull(10, Now.AddHours(-26));
@@ -91,7 +91,7 @@ public class CrowdStrikeStatusTests
         Assert.False(CrowdStrikeStatus.ViewAvailable(disabled, Now));
 
         // A failed pull keeps the last success, so the view stays until it is too old.
-        var failed = FalconSettings.Create(true, "client-id", "client-secret", null, null);
+        var failed = FalconSettings.Create(true, "client-id", "client-secret", "https://api.crowdstrike.com", null);
         failed.RecordDevicePull(10, Now.AddHours(-3));
         failed.RecordDevicePullFailure("boom", Now);
         Assert.True(CrowdStrikeStatus.ViewAvailable(failed, Now));

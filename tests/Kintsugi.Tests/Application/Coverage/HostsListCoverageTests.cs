@@ -44,7 +44,7 @@ public class HostsListCoverageTests
 
     private static FalconSettings Pulled()
     {
-        var settings = FalconSettings.Create(true, "client-id", "client-secret-made-up", null, null);
+        var settings = FalconSettings.Create(true, "client-id", "client-secret-made-up", "https://api.crowdstrike.com", null);
         settings.RecordDevicePull(1, DateTimeOffset.UtcNow);
         return settings;
     }

@@ -28,6 +28,7 @@ public class GetAutonomyQueryHandler : IRequestHandler<GetAutonomyQuery, Autonom
     private readonly IWindowsPatchBaselineRepository _baselines;
     private readonly IKpiSnapshotRepository _snapshots;
     private readonly IAiUsageRepository _aiUsage;
+    private readonly Vulnerabilities.HostVendorVerdictReader? _verdicts;
 
     private readonly IFalconRepairRouteRepository? _falconRoutes;
     private readonly FleetHygieneReader? _hygieneReader;
@@ -43,10 +44,12 @@ public class GetAutonomyQueryHandler : IRequestHandler<GetAutonomyQuery, Autonom
         IKpiSnapshotRepository snapshots,
         IAiUsageRepository aiUsage,
         IFalconRepairRouteRepository? falconRoutes = null,
+        Vulnerabilities.HostVendorVerdictReader? verdicts = null,
         FleetHygieneReader? hygieneReader = null)
     {
         _hygieneReader = hygieneReader;
         _falconRoutes = falconRoutes;
+        _verdicts = verdicts;
         _hosts = hosts;
         _events = events;
         _failures = failures;
@@ -63,7 +66,7 @@ public class GetAutonomyQueryHandler : IRequestHandler<GetAutonomyQuery, Autonom
         var now = DateTimeOffset.UtcNow;
         var (from, to, month) = Window(request, now);
 
-        var inputs = await AutonomyInputs.LoadAsync(_hosts, _failures, _upgradePaths, _downloads, _forcedRuns, _baselines, cancellationToken, _events, _falconRoutes, _hygieneReader);
+        var inputs = await AutonomyInputs.LoadAsync(_hosts, _failures, _upgradePaths, _downloads, _forcedRuns, _baselines, cancellationToken, _events, _falconRoutes, _verdicts, _hygieneReader);
         var names = inputs.Hosts.ToDictionary(h => h.Id, h => h.Hostname);
 
         // One lean read for the whole chart range, plus a day before it so a pickup just ahead of the first
@@ -96,18 +99,20 @@ public class GetAutonomyQueryHandler : IRequestHandler<GetAutonomyQuery, Autonom
         }
 
         var causes = inputs.Causes(now);
-        // IP-1343: `unassigned-exposed` also lists retiring stock ("wipe it or patch it"), which is in no figure. The headline delayed count,
-        // the total and each share are worked out from the counted hosts (`inputs.Hosts`) only, so they can never exceed the fleet counted.
+        // The release-upgrade cause is report only (IP-1341), and `unassigned-exposed` also lists retiring stock ("wipe it or patch
+        // it", IP-1343), which is in no figure. So the total, the delayed count and each share are over the patching causes and
+        // the counted hosts (`inputs.Hosts`) only, and can never exceed the fleet counted.
         var counted = inputs.Hosts.Select(h => h.Id).ToHashSet();
+        var patching = causes.Where(c => c.Key != AutonomyCauseAnalyzer.ReleaseUpgrade).ToList();
         double CountedDays(CauseEntry c) => Math.Round(c.Devices.Where(d => counted.Contains(d.HostId)).Sum(d => d.Days), 1);
-        var totalDays = causes.Sum(CountedDays);
+        var totalDays = patching.Sum(CountedDays);
         var causeDtos = causes
             .Select(c => new AutonomyCauseDto(
                 c.Key, c.Title, c.Category.ToString(), c.Measured, c.Devices.Count, c.DeviceDays,
                 totalDays <= 0 ? 0 : (int)Math.Round(CountedDays(c) * 100 / totalDays),
                 c.Explanation, c.SuggestedFix, c.PatchNowConnected, c.PatchNowOffline))
             .ToList();
-        var delayed = causes.SelectMany(c => c.Devices).Select(d => d.HostId).Where(counted.Contains).Distinct().Count();
+        var delayed = patching.SelectMany(c => c.Devices).Select(d => d.HostId).Where(counted.Contains).Distinct().Count();
 
         var snapshots = await _snapshots.GetSinceAsync(now - HistoryReach, cancellationToken);
         var kpis = BuildKpis(inputs, causes, inPeriod.Count, inPeriod.Count(p => p.AdminStarted), snapshots, now);

@@ -13,7 +13,7 @@ public class FalconDeviceSourceTests
 {
     private sealed class Settings : IFalconSettingsRepository
     {
-        public FalconSettings? Row { get; } = FalconSettings.Create(true, "client-id", "s3cret-value-xyz", null, null);
+        public FalconSettings? Row { get; } = FalconSettings.Create(true, "client-id", "s3cret-value-xyz", "https://api.crowdstrike.com", null);
         public Task<FalconSettings?> GetAsync(CancellationToken ct) => Task.FromResult(Row);
         public Task AddAsync(FalconSettings settings, CancellationToken ct) => Task.CompletedTask;
     }
