@@ -211,6 +211,15 @@ public class FleetHygieneCauseTests
     }
 
     [Fact]
+    public void AnUnknownHost_IsDescribedAsAMissingOrDuplicatedSnipeItRecord_NotAsNotCheckedOut()
+    {
+        var pc = Pc("loose", 20);
+        var causes = Analyze([pc], Hygiene([(pc, FleetMembership.Unknown)], exposure: new() { [pc.Id] = new HostExposure(1, 0) }));
+
+        Assert.Contains("Snipe-IT record missing or duplicated", Cause(causes, AutonomyCauseAnalyzer.UnassignedExposed)!.Devices.Single().Detail);
+    }
+
+    [Fact]
     public void WithoutHygiene_NothingChanges()
     {
         var off = Pc("off", 3, true);
@@ -231,9 +240,22 @@ public class FleetHygieneInputsTests : AutonomyFleetFixture
         return host;
     }
 
-    private FleetHygieneReader Reader(params SnipeItAssetSnapshot[] assets) => new(
-        CoverageTestSupport.SnipeAssets(assets), CoverageTestSupport.Devices(), SecurityAgentTestSupport.Repository(),
-        new Mock<IKevExposureRepository>().Object, Paths.Object, new Mock<IVulnerabilityRepository>().Object, new Mock<IInstalledPackageRepository>().Object);
+    /// <summary>An asset the sync read just now: the reader trusts a snapshot only while it is under 26 hours old.</summary>
+    private static SnipeItAssetSnapshot Fresh(int id, string serial, string type = "deployable", bool checkedOut = false, double hoursOld = 0) =>
+        SnipeItAssetSnapshot.Create(id, serial, "TAG-" + id, "Model " + id, "Status " + type, type, false, 12, checkedOut, DateTimeOffset.UtcNow.AddHours(-hoursOld));
+
+    private FleetHygieneReader Reader(params SnipeItAssetSnapshot[] assets)
+    {
+        var kev = new Mock<IKevExposureRepository>();
+        kev.Setup(k => k.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync([]);
+        var vulns = new Mock<IVulnerabilityRepository>();
+        vulns.Setup(v => v.GetApplicationCveMatchesAsync(It.IsAny<CancellationToken>())).ReturnsAsync([]);
+        vulns.Setup(v => v.GetOperatingSystemCveMatchesAsync(It.IsAny<CancellationToken>())).ReturnsAsync([]);
+        vulns.Setup(v => v.GetPackageCveMatchesAsync(It.IsAny<CancellationToken>())).ReturnsAsync([]);
+        return new(
+            CoverageTestSupport.SnipeAssets(assets), CoverageTestSupport.Devices(), SecurityAgentTestSupport.Repository(),
+            kev.Object, Paths.Object, vulns.Object, new Mock<IInstalledPackageRepository>().Object);
+    }
 
     [Fact]
     public async Task RetiringStock_IsLeftOutOfTheHostsAndEveryFigure_AndShownAsTheStockRow()
@@ -243,7 +265,7 @@ public class FleetHygieneInputsTests : AutonomyFleetFixture
         var ready = Offline("ready-pc", "SERIAL0003");
         Hosts.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync(new[] { user, retiring, ready });
         var reader = Reader(
-            AnAsset(1, "SERIAL0001", checkedOut: true), AnAsset(2, "SERIAL0002", "pending"), AnAsset(3, "SERIAL0003", "deployable"));
+            Fresh(1, "SERIAL0001", checkedOut: true), Fresh(2, "SERIAL0002", "pending"), Fresh(3, "SERIAL0003", "deployable"));
 
         var inputs = await AutonomyInputs.LoadAsync(
             Hosts.Object, Failures.Object, Paths.Object, Downloads.Object, ForcedRuns.Object, Baselines.Object, CancellationToken.None, hygieneReader: reader);
@@ -265,7 +287,7 @@ public class FleetHygieneInputsTests : AutonomyFleetFixture
         Hosts.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync(new[] { retiring });
         var handler = new Kintsugi.Application.Autonomy.Queries.GetAutonomy.GetAutonomyQueryHandler(
             Hosts.Object, Events.Object, Failures.Object, Paths.Object, Downloads.Object, ForcedRuns.Object, Baselines.Object, Snapshots.Object, AiUsage.Object,
-            hygieneReader: Reader(AnAsset(2, "SERIAL0002", "archived")));
+            hygieneReader: Reader(Fresh(2, "SERIAL0002", "archived")));
 
         var dto = await handler.Handle(new Kintsugi.Application.Autonomy.Queries.GetAutonomy.GetAutonomyQuery("30d", null), CancellationToken.None);
 
@@ -288,7 +310,7 @@ public class FleetHygieneInputsTests : AutonomyFleetFixture
         vulns.Setup(v => v.GetOperatingSystemCveMatchesAsync(It.IsAny<CancellationToken>())).ReturnsAsync([]);
         vulns.Setup(v => v.GetPackageCveMatchesAsync(It.IsAny<CancellationToken>())).ReturnsAsync([]);
         var reader = new FleetHygieneReader(
-            CoverageTestSupport.SnipeAssets(AnAsset(1, "SERIAL0001", checkedOut: true), AnAsset(2, "SERIAL0002", "pending")),
+            CoverageTestSupport.SnipeAssets(Fresh(1, "SERIAL0001", checkedOut: true), Fresh(2, "SERIAL0002", "pending")),
             CoverageTestSupport.Devices(), SecurityAgentTestSupport.Repository(), kev.Object, Paths.Object,
             vulns.Object, new Mock<IInstalledPackageRepository>().Object);
         var handler = new Kintsugi.Application.Autonomy.Queries.GetAutonomy.GetAutonomyQueryHandler(
@@ -340,5 +362,70 @@ public class FleetHygieneInputsTests : AutonomyFleetFixture
 
         // plain (disconnected), dead (dead-agent), loose (unassigned-exposed, update waiting): three. no-update has none waiting; retiring is not counted.
         Assert.Equal(3, kpis.Single(k => k.Definition.Id == "reachability.unreachable_with_updates").Numerator);
+    }
+
+    [Fact]
+    public async Task AFreshSnapshotClassifies_AStaleOneGivesUnknownEverywhere()
+    {
+        var user = Offline("user-pc", "SERIAL0001");
+        var retiring = Offline("wipe-pc", "SERIAL0002");
+        typeof(Host).GetProperty(nameof(Host.LastSeenUtc))!.SetValue(retiring, DateTimeOffset.UtcNow.AddDays(-30));
+        var hosts = new[] { user, retiring };
+
+        var fresh = await Reader(Fresh(1, "SERIAL0001", checkedOut: true), Fresh(2, "SERIAL0002", "pending", hoursOld: 25))
+            .ReadAsync(hosts, DateTimeOffset.UtcNow, CancellationToken.None);
+        Assert.Equal(FleetMembership.StockRetiring, fresh.MembershipOf(retiring.Id));
+        Assert.True(fresh.SnipeAvailable);
+
+        var stale = await Reader(Fresh(1, "SERIAL0001", checkedOut: true, hoursOld: 27), Fresh(2, "SERIAL0002", "pending", hoursOld: 27))
+            .ReadAsync(hosts, DateTimeOffset.UtcNow, CancellationToken.None);
+        Assert.Equal(FleetMembership.Unknown, stale.MembershipOf(user.Id));
+        Assert.Equal(FleetMembership.Unknown, stale.MembershipOf(retiring.Id));
+        Assert.Empty(stale.RetiringHosts);
+        Assert.False(stale.SnipeAvailable);
+    }
+
+    [Fact]
+    public async Task AStaleSnapshot_BringsRetiringStockBackIntoTheCountedHosts_AndOffTheExposedList()
+    {
+        var retiring = Offline("wipe-pc", "SERIAL0002");
+        typeof(Host).GetProperty(nameof(Host.LastSeenUtc))!.SetValue(retiring, DateTimeOffset.UtcNow.AddDays(-30));
+        Hosts.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync(new[] { retiring });
+
+        var inputs = await AutonomyInputs.LoadAsync(
+            Hosts.Object, Failures.Object, Paths.Object, Downloads.Object, ForcedRuns.Object, Baselines.Object, CancellationToken.None,
+            hygieneReader: Reader(Fresh(2, "SERIAL0002", "pending", hoursOld: 30)));
+
+        Assert.Equal(["wipe-pc"], inputs.Hosts.Select(h => h.Hostname));
+        Assert.Empty(inputs.RetiringStock);
+        Assert.DoesNotContain(inputs.Causes(DateTimeOffset.UtcNow), c => c.Key == AutonomyCauseAnalyzer.UnassignedExposed);
+    }
+
+    [Fact]
+    public async Task EachCausesDeviceDays_LeaveRetiringStockOut_SoTheSlicesAddUpToTheCentre()
+    {
+        var user = Offline("user-pc", "SERIAL0001");
+        var retiring = Offline("wipe-pc", "SERIAL0002");
+        typeof(Host).GetProperty(nameof(Host.LastSeenUtc))!.SetValue(retiring, DateTimeOffset.UtcNow.AddDays(-90));
+        Hosts.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync(new[] { user, retiring });
+        var kev = new Mock<IKevExposureRepository>();
+        kev.Setup(k => k.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync([HostKevExposure.Create(retiring.Id, "CVE-2000-0001", DateTimeOffset.UtcNow)]);
+        var vulns = new Mock<IVulnerabilityRepository>();
+        vulns.Setup(v => v.GetApplicationCveMatchesAsync(It.IsAny<CancellationToken>())).ReturnsAsync([]);
+        vulns.Setup(v => v.GetOperatingSystemCveMatchesAsync(It.IsAny<CancellationToken>())).ReturnsAsync([]);
+        vulns.Setup(v => v.GetPackageCveMatchesAsync(It.IsAny<CancellationToken>())).ReturnsAsync([]);
+        var reader = new FleetHygieneReader(
+            CoverageTestSupport.SnipeAssets(Fresh(1, "SERIAL0001", checkedOut: true), Fresh(2, "SERIAL0002", "pending")),
+            CoverageTestSupport.Devices(), SecurityAgentTestSupport.Repository(), kev.Object, Paths.Object, vulns.Object, new Mock<IInstalledPackageRepository>().Object);
+        var handler = new Kintsugi.Application.Autonomy.Queries.GetAutonomy.GetAutonomyQueryHandler(
+            Hosts.Object, Events.Object, Failures.Object, Paths.Object, Downloads.Object, ForcedRuns.Object, Baselines.Object, Snapshots.Object, AiUsage.Object,
+            hygieneReader: reader);
+
+        var dto = await handler.Handle(new Kintsugi.Application.Autonomy.Queries.GetAutonomy.GetAutonomyQuery("30d", null), CancellationToken.None);
+
+        var exposed = dto.Causes.Single(c => c.Key == AutonomyCauseAnalyzer.UnassignedExposed);
+        Assert.Equal(1, exposed.Devices);   // still listed
+        Assert.Equal(0, exposed.DeviceDays); // but its 90 days are not counted
+        Assert.Equal(dto.TotalDeviceDays, Math.Round(dto.Causes.Where(c => c.Key != AutonomyCauseAnalyzer.ReleaseUpgrade).Sum(c => c.DeviceDays), 1));
     }
 }
