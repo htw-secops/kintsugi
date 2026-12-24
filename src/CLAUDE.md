@@ -1254,6 +1254,70 @@ host's applications down with it and leave the Applications screen quietly wrong
 server's figure before raising the agents', never after.
 
 
+### Linux: why a finding is still open (IP-1341)
+
+OSV lists the CVEs Ubuntu **has fixed**. It says nothing about the ones Ubuntu decided not to fix, which are the
+findings that look like a failed patch run. So after a full pass `VulnerabilityAssessmentBackgroundService` sends
+`RefreshUbuntuCveStatusesCommand` (same run slot, same cancellation), which reads
+`https://ubuntu.com/security/cves/<id>.json` through `IUbuntuCveClient` for KEV-listed (CISA or VulnCheck) or CVSS 9.0+
+CVEs matched on an `Ubuntu:` package: at most 200 a pass, never fetched first then oldest, skipping any fetched in the last
+24 hours. It stores `distro_cve_statuses` (CVE, distro, release **codename**, source package, status, fixed version), replaced
+as a set per CVE; an empty answer is stored as a `-`/`-`/`DNE` row so a CVE Ubuntu has no record of is not asked again today
+(`GetAsync` never returns it). A failure is a problem line and changes nothing already held. The id is the only thing sent.
+
+`UbuntuRelease` is the one version → codename table (20.04 focal, 22.04 jammy, 24.04 noble, 26.04 resolute: read from Ubuntu's
+own CVE data), Pop!_OS by the same version; a version not in it gets **no verdict**, never a guess. Add the next LTS the day Ubuntu
+names it. `HostVendorVerdictReader` turns the rows into what the screens show, computed on read, never stored:
+- **A line per finding**, for that host's release and the finding's own source package: "Ubuntu: no fix released (deferred)",
+  "(ignored)", "(needed)", "fixed in <version>", "not affected". `deferred` and `ignored` carry `NoVendorFix`
+  ("no fix available from the vendor", the wording IP-1263's containment steps use for "no update", not "patch failed"); a
+  `not-affected` finding stays listed with `NotAffected` (and is not `NoVendorFix`: nothing to patch is not "no fix"; the screens say
+  "Ubuntu says this release is not affected, so there is nothing to patch."), and the device page's CISA KEV badge does not count it.
+  **ESM is not a normal fix.** Each status carries its archive `Pocket` (`distro_cve_statuses.Pocket`, nullable, 32); a pocket whose name
+  starts with `esm` (any case: `esm-infra`, `esm-apps`) is `DistroCveStatus.IsEsm`. For one (package, release) `UbuntuCveClient.Parse` keeps
+  `released` in a normal pocket, then `released` in an ESM pocket, then anything else, whatever order Ubuntu lists them. An ESM-only fix reads
+  "Ubuntu: fixed in X through Ubuntu Pro (ESM) only: a patch run clears it only on a device attached to Ubuntu Pro", is ranked after a normal
+  fix, and never counts as a later release fixing the CVE for the release-upgrade rule. A device whose own release has only an ESM
+  fix gets no release-upgrade note either: that rule starts only from an `ignored` or `deferred` status, and this one is `released`. That
+  is the safe direction (Kintsugi says nothing rather than something wrong), left as it is.
+  **Being polite to ubuntu.com:** a plain `Kintsugi` User-Agent, about 250 ms between calls, and a 429 stops the pass (logged once as a
+  warning by the caller, the rest left for the next pass). A failure reading Ubuntu is a warning on the run and never sets `Succeeded = false`.
+  On the device page it rides `HostExploitedItemDto.VendorVerdict`; on CVE Reporting `VulnerabilityFindingDto.VendorStatuses`
+  (one per LTS release and source package, at most 12, read for the page only).
+- **Release upgrade needed**: for an exploited or critical finding whose release status is `ignored` or `deferred` (and not
+  `released`/`needed`), when a later LTS really fixes it: some package there is `released` or `not-affected`, **no** package of
+  the CVE there is `ignored`, `deferred` or `needed`, and a later-release row counts only for a package not already
+  `released`/`not-affected` on the host's own release (firefox "not affected" everywhere says nothing about the package the host is
+  stuck on). "Release upgrade needed: Ubuntu fixed <CVE> in <LTS> but not in <release> (status <s>)". Tested against the saved real
+  CVE-2024-9680, where it **does not fire**: mozjs91 is ignored on 22.04 and gone on 24.04, but GNOME's mozjs115 and mozjs102 are
+  ignored on 24.04, so an upgrade fixes nothing. The finding's own Ubuntu status (ignored) says why it is still open. It is
+  `HostExploitedDto.ReleaseUpgrade` and the Autonomy cause `release-upgrade` (`CauseCategory.ReleaseUpgrade`): Linux only, last
+  in the list, never Patch-now eligible, and left out of the page's totals and shares so no patching figure moves. Report
+  only: nothing runs a release upgrade.
+
+**What needs the package.** The check-in answer (`POST /api/host`, `CreateHostResult.ExplainPackages`, read by the Linux agent's
+`RegisterHostResponse.explain_packages`) names up to ten source packages with a KEV or critical finding on this host, KEV
+first, then score: read from the stored OSV matches (`GetHostPackageFindingsAsync`), so it asks OSV and NVD nothing. It rides an
+existing response and no new agent route, so `nginx/default.conf` is untouched. The agent answers on the package report it sends
+straight after (`POST /api/applications`, `RegisterApplicationsCommand.PackageDependants`, source → dependants, at most 50):
+`RegisterApplicationsCommandValidator` holds every key and name to a Debian package name and refuses more than ten packages or fifty
+dependants. `host_package_dependants` (host, source package, `text[]`, reported time) is **replaced as the host's whole set** by a
+report that carries the field and left alone by one that does not, so an older agent or a failed `apt-cache` never erases an answer.
+`HostExploitedItemDto.NeededBy` reads it for a package finding only, by source package. Names only: display, never an input to
+matching, scoring or anything an agent runs.
+
+**The Linux re-check.** A device's counts are derived at read time from installed packages × assessments (the Hosts screen's CVE
+columns, `GetPackageCveMatchesAsync` joined to `GetHostPackageTriplesAsync`), so nothing is stored per host to recompute; what
+lagged was the assessment of the *new* package versions a patch run installs, which waited for the next pass.
+`GetPackageAssessmentsDueAsync` already takes never-assessed triples first (`OrderByDescending(LastAssessedUtc == null)`), so a
+full pass reaches them before anything stale. `LinuxRecheckBackgroundService` (every 5 minutes) asks
+`GetLinuxHostsPatchedThenReportedPackagesAsync` for Linux hosts whose latest `OperatingSystemPatched` event (recorded by
+`ReportOperatingSystemPatchedCommand`) is followed by a package report, remembers each host's patch time in memory so a patch
+is re-checked once, and sends `RunVulnerabilityAssessmentCommand(PackagesOnly: true, PackagesOnlyHostIds)`: the OSV stage alone,
+for those hosts' triples that are not yet answered, with no CISA, VulnCheck, NVD, discovery or suggestion step. It takes the slot
+the hourly KEV pass takes (`TryStartKevCheck`) and, refused, leaves the hosts unhandled for the next tick.
+
+
 ## Audit event shipping: the Auditing settings
 
 Settings > Auditing names the logging platform a record of what happens here is shipped to —

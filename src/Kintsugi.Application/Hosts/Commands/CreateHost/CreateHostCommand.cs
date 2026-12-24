@@ -146,4 +146,15 @@ public record CreateHostResult(HostDto Host, bool WasCreated, int? SuggestedChec
     /// fleet-wide and carries no host identity. Sent to every host; only an agent that collects location reads it.
     /// </summary>
     public Kintsugi.Application.Location.HostLocationPolicyDto? Location { get; init; }
+
+    /// <summary>
+    /// For a Linux host (IP-1341): the source packages with a known-exploited or critical finding on it, at most
+    /// <see cref="MaxExplainedPackages"/>, worst first. The Linux agent answers each with what installed packages depend
+    /// on it, in <c>RegisterApplicationsCommand.PackageDependants</c>, so a finding can say "Needed by: gnome-shell, gjs".
+    /// Read at the top level, beside <see cref="ServerPatching"/>, by <c>RegisterHostResponse.explain_packages</c>; an agent
+    /// that predates it ignores the field, and an empty list asks for nothing. Package names only.
+    /// </summary>
+    public IReadOnlyList<string> ExplainPackages { get; init; } = [];
+
+    public const int MaxExplainedPackages = 10;
 }

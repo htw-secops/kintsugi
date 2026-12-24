@@ -14,6 +14,7 @@ mod log_collection;
 mod logging;
 mod os_catch_up;
 mod os_update;
+mod package_dependants;
 mod patch_cycle;
 mod policy;
 mod presence;
@@ -194,6 +195,11 @@ struct RegisterHostResponse {
     /// Absent for a desktop and from an older server, and ignored on a desktop either way. See `server_patch`.
     #[serde(default)]
     server_patching: Option<server_patch::ServerPatching>,
+    /// Source packages the server wants explained (`CreateHostResult.ExplainPackages`, IP-1341): the ones with a
+    /// known-exploited or critical finding on this host, at most ten. Each is answered with what installed packages
+    /// depend on it, in `RegisterApplicationsRequest::package_dependants`. Absent from an older server.
+    #[serde(default)]
+    explain_packages: Vec<String>,
 }
 
 struct ApplicationInventory {
@@ -234,6 +240,11 @@ struct RegisterApplicationsRequest {
     packages: Option<Vec<system_info::OsPackage>>,
     #[serde(rename = "packageInventoryComplete", skip_serializing_if = "Option::is_none")]
     package_inventory_complete: Option<bool>,
+    /// What needs each package the server asked about (`RegisterApplicationsCommand.PackageDependants`, IP-1341), by source
+    /// package, at most `package_dependants::MAX_DEPENDANTS` each. Sent only when the server asked: an older server never
+    /// does, and one that did and got nothing back keeps its earlier answer.
+    #[serde(rename = "packageDependants", skip_serializing_if = "Option::is_none")]
+    package_dependants: Option<std::collections::BTreeMap<String, Vec<String>>>,
 }
 
 impl RegisterApplicationsRequest {
@@ -249,7 +260,14 @@ impl RegisterApplicationsRequest {
             applications_complete: applications.complete,
             package_inventory_complete: Some(packages.is_some()),
             packages,
+            package_dependants: None,
         }
+    }
+
+    /// Adds what depends on the packages the server asked about. An empty answer is not sent.
+    fn with_package_dependants(mut self, dependants: std::collections::BTreeMap<String, Vec<String>>) -> Self {
+        self.package_dependants = (!dependants.is_empty()).then_some(dependants);
+        self
     }
 }
 
@@ -658,7 +676,13 @@ fn register_and_report(config: &Config, checkin_minute: u8, trigger: CheckInTrig
             None
         }
     };
-    let applications_request = RegisterApplicationsRequest::new(&serial_number, applications, packages);
+    // Only for the packages the server named, and only when the package report itself is complete.
+    let explained = if packages.is_some() && !host_response.explain_packages.is_empty() {
+        package_dependants::collect(&host_response.explain_packages)
+    } else {
+        Default::default()
+    };
+    let applications_request = RegisterApplicationsRequest::new(&serial_number, applications, packages).with_package_dependants(explained);
     let _: serde_json::Value = post_with_retry(&client, &config.register_applications_url(), &applications_request)
         .context("failed to register installed applications")?;
 
@@ -1907,6 +1931,29 @@ fn post_with_attempts<T: Serialize, R: serde::de::DeserializeOwned>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn package_dependants_ride_the_package_report_only_when_there_is_an_answer() {
+        let empty = || ApplicationInventory::combine((vec![], true), (vec![], true));
+        let mut answer = std::collections::BTreeMap::new();
+        answer.insert("mozjs91".to_string(), vec!["gjs".to_string(), "gnome-shell".to_string()]);
+
+        let with = serde_json::to_value(RegisterApplicationsRequest::new("S1", empty(), Some(vec![])).with_package_dependants(answer)).unwrap();
+        let without = serde_json::to_value(RegisterApplicationsRequest::new("S1", empty(), Some(vec![])).with_package_dependants(Default::default())).unwrap();
+
+        // `RegisterApplicationsCommand.PackageDependants`: camelCase, source -> dependants.
+        assert_eq!(with["packageDependants"], serde_json::json!({"mozjs91": ["gjs", "gnome-shell"]}));
+        assert!(without.get("packageDependants").is_none());
+    }
+
+    #[test]
+    fn explain_packages_is_read_from_the_check_in_answer_and_defaults_to_none() {
+        let asked: RegisterHostResponse = serde_json::from_str(r#"{"explainPackages":["mozjs91","webkit2gtk"]}"#).unwrap();
+        let older: RegisterHostResponse = serde_json::from_str("{}").unwrap();
+
+        assert_eq!(asked.explain_packages, ["mozjs91", "webkit2gtk"]);
+        assert!(older.explain_packages.is_empty());
+    }
 
     #[test]
     fn applications_request_distinguishes_an_omitted_inventory_from_a_complete_empty_one() {

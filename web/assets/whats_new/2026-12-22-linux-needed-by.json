@@ -1,0 +1,8 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "A Linux finding on a device's page now shows what needs the vulnerable package (\"Needed by: gnome-shell, gjs (+12)\"), so a package that cannot be removed because the desktop depends on it is not mistaken for a patching failure. The next Linux agent reports it; until a device has one, the line is simply absent."
+    }
+  ]
+}

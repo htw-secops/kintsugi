@@ -102,6 +102,8 @@ public class ApplicationDbContext : DbContext, IUnitOfWork
     public DbSet<InstalledPackage> InstalledPackages => Set<InstalledPackage>();
     public DbSet<PackageAssessment> PackageAssessments => Set<PackageAssessment>();
     public DbSet<PackageVulnerabilityMatch> PackageVulnerabilityMatches => Set<PackageVulnerabilityMatch>();
+    public DbSet<DistroCveStatus> DistroCveStatuses => Set<DistroCveStatus>();
+    public DbSet<HostPackageDependants> HostPackageDependants => Set<HostPackageDependants>();
     public DbSet<OsvAdvisory> OsvAdvisories => Set<OsvAdvisory>();
 
     public void DiscardChanges() => ChangeTracker.Clear();

@@ -167,6 +167,8 @@ public static class DependencyInjection
             .RedactLoggedHeaders(_ => true);
         services.AddScoped<IVulnerabilitySettingsProvider, VulnerabilitySettingsProvider>();
         services.AddScoped<IVulnerabilityRepository, VulnerabilityRepository>();
+        services.AddScoped<IDistroCveStatusRepository, DistroCveStatusRepository>();
+        services.AddScoped<IHostPackageDependantsRepository, HostPackageDependantsRepository>();
         services.AddScoped<IInstalledPackageRepository, InstalledPackageRepository>();
         services.AddSingleton<IAgentPackageStorage, AgentPackageFileStorage>();
         services.AddSingleton<IAgentPackageArchiveRewriter, AgentPackageArchiveRewriter>();
@@ -281,6 +283,8 @@ public static class DependencyInjection
         // OSV, for Linux distribution packages. Deliberately not behind NvdRateLimiter: that
         // limiter exists for NVD's per-address window, and OSV publishes no key and no limit.
         services.AddHttpClient<IOsvClient, OsvClient>();
+        // Ubuntu's own verdict on a CVE (IP-1341), because OSV only lists the fixes Ubuntu shipped.
+        services.AddHttpClient<IUbuntuCveClient, UbuntuCveClient>();
         services.AddScoped<IGooseCliClient, GooseCliClient>();
         services.AddScoped<IClaudeAgentSdkClient, ClaudeAgentSdkClient>();
         services.AddSingleton<ICaService, CaService>();
