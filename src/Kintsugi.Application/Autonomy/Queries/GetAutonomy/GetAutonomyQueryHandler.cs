@@ -105,10 +105,11 @@ public class GetAutonomyQueryHandler : IRequestHandler<GetAutonomyQuery, Autonom
         var counted = inputs.Hosts.Select(h => h.Id).ToHashSet();
         var patching = causes.Where(c => c.Key != AutonomyCauseAnalyzer.ReleaseUpgrade).ToList();
         double CountedDays(CauseEntry c) => Math.Round(c.Devices.Where(d => counted.Contains(d.HostId)).Sum(d => d.Days), 1);
+        // Each cause's own device-days are counted the same way, so the Cost ring's slices add up to the centre (totalDeviceDays).
         var totalDays = patching.Sum(CountedDays);
         var causeDtos = causes
             .Select(c => new AutonomyCauseDto(
-                c.Key, c.Title, c.Category.ToString(), c.Measured, c.Devices.Count, c.DeviceDays,
+                c.Key, c.Title, c.Category.ToString(), c.Measured, c.Devices.Count, CountedDays(c),
                 totalDays <= 0 ? 0 : (int)Math.Round(CountedDays(c) * 100 / totalDays),
                 c.Explanation, c.SuggestedFix, c.PatchNowConnected, c.PatchNowOffline))
             .ToList();

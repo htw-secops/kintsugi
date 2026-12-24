@@ -4301,7 +4301,7 @@ Compliance counts and "who to chase" lists hold only devices someone uses. Four 
 
 - **Membership** (`FleetMembershipRules.Of(host, SnipeMatchResult)`, pure): `InUse` (checked out, or a server), `StockReady`
   (status *type* deployable, not archived, not checked out), `StockRetiring` (type pending, archived or undeployable, or the asset
-  archived; not checked out), `Unknown` (no snapshot, not in Snipe-IT, duplicate). **The label text is never read**: it is the
+  archived; not checked out), `Unknown` (no snapshot, a snapshot older than 26 hours, not in Snipe-IT, duplicate or an unusable serial; its detail reads "Snipe-IT record missing or duplicated"). **The label text is never read**: it is the
   administrator's to name, and this is a public repo. A checked-out asset is `InUse` whatever its status. `HostDto.Membership` carries
   the word to the browser (null before the first sync, read as in use).
 - **Retiring stock is in no figure.** `AutonomyInputs.LoadAsync` (given a `FleetHygieneReader`) drops `StockRetiring` hosts from `Hosts`,
@@ -4331,3 +4331,8 @@ Compliance counts and "who to chase" lists hold only devices someone uses. Four 
 (`inputs.Hosts`) only: `delayed` can never exceed `TotalHosts`. KPI `reachability.unreachable_with_updates` counts every `disconnected`
 device plus the offline `dead-agent`, `unassigned-exposed` and `stock-ready` devices with an update waiting, so its history stays comparable
 (`AutonomyKpis.UnreachableWithUpdates`); retiring stock stays out.
+
+**Roman's review round (IP-1343).** Each cause's `DeviceDays` on the wire is `CountedDays` (retiring stock left out), so the Cost ring's slices
+add up to `TotalDeviceDays`. `FleetHygieneReader` ignores a Snipe-IT snapshot whose newest `PulledUtc` is older than
+`CrowdStrikeStatus.MaxViewAge` (26 hours, #499's rule for CrowdStrike's view): all hosts `Unknown` and counted, `SnipeAvailable` false, so a
+stopped sync cannot hide a re-issued PC.

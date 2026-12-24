@@ -107,7 +107,7 @@ public static class AutonomyCauseAnalyzer
                 var e = hygiene.Exposure[h.Id];
                 return new CauseDevice(
                     h.Id, h.Hostname, Connected: false, PatchNowEligible: false, Days: DaysSince(h.LastSeenUtc, now),
-                    Detail: $"{(hygiene.MembershipOf(h.Id) == FleetMembership.Unknown ? "not checked out in Snipe-IT" : "in stock, not checked out")} · offline {Ago(h.LastSeenUtc, now)}"
+                    Detail: $"{(hygiene.MembershipOf(h.Id) == FleetMembership.Unknown ? "Snipe-IT record missing or duplicated" : "in stock, not checked out")} · offline {Ago(h.LastSeenUtc, now)}"
                         + $" · {(e.Kev > 0 ? $"{e.Kev} known-exploited, " : "")}{e.Cves:N0} CVE matches");
             })
             .OrderByDescending(d => d.Days)
@@ -277,7 +277,7 @@ public static class AutonomyCauseAnalyzer
         if (unassignedExposed.Count > 0)
         {
             causes.Add(new(UnassignedExposed, "Unassigned, offline and exposed", CauseCategory.Exposed, true,
-                "Nobody has this device (it is not checked out in Snipe-IT, or not in it), it has not checked in for over a week, and it holds a known-exploited "
+                "Nobody has this device (Snipe-IT shows it as stock, or has no single record of it), it has not checked in for over a week, and it holds a known-exploited "
                     + "vulnerability or more than 1,000 CVE matches. Nobody is using it, so nobody will notice it is behind.",
                 "Decide once: wipe or dispose of it, or switch it on so it patches. Kintsugi cannot patch a device that is off.",
                 unassignedExposed));

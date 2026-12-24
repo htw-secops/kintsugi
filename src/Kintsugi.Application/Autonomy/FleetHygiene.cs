@@ -75,7 +75,15 @@ public sealed class FleetHygieneReader
 
     public async Task<FleetHygiene> ReadAsync(IReadOnlyList<Host> hosts, DateTimeOffset now, CancellationToken cancellationToken)
     {
+        // A snapshot older than CrowdStrike's own view may be (the same 26 hours, `CrowdStrikeStatus.MaxViewAge`) is not trusted: a stopped
+        // sync would otherwise keep a re-issued PC out of the figures with no sign. It reads as no snapshot: everything Unknown and counted,
+        // still on the call lists, and no `unassigned-exposed`.
         var rows = await _snipe.GetAllAsync(cancellationToken);
+        if (rows.Count > 0 && now - rows.Max(r => r.PulledUtc) > CrowdStrikeStatus.MaxViewAge)
+        {
+            rows = [];
+        }
+
         var membership = FleetMembershipRules.Map(hosts, rows);
         var retiring = hosts.Where(h => membership[h.Id] == FleetMembership.StockRetiring).ToList();
 
