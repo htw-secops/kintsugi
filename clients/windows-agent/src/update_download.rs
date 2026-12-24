@@ -40,7 +40,6 @@ const MIN_BATTERY_PERCENT: u8 = 30;
 pub enum Blocked {
     LowDisk,
     LowBattery,
-    Metered,
 }
 
 impl Blocked {
@@ -48,12 +47,11 @@ impl Blocked {
         match self {
             Blocked::LowDisk => "low_disk",
             Blocked::LowBattery => "low_battery",
-            Blocked::Metered => "metered",
         }
     }
 
     fn parse(value: &str) -> Option<Self> {
-        [Blocked::LowDisk, Blocked::LowBattery, Blocked::Metered].into_iter().find(|b| b.as_str() == value)
+        [Blocked::LowDisk, Blocked::LowBattery].into_iter().find(|b| b.as_str() == value)
     }
 }
 
@@ -77,8 +75,7 @@ pub struct UpdateDownload {
 }
 
 /// What stops a download before it starts. `None` for "could not read it": a reading that fails must
-/// not stop updates for ever, the same direction as the other checks in `presence`. Metered is the
-/// script's own check, as it is read through Windows' network cost API.
+/// not stop updates for ever, the same direction as the other checks in `presence`.
 pub(crate) fn blocked_reason(free_bytes: Option<u64>, battery: Option<(bool, u8)>) -> Option<Blocked> {
     if free_bytes.is_some_and(|free| free < MIN_FREE_BYTES) {
         return Some(Blocked::LowDisk);
@@ -127,19 +124,6 @@ function Write-Update($update, $state, $detail) {
 $session = New-Object -ComObject Microsoft.Update.Session
 $searcher = $session.CreateUpdateSearcher()
 $result = $searcher.Search("IsInstalled=0 and Type='Software' and IsHidden=0")
-
-# Fixed and Variable are the two costed kinds; Unknown and Unrestricted are not. A failure to read it
-# (no connection profile, no WinRT) leaves it unblocked: Windows Update applies its own metered rules.
-if (-not $blocked) {
-    try {
-        $null = [Windows.Networking.Connectivity.NetworkInformation, Windows.Networking.Connectivity, ContentType = WindowsRuntime]
-        $netProfile = [Windows.Networking.Connectivity.NetworkInformation]::GetInternetConnectionProfile()
-        if ($null -ne $netProfile) {
-            $cost = $netProfile.GetConnectionCost()
-            if ("$($cost.NetworkCostType)" -eq 'Fixed' -or "$($cost.NetworkCostType)" -eq 'Variable') { $blocked = 'metered' }
-        }
-    } catch { }
-}
 
 $pending = @()
 foreach ($update in $result.Updates) {
@@ -352,6 +336,8 @@ fn report(client: &reqwest::blocking::Client, config: &Config, serial_number: &s
 /// Any failure is swallowed: nothing here may stop a check-in or the pass after it. A server from before
 /// the route existed answers 404, which is logged like any other refusal and costs one request an hour.
 pub fn run(report_to: Option<(&reqwest::blocking::Client, &Config, &str)>) {
+    // A pass that does not finish leaves "unknown" for `reserved_storage`, never last hour's answer.
+    crate::reserved_storage::begin_pass();
     // Once per pass; fail open (an empty list is the normal order). The install passes reuse it.
     if let Some((client, config, _)) = report_to {
         crate::priority_updates::refresh(client, config);
@@ -361,6 +347,7 @@ pub fn run(report_to: Option<(&reqwest::blocking::Client, &Config, &str)>) {
             for update in &updates {
                 crate::logging::info(&format!("update pre-download: {:?}: {}", update.state, update.title));
             }
+            crate::reserved_storage::note_download_pass(&updates);
             if let Some((client, config, serial_number)) = report_to {
                 if let Err(err) = report(client, config, serial_number, &updates) {
                     crate::logging::warn(&format!("could not report the update downloads to the server: {err:#}"));
@@ -399,12 +386,10 @@ mod tests {
         assert!(script(Some(Blocked::LowDisk), &[]).contains("$blocked = 'low_disk'\n"));
         assert!(script(Some(Blocked::LowBattery), &[]).contains("$blocked = 'low_battery'\n"));
         assert!(script(None, &[]).contains("$blocked = ''\n"));
-        assert_eq!(Blocked::Metered.as_str(), "metered");
-        assert!(SCRIPT.contains("$blocked = 'metered'"), "the script sets metered itself");
     }
 
     /// Blocked updates are listed, not dropped, and nothing is downloaded for them. An update that is
-    /// already on disk is READY even on a metered line or a low battery: there is nothing to fetch.
+    /// already on disk is READY even on a low battery: there is nothing to fetch.
     #[test]
     fn a_blocked_pass_lists_each_update_as_blocked_with_its_reason() {
         let stdout = format!("UPDATE|{ID}|BLOCKED|low_disk|2026-11 Security Update (KB5132061)\r\nUPDATE|{OTHER}|BLOCKED|low_disk|Cumulative Update\r\n");
@@ -413,13 +398,6 @@ mod tests {
         assert!(updates.iter().all(|u| u.state == DownloadState::Blocked(Blocked::LowDisk)));
         assert!(SCRIPT.find("IsDownloaded").unwrap() < SCRIPT.find("'BLOCKED'").unwrap());
         assert!(SCRIPT.find("if ($blocked)").unwrap() < SCRIPT.find("$downloader.Download()").unwrap());
-    }
-
-    #[test]
-    fn a_metered_connection_blocks_with_that_reason() {
-        let updates = parse_output(&format!("UPDATE|{ID}|BLOCKED|metered|Security Update\n"));
-        assert_eq!(updates[0].state, DownloadState::Blocked(Blocked::Metered));
-        assert!(SCRIPT.contains("GetConnectionCost") && SCRIPT.contains("'Fixed'") && SCRIPT.contains("'Variable'"));
     }
 
     /// Download only: the script has no way to install.

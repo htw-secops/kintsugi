@@ -64,6 +64,7 @@ ScriptSecretSummary scriptSecretSummaryFromJson(Map<String, dynamic> json) => Sc
 SoftwareOverview softwareOverviewFromJson(Map<String, dynamic> json) => SoftwareOverview(
       titles: listFromJson(json['titles'], softwareTitleFromJson),
       secrets: listFromJson(json['secrets'], scriptSecretSummaryFromJson),
+      researchNote: json['researchNote'] as String?,
     );
 
 /// Whether [raw] is the `{titles, secrets}` screen state rather than an empty or partial answer.

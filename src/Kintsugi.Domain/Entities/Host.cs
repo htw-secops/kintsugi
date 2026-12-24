@@ -215,6 +215,14 @@ public class Host : BaseEntity
     /// checked in; kept when a check-in says nothing. See <see cref="RecordLastBoot"/>.</summary>
     public DateTimeOffset? LastBootUtc { get; private set; }
 
+    /// <summary>The kernel the host is running (<c>uname -r</c>, "6.8.0-138-generic"), as its Linux agent last reported it
+    /// (IP-1340). Package findings for a kernel package of another ABI are "installed, not running" and not counted. Null until
+    /// an agent that reports it has checked in, and for Windows and macOS; kept when a check-in says nothing. See
+    /// <see cref="RecordRunningKernel"/>.</summary>
+    public string? RunningKernel { get; private set; }
+
+    public const int MaxRunningKernelLength = 128;
+
     /// <summary>Whether a Do now is waiting: one was pressed and no run has finished since.</summary>
     public bool PatchRunPending =>
         PatchRunRequestedUtc is { } requested && (LastServerRunFinishedUtc is not { } finished || finished <= requested);
@@ -781,6 +789,17 @@ public class Host : BaseEntity
         if (bootedUtc is { } booted && booted <= now + MaxServerRunClockSkew)
         {
             LastBootUtc = booted;
+        }
+    }
+
+    /// <summary>Records the running kernel the Linux agent reports (IP-1340). Null or blank keeps what is stored; an over-long
+    /// value is ignored rather than refused, because it rides on the check-in, which must never fail over it.</summary>
+    public void RecordRunningKernel(string? runningKernel)
+    {
+        var trimmed = runningKernel?.Trim();
+        if (!string.IsNullOrEmpty(trimmed) && trimmed.Length <= MaxRunningKernelLength)
+        {
+            RunningKernel = trimmed;
         }
     }
 

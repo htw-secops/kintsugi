@@ -8,9 +8,11 @@ namespace Kintsugi.Application.Hosts;
 
 /// <summary>What the device's agent last found for one security tool. Vendor-neutral: <c>Provider</c> is a plain id such as
 /// <c>crowdstrike_falcon</c>, so a new brand is a new value. <c>CheckedAtUtc</c> is when the agent ran the check (up to an hour
-/// old); it is not the vendor's own "last seen".</summary>
+/// old); it is not the vendor's own "last seen". <c>InstallEnabled</c> is whether the device has its per-device install switch
+/// (the <c>security-agent-install-enabled</c> file): true allowed, false not allowed, null an older agent that did not say.</summary>
 public record SecurityToolDto(
-    string Provider, string Status, string? StatusReason, string? Version, DateTimeOffset CheckedAtUtc, DateTimeOffset LastReportedUtc);
+    string Provider, string Status, string? StatusReason, string? Version, DateTimeOffset CheckedAtUtc, DateTimeOffset LastReportedUtc,
+    bool? InstallEnabled = null);
 
 public record HostDto(
     Guid Id,
@@ -63,7 +65,10 @@ public record HostDto(
     HardwareInventory? HardwareInventory = null,
     DateTimeOffset? HardwareInventoryReportedUtc = null,
     SnipeIt.SnipeItOfficePlacement? Office = null,
-    HostRole Role = HostRole.EndUserDevice)
+    HostRole Role = HostRole.EndUserDevice,
+    string? CrowdStrike = null,
+    string? CrowdStrikeReason = null,
+    HostSnipeDto? Snipe = null)
 {
     // IP-1130. The five patching fields below are nullable and left out of the JSON when null, so the check-in answer can
     // drop them (CreateHostCommandHandler.ForAgent sets all five to null): an agent reads its word on patching from the
@@ -95,6 +100,11 @@ public record HostDto(
     /// it out of the JSON, and the check-in answer always drops it (ForAgent), so an agent's answer is unchanged.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public DateTimeOffset? LastBootUtc { get; init; }
+
+    /// <summary>The kernel a Linux host is running (IP-1340), `uname -r`. Null leaves it out of the JSON, and the check-in answer
+    /// always drops it (ForAgent). Not shown by the admin UI yet.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RunningKernel { get; init; }
 
     /// <summary>
     /// Whether Kintsugi holds a current BitLocker recovery key for this host (IP-1158): <c>escrowed</c> or <c>missing</c>,
@@ -219,6 +229,7 @@ public record HostDto(
             PatchRunPending = host.PatchRunPending,
             LastServerRunFinishedUtc = host.LastServerRunFinishedUtc,
             LastBootUtc = host.LastBootUtc,
+            RunningKernel = host.RunningKernel,
         };
     }
 }

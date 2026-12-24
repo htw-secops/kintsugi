@@ -631,6 +631,11 @@ public static class ScriptDownloadCheck
         return output.ToString();
     }
 
+    /// <summary>The script with its comments removed, read the way this check reads them. For
+    /// <see cref="ScriptPackedPayloadCheck"/>, which must not count a word that only sits in a comment.</summary>
+    internal static string StripComments(string script, ScriptLanguage language) =>
+        RemoveComments(script, language == ScriptLanguage.PowerShell);
+
     private static bool StartsAWord(string code, int index) =>
         index == 0 || char.IsWhiteSpace(code[index - 1]) || code[index - 1] is ';' or '(' or '|' or '&';
 

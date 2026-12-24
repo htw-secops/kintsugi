@@ -28,6 +28,7 @@ import '../../domain/entities/vulnerability.dart';
 import '../../domain/usecases/autonomy_usecases.dart';
 import '../../domain/usecases/vulnerability_usecases.dart';
 import '../../domain/usecases/host_activity_usecases.dart';
+import 'autonomy_coverage.dart';
 import 'autonomy_mapping_review.dart';
 import 'autonomy_most_exposed.dart';
 import 'autonomy_model.dart';
@@ -397,6 +398,11 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
         if (_windowsUpdates != null) ...[WindowsUpdatesCard(status: _windowsUpdates!), const SizedBox(height: 16)],
         if (_macUpdates != null && !_macUpdates!.isEmpty) ...[SystemUpdatesCard(status: _macUpdates!), const SizedBox(height: 16)],
         if (_linuxUpdates != null && !_linuxUpdates!.isEmpty) ...[SystemUpdatesCard(status: _linuxUpdates!), const SizedBox(height: 16)],
+        // IP-1320: loads itself, so a slow Snipe-IT or CrowdStrike read never holds up the figures above.
+        if (locator.isRegistered<GetFleetCoverage>()) ...[
+          const CoveragePanel(),
+          const SizedBox(height: 16),
+        ],
         AutonomyRings(data: data, findings: _cves, total: _cveTotal, onAnchor: _goTo, kev: _kev, assessed: _assessed, notAssessed: _notAssessed),
         const SizedBox(height: 16),
         if (_exposedApps != null || _kev?.topDevices != null) ...[

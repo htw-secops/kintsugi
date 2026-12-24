@@ -27,7 +27,9 @@ public enum SoftwareScriptState
 
 /// <summary>Everything the Software screen shows. Every admin call returns the whole of it, so the
 /// screen never has to guess what a change did.</summary>
-public record SoftwareScreenDto(IReadOnlyList<SoftwareTitleDto> Titles, IReadOnlyList<ScriptSecretSummaryDto> Secrets);
+/// <param name="ResearchNote">Only the Prohibit POST sets it (IP-1296): why the removal script's research did not start
+/// after a Prohibited custom title was made, in a sentence. Null for every other answer, and when research did start.</param>
+public record SoftwareScreenDto(IReadOnlyList<SoftwareTitleDto> Titles, IReadOnlyList<ScriptSecretSummaryDto> Secrets, string? ResearchNote = null);
 
 /// <param name="Platform">The OS the title is for — "Windows", "macOS" or "Linux" — for a custom title
 /// and a package-manager one alike; <paramref name="PackageManager"/> says which kind it is.</param>

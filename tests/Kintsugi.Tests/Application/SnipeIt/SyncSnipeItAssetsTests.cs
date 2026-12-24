@@ -99,7 +99,7 @@ public partial class SyncSnipeItAssetsTests : IAsyncLifetime
     }
 
     private Task<SnipeItRunReport> Run() =>
-        new SyncSnipeItAssetsCommandHandler(_settings, new HostRepository(_context), _snipe, _context, new PrinterRepository(_context))
+        new SyncSnipeItAssetsCommandHandler(_settings, new HostRepository(_context), _snipe, _context, new PrinterRepository(_context), new SnipeItAssetSnapshotRepository(_context))
             .Handle(new SyncSnipeItAssetsCommand(), CancellationToken.None);
 
     [Fact]

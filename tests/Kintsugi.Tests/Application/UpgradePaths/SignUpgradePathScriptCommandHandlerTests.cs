@@ -479,4 +479,22 @@ public class SignUpgradePathScriptCommandHandlerTests
 
         _artifactSigningService.Verify(s => s.Sign(It.IsAny<string>()), Times.Never);
     }
+
+    [Fact]
+    public async Task Handle_APackedScript_IsRefused_WithoutSigningAnything()
+    {
+        const string packed = "$b = [Convert]::FromBase64String($blob)\n$g = New-Object IO.Compression.GZipStream($m, [IO.Compression.CompressionMode]::Decompress)\n";
+        var existing = UpgradePath.Create(
+            "Mozilla Firefox (x64 en-GB)", "Windows", UpgradePathStatus.Found, null, UpgradeMethod.Script,
+            null, null, null, null, null, packed, "Mozilla Firefox");
+        _repository.Setup(r => r.GetAsync("Mozilla Firefox (x64 en-GB)", "Windows", It.IsAny<CancellationToken>())).ReturnsAsync(existing);
+
+        var ex = await Assert.ThrowsAsync<DomainException>(() => CreateHandler().Handle(
+            new SignUpgradePathScriptCommand("Mozilla Firefox (x64 en-GB)", "Windows", ScriptContentHash.Of(packed)),
+            CancellationToken.None));
+
+        Assert.Equal(ScriptPackedPayloadCheck.Reason, ex.Message);
+        Assert.Null(existing.ScriptSignature);
+        _artifactSigningService.Verify(s => s.Sign(It.IsAny<string>()), Times.Never);
+    }
 }

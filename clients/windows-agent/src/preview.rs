@@ -70,14 +70,18 @@ pub fn run(args: &[String]) -> Result<()> {
 
     logging::info("preview: the restart reminder, the final warning and the countdown");
     let snoozes = [Snooze::OneHour, Snooze::FourHours, Snooze::Tonight];
-    popup::run_modal(restart_prompt::notify_card(&snoozes, None, false, None), DIALOG_TIMEOUT_SECONDS, &Branding::current())?;
+    popup::run_modal(restart_prompt::notify_card(&snoozes, None, false, None, false), DIALOG_TIMEOUT_SECONDS, &Branding::current())?;
     logging::info("preview: the same reminder for a host that has not restarted in a week, with no updates waiting");
-    popup::run_modal(restart_prompt::notify_card(&snoozes, None, false, Some(7)), DIALOG_TIMEOUT_SECONDS, &Branding::current())?;
+    popup::run_modal(restart_prompt::notify_card(&snoozes, None, false, Some(7), false), DIALOG_TIMEOUT_SECONDS, &Branding::current())?;
     logging::info("preview: the same reminder for a developer or IT host, which is told the exact time");
-    popup::run_modal(restart_prompt::notify_card(&snoozes, Some("Fri 5 Dec at 02:00"), false, None), DIALOG_TIMEOUT_SECONDS, &Branding::current())?;
-    popup::run_modal(restart_prompt::notify_card(&snoozes, Some("Fri 5 Dec at 02:00"), true, None), DIALOG_TIMEOUT_SECONDS, &Branding::current())?;
+    popup::run_modal(restart_prompt::notify_card(&snoozes, Some("Fri 5 Dec at 02:00"), false, None, false), DIALOG_TIMEOUT_SECONDS, &Branding::current())?;
+    popup::run_modal(restart_prompt::notify_card(&snoozes, Some("Fri 5 Dec at 02:00"), true, None, false), DIALOG_TIMEOUT_SECONDS, &Branding::current())?;
     popup::run_modal(restart_prompt::final_warning_card(30, true, 24), DIALOG_TIMEOUT_SECONDS, &Branding::current())?;
     popup::run_modal(restart_prompt::countdown_card(5), DIALOG_TIMEOUT_SECONDS, &Branding::current())?;
+
+    logging::info("preview: the card that asks the person to plug in when Windows updates wait for mains power");
+    let plug_in = crate::battery_notice::notice();
+    popup::run_modal(restart_prompt::notice_card(&plug_in.title, plug_in.popup.as_ref().expect("the plug-in notice is a card")), DIALOG_TIMEOUT_SECONDS, &Branding::current())?;
 
     logging::info("preview: the progress window");
     let steps = [

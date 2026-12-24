@@ -561,6 +561,96 @@ public class AiUpgradePathResearchClientTests
         Assert.Contains("128.0, 127.0", prompt);
     }
 
+    // IP-1296: an app a Prohibited title is removing has no update feed, so the research used to answer with the
+    // sentinel and leave the title with no script. The section is asked for exactly when the request says so.
+    private const string RemovalOnlyMarker = "is being removed from every PC by a Prohibited software title";
+
+    [Theory]
+    [InlineData("Windows")]
+    [InlineData("macOS")]
+    [InlineData("Linux")]
+    public void BuildDefaultPrompt_ForARemovalOnlyRequest_AsksForTheRemovalAndForbidsTheSentinel(string platform)
+    {
+        var client = CreateClient(new QueueingHandler());
+
+        // The prompt is wrapped for reading, so a phrase is found with its line breaks folded to single spaces.
+        var prompt = System.Text.RegularExpressions.Regex.Replace(
+            client.BuildDefaultPrompt(new UpgradePathScriptGenerationRequest("Citrix Receiver 4.8", platform, ["4.8.0.5", "4.8.0.12"], RemovalOnly: true)),
+            @"\s+", " ");
+
+        Assert.Contains(RemovalOnlyMarker, prompt);
+        Assert.Contains("do not answer with NO_RELIABLE_METHOD", prompt);
+        Assert.Contains("prints the highest of the versions listed above (4.8.0.5, 4.8.0.12)", prompt);
+        Assert.Contains("`--update` and `--install` do nothing: each writes one line to stderr", prompt);
+        Assert.Contains("and exits 1", prompt);
+        Assert.Contains("Never delete the registry entry Kintsugi finds the application by", prompt);
+        // The rest of the contract is untouched: the removal still follows the action modes and the trust boundary,
+        // and the four tokens the validator requires are all still named.
+        Assert.Contains("`--install` and `--uninstall` modes", prompt);
+        Assert.Contains("Trust boundary", prompt);
+        foreach (var token in new[] { "--appName", "--appId", "--update-version", "--update" })
+        {
+            Assert.Contains(token, prompt);
+        }
+    }
+
+    [Fact]
+    public void BuildDefaultPrompt_ForARemovalOnlyRequestWithNoKnownVersion_SaysWhatToPrint()
+    {
+        var prompt = CreateClient(new QueueingHandler()).BuildDefaultPrompt(
+            new UpgradePathScriptGenerationRequest("Citrix Receiver 4.8", "Windows", Array.Empty<string>(), RemovalOnly: true));
+
+        Assert.Contains("it prints no version is known for it, so print `0.0.0`", System.Text.RegularExpressions.Regex.Replace(prompt, @"\s+", " "));
+    }
+
+    [Theory]
+    [InlineData("Windows")]
+    [InlineData("macOS")]
+    public void BuildDefaultPrompt_WithoutTheRemovalFlag_IsTheOrdinaryPrompt(string platform)
+    {
+        var prompt = CreateClient(new QueueingHandler()).BuildDefaultPrompt(
+            new UpgradePathScriptGenerationRequest("Firefox", platform, ["128.0"]));
+
+        Assert.DoesNotContain(RemovalOnlyMarker, prompt);
+        Assert.DoesNotContain("Remove-AppxPackage", prompt);
+        Assert.DoesNotContain("do not answer with NO_RELIABLE_METHOD", prompt);
+        Assert.Contains("NO_RELIABLE_METHOD", prompt);
+        // The section's slot adds nothing when it is empty: the sentinel paragraph is still followed by exactly one
+        // blank line and then the contract, as before.
+        Assert.Matches(@"checked as one\.\r?\n\r?\nOtherwise, write a single", prompt);
+    }
+
+    [Theory]
+    [InlineData("4DF9E0F8.Netflix", true)]
+    [InlineData("57540AMZNMobileLLC.AmazonAlexa", true)]
+    [InlineData("Citrix Receiver 4.8", false)]
+    [InlineData("RICOH Print Support App", false)]
+    [InlineData("Microsoft.WindowsAlarms", false)]
+    [InlineData("4df9e0f8.Netflix", false)]
+    public void BuildDefaultPrompt_TheStorePackageInstructionIsOnlyForAPackageFamilyShapedName(string name, bool expected)
+    {
+        var prompt = CreateClient(new QueueingHandler()).BuildDefaultPrompt(
+            new UpgradePathScriptGenerationRequest(name, "Windows", ["1.0"], RemovalOnly: true));
+
+        Assert.Contains(RemovalOnlyMarker, prompt);
+        Assert.Equal(expected, prompt.Contains("Get-AppxPackage -AllUsers -Name <the exact --appName>"));
+        Assert.Equal(expected, prompt.Contains("Remove-AppxPackage -AllUsers"));
+        Assert.Equal(expected, prompt.Contains("Get-AppxProvisionedPackage -Online"));
+        Assert.Equal(expected, prompt.Contains("Remove-AppxProvisionedPackage -Online -AllUsers"));
+        Assert.Equal(expected, prompt.Contains("never with a wildcard"));
+    }
+
+    [Fact]
+    public void BuildDefaultPrompt_TheStorePackageInstructionIsNotGivenOnAnotherPlatform_OrWithoutTheFlag()
+    {
+        var client = CreateClient(new QueueingHandler());
+
+        Assert.DoesNotContain("Remove-AppxPackage", client.BuildDefaultPrompt(
+            new UpgradePathScriptGenerationRequest("4DF9E0F8.Netflix", "macOS", ["1.0"], RemovalOnly: true)));
+        Assert.DoesNotContain("Remove-AppxPackage", client.BuildDefaultPrompt(
+            new UpgradePathScriptGenerationRequest("4DF9E0F8.Netflix", "Windows", ["1.0"])));
+    }
+
     [Theory]
     [InlineData("macOS", "`/usr/bin/shasum`")]
     [InlineData("Linux", "`/usr/bin/sha256sum`")]

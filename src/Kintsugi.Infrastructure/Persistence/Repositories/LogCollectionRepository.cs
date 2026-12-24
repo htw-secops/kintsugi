@@ -24,6 +24,10 @@ public class LogCollectionRepository : ILogCollectionRepository
             .OrderByDescending(c => c.RequestedUtc)
             .FirstOrDefaultAsync(cancellationToken);
 
+    public Task<bool> HasRepairInstallSinceAsync(Guid hostId, DateTimeOffset sinceUtc, CancellationToken cancellationToken) =>
+        _context.LogCollections.AsNoTracking()
+            .AnyAsync(c => c.HostId == hostId && c.RequestedUtc >= sinceUtc && c.Actions.Contains(LogCollection.RepairInstallAction), cancellationToken);
+
     public Task<LogCollection?> GetCollectableForHostAsync(Guid hostId, DateTimeOffset now, CancellationToken cancellationToken) =>
         _context.LogCollections
             .Where(c => c.HostId == hostId && c.Status == LogCollectionStatus.Requested && c.ExpiresUtc > now)
@@ -59,6 +63,33 @@ public class LogCollectionRepository : ILogCollectionRepository
     {
         _context.LogCollections.Remove(collection);
         return Task.CompletedTask;
+    }
+
+    public async Task<bool> WithdrawIfUnclaimedAsync(LogCollection collection, CancellationToken cancellationToken)
+    {
+        if (!_context.Database.IsRelational())
+        {
+            // InMemory has no conditional delete: the tests' provider checks the tracked row.
+            if (collection.Status != Kintsugi.Domain.Enums.LogCollectionStatus.Requested)
+            {
+                return false;
+            }
+
+            _context.LogCollections.Remove(collection);
+            return true;
+        }
+
+        var rows = await _context.LogCollections
+            .Where(c => c.Id == collection.Id && c.Status == Kintsugi.Domain.Enums.LogCollectionStatus.Requested)
+            .ExecuteDeleteAsync(cancellationToken);
+        if (rows == 0)
+        {
+            await _context.Entry(collection).ReloadAsync(cancellationToken);
+            return false;
+        }
+
+        _context.Entry(collection).State = EntityState.Detached;
+        return true;
     }
 
     public Task<int> DeleteOlderThanAsync(DateTimeOffset cutoffUtc, CancellationToken cancellationToken) =>

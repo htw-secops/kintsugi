@@ -71,6 +71,9 @@ namespace Kintsugi.Application.Hosts.Commands.CreateHost;
 // LastBootUtc: when the host last booted (IP-1131), sent by the Windows and Linux agents (GetTickCount64, /proc/stat's
 // btime) and shown by the Servers view as uptime. Null (macOS, an older agent, a failed read) keeps what is stored — see
 // Host.RecordLastBoot.
+//
+// RunningKernel: the kernel a Linux host is running, `uname -r` (IP-1340), so a kernel package of another ABI is "installed, not
+// running" and not counted as an open KEV. Null keeps what is stored — see Host.RecordRunningKernel.
 public record CreateHostCommand(
     string Hostname,
     string SerialNumber,
@@ -92,7 +95,8 @@ public record CreateHostCommand(
     [property: JsonConverter(typeof(HardwareInventoryJsonConverter))] HardwareInventory? HardwareInventory = null,
     bool? IsServer = null,
     DateTimeOffset? ServerRunFinishedUtc = null,
-    DateTimeOffset? LastBootUtc = null) : IRequest<CreateHostResult>, IAgentScopedRequest
+    DateTimeOffset? LastBootUtc = null,
+    string? RunningKernel = null) : IRequest<CreateHostResult>, IAgentScopedRequest
 {
     /// <summary>The address the check-in reached the server from, set by HostsController from the connection and never
     /// read from the body: an agent cannot vouch for where it is, which is the point of PrinterSettings.Admits.</summary>
@@ -142,4 +146,15 @@ public record CreateHostResult(HostDto Host, bool WasCreated, int? SuggestedChec
     /// fleet-wide and carries no host identity. Sent to every host; only an agent that collects location reads it.
     /// </summary>
     public Kintsugi.Application.Location.HostLocationPolicyDto? Location { get; init; }
+
+    /// <summary>
+    /// For a Linux host (IP-1341): the source packages with a known-exploited or critical finding on it, at most
+    /// <see cref="MaxExplainedPackages"/>, worst first. The Linux agent answers each with what installed packages depend
+    /// on it, in <c>RegisterApplicationsCommand.PackageDependants</c>, so a finding can say "Needed by: gnome-shell, gjs".
+    /// Read at the top level, beside <see cref="ServerPatching"/>, by <c>RegisterHostResponse.explain_packages</c>; an agent
+    /// that predates it ignores the field, and an empty list asks for nothing. Package names only.
+    /// </summary>
+    public IReadOnlyList<string> ExplainPackages { get; init; } = [];
+
+    public const int MaxExplainedPackages = 10;
 }

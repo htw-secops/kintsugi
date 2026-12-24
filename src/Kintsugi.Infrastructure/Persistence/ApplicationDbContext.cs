@@ -30,11 +30,14 @@ public class ApplicationDbContext : DbContext, IUnitOfWork
     public DbSet<KevDeviceClock> KevDeviceClocks => Set<KevDeviceClock>();
     public DbSet<HostKevExposure> HostKevExposures => Set<HostKevExposure>();
     public DbSet<FalconSettings> FalconSettings => Set<FalconSettings>();
+    public DbSet<FalconDevice> FalconDevices => Set<FalconDevice>();
+    public DbSet<SnipeItAssetSnapshot> SnipeItAssets => Set<SnipeItAssetSnapshot>();
     public DbSet<SecurityAgentInstallPolicy> SecurityAgentInstallPolicies => Set<SecurityAgentInstallPolicy>();
     public DbSet<SecurityAgentInstaller> SecurityAgentInstallers => Set<SecurityAgentInstaller>();
     public DbSet<SecurityAgentInstallJob> SecurityAgentInstallJobs => Set<SecurityAgentInstallJob>();
     public DbSet<FalconTagPolicy> FalconTagPolicies => Set<FalconTagPolicy>();
     public DbSet<HostFalconTag> HostFalconTags => Set<HostFalconTag>();
+    public DbSet<FalconRepairRoute> FalconRepairRoutes => Set<FalconRepairRoute>();
     public DbSet<HostFact> HostFacts => Set<HostFact>();
     public DbSet<OutlookSignatureSourceSettings> OutlookSignatureSourceSettings => Set<OutlookSignatureSourceSettings>();
     public DbSet<PersonSignature> PersonSignatures => Set<PersonSignature>();
@@ -99,6 +102,8 @@ public class ApplicationDbContext : DbContext, IUnitOfWork
     public DbSet<InstalledPackage> InstalledPackages => Set<InstalledPackage>();
     public DbSet<PackageAssessment> PackageAssessments => Set<PackageAssessment>();
     public DbSet<PackageVulnerabilityMatch> PackageVulnerabilityMatches => Set<PackageVulnerabilityMatch>();
+    public DbSet<DistroCveStatus> DistroCveStatuses => Set<DistroCveStatus>();
+    public DbSet<HostPackageDependants> HostPackageDependants => Set<HostPackageDependants>();
     public DbSet<OsvAdvisory> OsvAdvisories => Set<OsvAdvisory>();
 
     public void DiscardChanges() => ChangeTracker.Clear();

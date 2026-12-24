@@ -22,13 +22,16 @@ import 'package:kintsugi_web/data/models/device_report_mapper.dart';
 import 'package:kintsugi_web/data/models/host_activity_mapper.dart';
 import 'package:kintsugi_web/data/repositories/device_report_repository_impl.dart';
 import 'package:kintsugi_web/domain/entities/autonomy.dart';
+import 'package:kintsugi_web/domain/entities/fleet_coverage.dart';
 import 'package:kintsugi_web/domain/entities/device_report.dart';
 import 'package:kintsugi_web/domain/entities/host_activity.dart';
 import 'package:kintsugi_web/domain/entities/vulnerability.dart';
 import 'package:kintsugi_web/domain/repositories/repositories.dart';
 import 'package:kintsugi_web/domain/usecases/vulnerability_usecases.dart';
 import 'package:kintsugi_web/domain/usecases/autonomy_usecases.dart';
+import 'package:kintsugi_web/domain/entities/falcon_repair_route.dart';
 import 'package:kintsugi_web/domain/usecases/device_report_usecases.dart';
+import 'package:kintsugi_web/domain/usecases/falcon_repair_route_usecases.dart';
 import 'package:kintsugi_web/presentation/autonomy/autonomy_pdf.dart';
 import 'package:kintsugi_web/presentation/autonomy/autonomy_report.dart';
 import 'package:kintsugi_web/presentation/autonomy/autonomy_screen.dart';
@@ -181,6 +184,15 @@ class _EntryCall {
   final int take;
 }
 
+/// A PC whose repair was not blocked by CrowdStrike: the repair route panel shows nothing, as on every device page before it.
+class _NoRepairRoute implements FalconRepairRouteRepository {
+  @override
+  Future<FalconRepairStatus> status(String hostId) async => const FalconRepairStatus(blocked: false, canStart: false);
+
+  @override
+  noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 class _Repo implements DeviceReportRepository {
   _Repo(this.json);
 
@@ -279,6 +291,9 @@ class _NoVulns extends Fake implements VulnerabilityRepository {
 }
 
 class _AutonomyRepo implements AutonomyRepository {
+  @override
+  Future<FleetCoverage> coverage() async => const FleetCoverage(crowdStrikeAvailable: false);
+
   @override
   Future<Autonomy> get(AutonomyPeriod period, {String? month}) async => _autonomy();
 
@@ -740,6 +755,7 @@ void main() {
         ..registerSingleton(DeleteLogCollection(repo))
         ..registerSingleton(GetLogEntries(repo))
         ..registerSingleton(DownloadLogCollection(repo))
+        ..registerSingleton(GetFalconRepairStatus(_NoRepairRoute()))
         ..registerSingleton<FileSaver>(saver);
       final router = GoRouter(
         initialLocation: Routes.deviceReport('h1'),

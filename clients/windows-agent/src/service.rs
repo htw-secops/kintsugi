@@ -703,6 +703,13 @@ impl Agent {
         if crate::update_notice::awaiting_check(crate::update_notice::Kind::FeatureUpgrade) {
             crate::update_notice::settle_feature_upgrade();
         }
+        // IP-1334: an update installed before a restart and offered again after it rolled back; CBS's log says which step failed.
+        if let Some(status) = os_update_status.as_ref().filter(|_| self.identity.is_some()) {
+            // Not the feature upgrades' ids: one that rolled back is `feature_update`'s and `repair_install`'s to report.
+            if let Some(text) = os_update::settle_pending_after_restart(&status.offered_ids) {
+                os_update::report_failed(&self.client, &self.config, &self.serial_number, &anyhow::anyhow!("{text}"));
+            }
+        }
         self.no_restart_updates = os_update_status.as_ref().map(|status| status.no_restart.clone());
         self.os_update_waiting = os_update_status.as_ref().map(|status| status.available);
         self.offered_upgrades = os_update_status.as_ref().map(|status| status.upgrades.clone()).unwrap_or_default();
@@ -718,6 +725,7 @@ impl Agent {
                 // The policy as cached before this check-in refreshes it: a target changed on the server shows here one
                 // check-in after the tick acts on it.
                 state.pending_feature_upgrade = crate::feature_update::report(&self.feature_update_context(target_release.as_deref()));
+                state.repair_install = crate::repair_install::report();
                 state
             });
         // Before the registration, so NinjaOne's copy is current even when the server cannot be reached.
@@ -829,6 +837,8 @@ impl Agent {
 
         // How the last restart cycle ended, if the server has not been told. Best-effort, like the line above.
         restart_watch::report_to_server(&self.client, &self.config, &self.serial_number);
+        // A PC the restart policy has stopped restarting (three restarts that changed nothing), filed once on Failed Updates.
+        os_update::report_loop_hold(&self.client, &self.config, &self.serial_number);
 
         // An administrator's request for this PC's event log, if one is waiting. Best-effort and
         // read-only: it never fails the check-in, and with nothing pending it is one cheap GET.
@@ -899,16 +909,73 @@ impl Agent {
 
     /// Moves an in-place repair install of Windows on, if one is wanted or under way — see `repair_install`. Its
     /// download and setup run on a thread of their own, so this returns at once.
-    pub fn tick_repair_install(&self) {
+    pub fn tick_repair_install(&mut self) {
         let target = policy::load_cached(&config::policy_cache_path()).and_then(|policy| policy.windows_target_release);
         let gate = crate::repair_install::Gate {
             target_release: target.as_deref(),
             in_maintenance: self.in_maintenance,
             is_server: system_info::is_server(),
         };
-        crate::repair_install::tick(&self.config, self.identity.as_ref(), gate);
+        let repaired = crate::repair_install::tick(&self.config, self.identity.as_ref(), gate);
+        // IP-1334: a repair just recorded as REPAIRED has the pending Windows updates installed now, the cumulative update included,
+        // rather than at the tray's next cycle. Same hold as the silent pass (no identity, a server, a self-update waiting) and not
+        // in maintenance mode.
+        let hold = silent_pass_hold(self.identity.is_some(), system_info::is_server(), || config::self_update_restart_marker_path().exists());
+        if install_straight_after_repair(repaired, &hold, self.in_maintenance) {
+            self.install_os_updates_after_repair();
+        }
         // After a restart: whether a maker BIOS the hardware check staged took, and BitLocker back on. No network.
         crate::maker_bios::tick();
+    }
+
+    /// Keeps the record of how long Windows updates have waited only for mains power, which `battery_notice` turns into a card
+    /// asking the person to plug in. Held by battery means: on battery, room on the disk (a full disk is its own hold, which
+    /// plugging in does not mend) and a Windows update or feature upgrade waiting. The check-in's search says what waits;
+    /// an unreadable search counts as nothing waiting, so a failing search never nags. Never on a server: nothing
+    /// there patches by itself and nobody is asked.
+    pub fn tick_battery_notice(&self) {
+        if system_info::is_server() {
+            return;
+        }
+        let on_battery = update_download::battery().is_some_and(|(on_battery, _)| on_battery);
+        let room = update_download::free_bytes_on_system_drive().is_none_or(|free| free >= update_download::MIN_FREE_BYTES);
+        let target = cached_target_release().as_deref().and_then(crate::feature_update::parse_release);
+        let waiting = crate::battery_notice::updates_waiting(
+            self.os_update_waiting,
+            !self.offered_upgrades.is_empty(),
+            target,
+            crate::feature_update::current_release(),
+        );
+        crate::battery_notice::tick(on_battery && room && waiting, on_battery, now_epoch());
+    }
+
+    /// The install a collected Windows forced run does (`install_os_update_unattended`), minus its restart: the repair install's
+    /// restart has just settled, and a restart for these updates is the restart policy's, on its own hourly schedule
+    /// (`os_update::reboot_pending` stays true). `RequestHandler::install_os_updates` keeps the PC awake, puts priority updates first,
+    /// repairs and retries a failure, reports either outcome, and never installs a feature upgrade, so `tick_feature_update` still
+    /// runs after it as usual. It shows the tray's update progress card, which is progress, not a warning. A refusal, or a failure
+    /// that left a restart to make, is only logged: a failure is already reported, and the next install tries again.
+    fn install_os_updates_after_repair(&mut self) {
+        match os_update::check() {
+            Ok(status) if status.available => {}
+            Ok(_) => {
+                logging::info("the repair install took, and no Windows update is pending");
+                return;
+            }
+            Err(err) => {
+                logging::warn(&format!("could not check for Windows updates after the repair install: {err:#}"));
+                return;
+            }
+        }
+        logging::info("the repair install took; installing the pending Windows updates now");
+        match RequestHandler::install_os_updates(self) {
+            Ok(outcome) => logging::info(&format!("Windows updates installed after the repair install (restart needed: {})", outcome.reboot_required)),
+            Err(err) if os_update::is_restart_refusal(&err) => logging::info(&format!("Windows updates were not installed after the repair install: {err:#}")),
+            Err(err) if os_update::failure_needs_restart(&err) => {
+                logging::error(&format!("some Windows updates failed after the repair install, and one that installed needs a restart: {err:#}"))
+            }
+            Err(err) => logging::error(&format!("could not install Windows updates after the repair install: {err:#}")),
+        }
     }
 
     /// Starts a Windows feature upgrade, if the patching policy names a newer release than this PC's and nothing comes
@@ -964,6 +1031,8 @@ impl Agent {
     pub fn report_security_agents(&self) {
         if self.identity.is_some() {
             security_agents::run(&self.client, &self.config, &self.serial_number);
+            // The CrowdStrike repair route (IP-1342) ends its hold on the install switch once Falcon reports ok again.
+            security_agents::cached().iter().for_each(|entries| crate::falcon_uninstall::after_probe(entries));
         }
     }
 
@@ -1185,7 +1254,7 @@ impl Agent {
         match queue::restart_decision(true, &crate::presence::logged_on_sessions()) {
             queue::RestartDecision::RestartIn(delay) => {
                 logging::info(&format!("restarting in {delay}s to finish the forced run's Windows update"));
-                if let Err(err) = os_update::restart(delay) {
+                if let Err(err) = os_update::restart(delay, os_update::Origin::Policy) {
                     logging::error(&format!("could not restart after the forced run's Windows update: {err:#}"));
                 }
             }
@@ -1271,7 +1340,7 @@ impl Agent {
         match queue::restart_decision(true, &sessions) {
             queue::RestartDecision::RestartIn(delay) => {
                 logging::info(&format!("restarting in {delay}s to finish the Windows update installed with nobody logged on"));
-                if let Err(err) = os_update::restart(delay) {
+                if let Err(err) = os_update::restart(delay, os_update::Origin::Policy) {
                     logging::error(&format!("could not restart after the Windows update installed with nobody logged on: {err:#}"));
                 }
             }
@@ -1454,7 +1523,9 @@ impl crate::server_patch::Steps for WindowsServerRun<'_> {
     }
 
     fn restart(&mut self) -> bool {
-        match os_update::restart(SERVER_RUN_RESTART_DELAY_SECS) {
+        // `Origin::Person` on purpose, though no person asked: servers are excluded from the restart policy, and the run has its own
+        // one-restart-per-need guard (`server_patch::restart_decision`), so the policy's loop guard neither counts nor refuses it.
+        match os_update::restart(SERVER_RUN_RESTART_DELAY_SECS, os_update::Origin::Person) {
             Ok(()) => true,
             Err(err) => {
                 logging::error(&format!("server patch run: could not restart: {err:#}"));
@@ -1462,6 +1533,13 @@ impl crate::server_patch::Steps for WindowsServerRun<'_> {
             }
         }
     }
+}
+
+/// Whether the tick that recorded a repair install as REPAIRED installs the pending Windows updates at once (IP-1334): yes
+/// whenever the silent pass itself would run, so nothing it holds back (a server, a self-update waiting) is installed here,
+/// and never in maintenance mode.
+fn install_straight_after_repair(repaired: bool, hold: &SilentPassHold, in_maintenance: bool) -> bool {
+    repaired && matches!(hold, SilentPassHold::Run) && !in_maintenance
 }
 
 /// The silent pass's Windows updates: those Windows says never restart, each tried once per
@@ -1595,6 +1673,9 @@ impl RequestHandler for Agent {
         // administrator asking for the PC's Windows updates now asks for its upgrade too. Here, where both the tray's poll
         // and the unattended one collect it, and in the service, which owns the state file. Only the pause: the upgrade
         // still waits for everything else `feature_update::decide` and its host checks wait for.
+        if feature_update_requested(&runs) {
+            os_update::clear_loop_hold();
+        }
         if feature_update_requested(&runs) && crate::feature_update::lift_retry_pause() {
             self.feature_update_now = true;
         }
@@ -1653,7 +1734,8 @@ impl RequestHandler for Agent {
     }
 
     fn restart_host(&mut self, delay_seconds: u64) -> Result<()> {
-        os_update::restart(delay_seconds)
+        // The service answers `queue::RequestKind::Restart` (a forced run's restart, decided by `queue::restart_decision`).
+        os_update::restart(delay_seconds, os_update::Origin::Policy)
     }
 
     /// Every session on the host, read from session 0 — the service is the one place that can see
@@ -1902,7 +1984,14 @@ pub fn run_loop(shutdown: Arc<AtomicBool>) {
     let mut next_forced_poll_at = now_epoch() + UNATTENDED_FORCED_POLL_INTERVAL;
     // The restart policy and the tray's prompt requests have a thread of their own, so a long check-in or patch
     // above cannot hold up a person's "I'm busy".
+    // A restart loop guard that held on a build the PC has since moved off (an update installed while the service was down).
+    os_update::clear_loop_hold_if_build_changed();
     restart_watch::spawn_worker(shutdown.clone());
+    // Beside it: ends this process, for the service control manager to restart, if this loop stops moving for three
+    // hours. Its restart actions are set after it starts. See `watchdog` (IP-1336).
+    // The watchdog first, so a `sc.exe` that hangs is itself watched.
+    crate::watchdog::spawn(shutdown.clone());
+    crate::watchdog::ensure_failure_actions();
     // Readings run on threads of their own, one at a time, so nothing below waits for Windows' location service.
     let mut location_scheduler = crate::location::Scheduler::default();
     let location_worker = crate::location::Worker::default();
@@ -1938,8 +2027,11 @@ pub fn run_loop(shutdown: Arc<AtomicBool>) {
                     // Kept standalone packages: a week old, or the drive low (IP-1182 review). See `update_repair`.
                     crate::update_repair::tidy_kept_packages();
                     agent.tick_repair_install();
+                    agent.tick_battery_notice();
                     agent.tick_feature_update();
                     agent.predownload_windows_updates();
+                    // After the pre-download, whose low-disk hold it reads: reserved storage off while short of space.
+                    crate::reserved_storage::tick();
                     history.send_once(|| agent.report_update_history());
                 }
                 agent.report_security_agents();
@@ -2009,6 +2101,7 @@ pub fn run_loop(shutdown: Arc<AtomicBool>) {
         }
 
         location_scheduler.mark_pass(now_epoch());
+        crate::watchdog::mark_pass(now_epoch() as i64);
         std::thread::sleep(QUEUE_POLL_INTERVAL);
     }
 
@@ -2364,6 +2457,17 @@ mod tests {
         assert_eq!(silent_pass_hold(true, false, || false), SilentPassHold::Run);
         assert_eq!(silent_pass_hold(false, false, || false), SilentPassHold::Quiet);
         assert!(matches!(silent_pass_hold(true, false, || true), SilentPassHold::Skip(_)));
+    }
+
+    /// IP-1334: REPAIRED recorded on this tick means the pending Windows updates are installed now, wherever the silent pass would
+    /// run; nothing else does, and nothing the pass holds back does.
+    #[test]
+    fn a_repair_recorded_as_repaired_installs_the_updates_now() {
+        assert!(install_straight_after_repair(true, &SilentPassHold::Run, false));
+        assert!(!install_straight_after_repair(false, &SilentPassHold::Run, false), "no repair settled this tick");
+        assert!(!install_straight_after_repair(true, &SilentPassHold::Quiet, false), "no identity");
+        assert!(!install_straight_after_repair(true, &SilentPassHold::Skip("a server"), false), "held like the pass");
+        assert!(!install_straight_after_repair(true, &SilentPassHold::Run, true), "maintenance mode");
     }
 
     fn empty_pc_with_an_update() -> UnattendedOsInputs {

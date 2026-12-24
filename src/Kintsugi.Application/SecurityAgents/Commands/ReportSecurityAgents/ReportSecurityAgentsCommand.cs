@@ -26,9 +26,11 @@ public record SecurityAgentInput(
 /// The agent's report of every security agent it checked: the whole current list, so a provider missing from it
 /// is one the agent no longer checks. Sent with the agent's client certificate (<c>POST /api/security-agents</c>).
 /// An agent from before this existed never sends it. Its own route rather than a field on the check-in, so the
-/// check-in does not change and the report can follow its own cache.
+/// check-in does not change and the report can follow its own cache. <c>InstallEnabled</c> says whether the device has the
+/// <c>security-agent-install-enabled</c> file; an older agent leaves it out (null).
 /// </summary>
 public record ReportSecurityAgentsCommand(
     string SerialNumber,
-    [property: JsonPropertyName("security_agents")] IReadOnlyList<SecurityAgentInput> Agents)
+    [property: JsonPropertyName("security_agents")] IReadOnlyList<SecurityAgentInput> Agents,
+    [property: JsonPropertyName("security_agent_install_enabled")] bool? InstallEnabled = null)
     : IRequest<int>, IAgentScopedRequest;

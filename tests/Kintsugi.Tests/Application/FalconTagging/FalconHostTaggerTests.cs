@@ -13,7 +13,7 @@ public class FalconHostTaggerTests
 {
     private sealed class Settings : IFalconSettingsRepository
     {
-        public FalconSettings? Row { get; set; } = FalconSettings.Create(false, "client-id", "s3cret-value-xyz", null, null);
+        public FalconSettings? Row { get; set; } = FalconSettings.Create(false, "client-id", "s3cret-value-xyz", "https://api.crowdstrike.com", null);
         public Task<FalconSettings?> GetAsync(CancellationToken ct) => Task.FromResult(Row);
         public Task AddAsync(FalconSettings settings, CancellationToken ct) { Row = settings; return Task.CompletedTask; }
     }
@@ -99,9 +99,34 @@ public class FalconHostTaggerTests
     public async Task ARefusal_IsAnExternalServiceError_WithoutTheSecret()
     {
         var refused = new FakeHttp(r => r.RequestUri!.AbsolutePath == "/oauth2/token" ? Json("{\"access_token\":\"tok\"}") : Json("{}", HttpStatusCode.Forbidden));
-        var ex = await Assert.ThrowsAsync<ExternalServiceException>(() => new FalconHostTagger(new HttpClient(refused), new Settings()).SetTagAsync(["a"], true, default));
+        var ex = await Assert.ThrowsAnyAsync<ExternalServiceException>(() => new FalconHostTagger(new HttpClient(refused), new Settings()).SetTagAsync(["a"], true, default));
         Assert.Contains("Hosts Write", ex.Message);
         Assert.DoesNotContain("s3cret", ex.Message);
+    }
+
+    [Fact]
+    public async Task ARedirect_NamesTheOtherRegion_IsNotFollowed_AndIsKeptOnTheSettings()
+    {
+        var settings = new Settings();
+        var moved = new FakeHttp(_ => { var r = new HttpResponseMessage(HttpStatusCode.PermanentRedirect); r.Headers.Location = new Uri("https://api.eu-1.crowdstrike.com/oauth2/token"); return r; });
+
+        var ex = await Assert.ThrowsAnyAsync<ExternalServiceException>(() => new FalconHostTagger(new HttpClient(moved), settings).SetTagAsync(["a"], true, default));
+
+        Assert.Contains("another cloud region (api.eu-1.crowdstrike.com)", ex.Message);
+        Assert.Equal(ex.Message, settings.Row!.LastError);
+        Assert.Single(moved.Requests);
+    }
+
+    [Fact]
+    public async Task ASuccessfulTagChange_ClearsAStaleError()
+    {
+        var settings = new Settings();
+        settings.Row!.RecordConnectionError("old", DateTimeOffset.UtcNow.AddHours(-2));
+
+        await new FalconHostTagger(new HttpClient(new FakeHttp(Ok)), settings).SetTagAsync(["a"], true, default);
+
+        Assert.Null(settings.Row.LastError);
+        Assert.NotNull(settings.Row.LastConnectedUtc);
     }
 
     [Fact]
@@ -166,7 +191,7 @@ public class FalconHostTaggerTests
         // The whole call answered 404: on removal nothing is left to remove; adding is refused as before.
         var notFound = Falcon(_ => Json("{\"errors\":[{\"code\":404,\"message\":\"not found\"}]}", HttpStatusCode.NotFound));
         Assert.Empty(await new FalconHostTagger(new HttpClient(notFound), new Settings()).SetTagAsync(["gone"], false, default));
-        await Assert.ThrowsAsync<ExternalServiceException>(() => new FalconHostTagger(new HttpClient(notFound), new Settings()).SetTagAsync(["gone"], true, default));
+        await Assert.ThrowsAnyAsync<ExternalServiceException>(() => new FalconHostTagger(new HttpClient(notFound), new Settings()).SetTagAsync(["gone"], true, default));
     }
 
     /// A URL saved before the allowlist existed, or written straight into the database, never went through
@@ -178,11 +203,11 @@ public class FalconHostTaggerTests
     [InlineData("https://user:pw@api.crowdstrike.com")]
     public async Task ABaseUrlThatIsNotCrowdStrikes_EvenWrittenBehindTheDomainRules_SendsNothing(string url)
     {
-        var row = FalconSettings.Create(false, "client-id", "s3cret-value-xyz", null, null);
+        var row = FalconSettings.Create(false, "client-id", "s3cret-value-xyz", "https://api.crowdstrike.com", null);
         typeof(FalconSettings).GetProperty(nameof(FalconSettings.ApiBaseUrl))!.SetValue(row, url);
         var http = new FakeHttp(Ok);
 
-        await Assert.ThrowsAsync<ExternalServiceException>(() => new FalconHostTagger(new HttpClient(http), new Settings { Row = row }).SetTagAsync(["a"], true, default));
+        await Assert.ThrowsAnyAsync<ExternalServiceException>(() => new FalconHostTagger(new HttpClient(http), new Settings { Row = row }).SetTagAsync(["a"], true, default));
 
         Assert.Empty(http.Requests);
     }
@@ -192,7 +217,7 @@ public class FalconHostTaggerTests
     {
         var http = new FakeHttp(Ok);
 
-        await Assert.ThrowsAsync<ExternalServiceException>(() => new FalconHostTagger(new HttpClient(http), new Settings { Row = null }).SetTagAsync(["a"], true, default));
+        await Assert.ThrowsAnyAsync<ExternalServiceException>(() => new FalconHostTagger(new HttpClient(http), new Settings { Row = null }).SetTagAsync(["a"], true, default));
 
         Assert.Empty(http.Requests);
     }

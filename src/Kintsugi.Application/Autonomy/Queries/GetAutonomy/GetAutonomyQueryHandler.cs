@@ -23,21 +23,37 @@ public class GetAutonomyQueryHandler : IRequestHandler<GetAutonomyQuery, Autonom
     private readonly IHostEventRepository _events;
     private readonly IPatchFailureRepository _failures;
     private readonly IUpgradePathRepository _upgradePaths;
+    private readonly IHostUpdateDownloadRepository _downloads;
+    private readonly IForcedPatchRunRepository _forcedRuns;
+    private readonly IWindowsPatchBaselineRepository _baselines;
     private readonly IKpiSnapshotRepository _snapshots;
     private readonly IAiUsageRepository _aiUsage;
+    private readonly Vulnerabilities.HostVendorVerdictReader? _verdicts;
+
+    private readonly IFalconRepairRouteRepository? _falconRoutes;
 
     public GetAutonomyQueryHandler(
         IHostRepository hosts,
         IHostEventRepository events,
         IPatchFailureRepository failures,
         IUpgradePathRepository upgradePaths,
+        IHostUpdateDownloadRepository downloads,
+        IForcedPatchRunRepository forcedRuns,
+        IWindowsPatchBaselineRepository baselines,
         IKpiSnapshotRepository snapshots,
-        IAiUsageRepository aiUsage)
+        IAiUsageRepository aiUsage,
+        IFalconRepairRouteRepository? falconRoutes = null,
+        Vulnerabilities.HostVendorVerdictReader? verdicts = null)
     {
+        _falconRoutes = falconRoutes;
+        _verdicts = verdicts;
         _hosts = hosts;
         _events = events;
         _failures = failures;
         _upgradePaths = upgradePaths;
+        _downloads = downloads;
+        _forcedRuns = forcedRuns;
+        _baselines = baselines;
         _snapshots = snapshots;
         _aiUsage = aiUsage;
     }
@@ -47,7 +63,7 @@ public class GetAutonomyQueryHandler : IRequestHandler<GetAutonomyQuery, Autonom
         var now = DateTimeOffset.UtcNow;
         var (from, to, month) = Window(request, now);
 
-        var inputs = await AutonomyInputs.LoadAsync(_hosts, _failures, _upgradePaths, cancellationToken, _events);
+        var inputs = await AutonomyInputs.LoadAsync(_hosts, _failures, _upgradePaths, _downloads, _forcedRuns, _baselines, cancellationToken, _events, _falconRoutes, _verdicts);
         var names = inputs.Hosts.ToDictionary(h => h.Id, h => h.Hostname);
 
         // One lean read for the whole chart range, plus a day before it so a pickup just ahead of the first
@@ -80,14 +96,16 @@ public class GetAutonomyQueryHandler : IRequestHandler<GetAutonomyQuery, Autonom
         }
 
         var causes = inputs.Causes(now);
-        var totalDays = causes.Sum(c => c.DeviceDays);
+        // The release-upgrade cause is report only, so the totals and shares are over the patching causes.
+        var patching = causes.Where(c => c.Key != AutonomyCauseAnalyzer.ReleaseUpgrade).ToList();
+        var totalDays = patching.Sum(c => c.DeviceDays);
         var causeDtos = causes
             .Select(c => new AutonomyCauseDto(
                 c.Key, c.Title, c.Category.ToString(), c.Measured, c.Devices.Count, c.DeviceDays,
                 totalDays <= 0 ? 0 : (int)Math.Round(c.DeviceDays * 100 / totalDays),
                 c.Explanation, c.SuggestedFix, c.PatchNowConnected, c.PatchNowOffline))
             .ToList();
-        var delayed = causes.SelectMany(c => c.Devices).Select(d => d.HostId).Distinct().Count();
+        var delayed = patching.SelectMany(c => c.Devices).Select(d => d.HostId).Distinct().Count();
 
         var snapshots = await _snapshots.GetSinceAsync(now - HistoryReach, cancellationToken);
         var kpis = BuildKpis(inputs, causes, inPeriod.Count, inPeriod.Count(p => p.AdminStarted), snapshots, now);

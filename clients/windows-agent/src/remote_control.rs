@@ -725,21 +725,66 @@ fn shell_program() -> Result<(ProgramSpec, String)> {
         ProgramSpec {
             program,
             args,
-            env: vec![
-                ("SystemRoot".to_string(), system_root.clone()),
-                ("SystemDrive".to_string(), std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_string())),
-                ("ProgramFiles".to_string(), program_files),
-                // Enough for the shell to find its own modules and the usual tooling; anything
-                // beyond it is the profile's business.
-                (
-                    "PATH".to_string(),
-                    format!(r"{system_root}\System32;{system_root};{system_root}\System32\WindowsPowerShell\v1.0"),
-                ),
-            ],
+            env: shell_environment(|name| std::env::var(name).ok(), &system_root, &program_files),
             cwd: std::path::PathBuf::from(&system_root),
         },
         "SYSTEM".to_string(),
     ))
+}
+
+/// Variables copied from the service's own environment into the remote shell, when set.
+///
+/// The shell starts from an empty block, not from the service's, so this is a named list on
+/// purpose. Windows' own tools need more than `SystemRoot` and `PATH`: `shutdown.exe` reads
+/// `COMPUTERNAME` and exits 203 without it (it orders nothing), and `reg.exe` will not run without
+/// `PATHEXT`. The whole block is not passed because the service's environment can carry Kintsugi's
+/// own variables (`PATCHING_AGENT_API_BASE_URL` and the like), which a person in the shell has no
+/// need of.
+const SHELL_ENV_PASSTHROUGH: &[&str] = &[
+    "COMPUTERNAME",
+    "windir",
+    "TEMP",
+    "TMP",
+    "ProgramData",
+    "ALLUSERSPROFILE",
+    "USERNAME",
+    "USERPROFILE",
+    "PATHEXT",
+    "ComSpec",
+    "ProgramFiles(x86)",
+    "CommonProgramFiles",
+    "CommonProgramFiles(x86)",
+    "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE",
+    "OS",
+    "PSModulePath",
+];
+
+/// The remote shell's environment: the fixed core (with the fallbacks `shell_program` computed),
+/// then each [`SHELL_ENV_PASSTHROUGH`] name that `lookup` finds. `lookup` is the service's
+/// environment in production and a map in tests.
+fn shell_environment(
+    lookup: impl Fn(&str) -> Option<String>,
+    system_root: &str,
+    program_files: &str,
+) -> Vec<(String, String)> {
+    let mut env = vec![
+        ("SystemRoot".to_string(), system_root.to_string()),
+        ("SystemDrive".to_string(), lookup("SystemDrive").unwrap_or_else(|| "C:".to_string())),
+        ("ProgramFiles".to_string(), program_files.to_string()),
+        // Enough for the shell to find its own modules and the usual tooling; anything beyond it
+        // is the profile's business.
+        (
+            "PATH".to_string(),
+            format!(r"{system_root}\System32;{system_root};{system_root}\System32\WindowsPowerShell\v1.0"),
+        ),
+    ];
+    for name in SHELL_ENV_PASSTHROUGH {
+        if let Some(value) = lookup(name) {
+            env.push(((*name).to_string(), value));
+        }
+    }
+    env
 }
 
 /// Launches the session helper and waits for it to connect.
@@ -1220,6 +1265,37 @@ fn is_would_block(error: &tungstenite::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_shell_environment_has_each_listed_name_when_set_and_nothing_else() {
+        let service: Vec<(String, String)> = SHELL_ENV_PASSTHROUGH
+            .iter()
+            .map(|n| ((*n).to_string(), format!("v-{n}")))
+            .chain([
+                ("PATCHING_AGENT_API_BASE_URL".to_string(), "https://x".to_string()),
+                ("SOMETHING_ELSE".to_string(), "y".to_string()),
+            ])
+            .collect();
+        let lookup = |name: &str| service.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
+        let env = shell_environment(lookup, r"C:\Windows", r"C:\Program Files");
+        let names: Vec<&str> = env.iter().map(|(k, _)| k.as_str()).collect();
+        for n in SHELL_ENV_PASSTHROUGH {
+            assert!(names.contains(n), "{n} missing");
+        }
+        for core in ["SystemRoot", "SystemDrive", "ProgramFiles", "PATH"] {
+            assert!(names.contains(&core), "{core} missing");
+        }
+        assert!(!names.contains(&"PATCHING_AGENT_API_BASE_URL"));
+        assert!(!names.contains(&"SOMETHING_ELSE"));
+        assert_eq!(names.len(), SHELL_ENV_PASSTHROUGH.len() + 4);
+    }
+
+    #[test]
+    fn unset_names_are_left_out() {
+        let env = shell_environment(|_| None, r"C:\Windows", r"C:\Program Files");
+        let names: Vec<&str> = env.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(names, ["SystemRoot", "SystemDrive", "ProgramFiles", "PATH"]);
+    }
 
     fn config_with(api_base_url: &str) -> Config {
         Config {

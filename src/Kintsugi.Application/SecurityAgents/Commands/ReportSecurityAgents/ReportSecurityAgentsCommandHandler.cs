@@ -48,7 +48,7 @@ public class ReportSecurityAgentsCommandHandler : IRequestHandler<ReportSecurity
             var detail = input.Detail is { ValueKind: System.Text.Json.JsonValueKind.Object } d ? d.GetRawText() : null;
             row.Report(
                 ReportSecurityAgentsCommandValidator.WireNames[input.Status], input.StatusReason, input.Version,
-                input.DeviceId, input.CloudConnected, input.CheckedAt, detail, now);
+                input.DeviceId, input.CloudConnected, input.CheckedAt, detail, now, request.InstallEnabled);
 
             if (input.DeviceId is not null)
             {

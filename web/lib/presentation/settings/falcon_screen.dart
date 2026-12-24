@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:intl/intl.dart';
 
 import '../../core/di/locator.dart';
 import '../../core/widgets/alert_box.dart';
@@ -9,14 +10,17 @@ import '../../core/widgets/page_scaffold.dart';
 import '../../core/widgets/text_bits.dart';
 import '../../domain/entities/settings.dart';
 import '../../domain/usecases/settings_usecases.dart';
+import '../autonomy/falcon_repair_route_panel.dart';
+import '../hosts/hosts_format.dart' show hostRelativeAgo;
 import 'falcon_bloc.dart';
 import 'settings_state.dart';
 
 /// The CrowdStrike Falcon API client Kintsugi uses to tag hosts and download the sensor installer, and which browsers it may update.
 ///
-/// The findings sync only reads (the "Vulnerabilities: Read" and "Hosts: Read" scopes), but the same API client also
-/// tags hosts (`FalconHostTagger`, "Hosts: Write") and downloads the sensor installer ("Sensor Download: Read"), so the
-/// hint below lists every scope. The server syncs on its own timer, so there is no Sync now button here.
+/// Kintsugi stopped reading CrowdStrike's vulnerability findings on 16 Dec, so "Vulnerabilities: Read" is no longer a
+/// scope. The API client checks hosts ("Hosts: Read"), tags them (`FalconHostTagger`, "Hosts: Write") and downloads the
+/// sensor installer ("Sensor Download: Read"); the hint below lists those. The cloud region is always chosen: a blank
+/// address no longer means US-1. The last connection problem and the last time it worked are shown under Connection.
 class FalconSettingsScreen extends StatelessWidget {
   const FalconSettingsScreen({super.key});
 
@@ -90,16 +94,15 @@ class _FalconFormState extends State<_FalconForm> {
       return;
     }
 
+    // Always sent, never blank: the server refuses an empty address and says to choose the region.
     final address = _apiBaseUrl.text.trim();
-    // An untouched default is sent as empty so it stays "the default" rather than becoming a stored copy of it.
-    final keepsDefault = current != null && current.isApiBaseUrlDefault && address == current.apiBaseUrl;
 
     context.read<FalconSettingsBloc>().add(FalconSettingsSaveRequested(
           enabled: _enabled,
           clientId: _clientId.text.trim(),
           clientSecret: _clientSecret.text.isEmpty ? null : _clientSecret.text,
           clearClientSecret: _clearClientSecret,
-          apiBaseUrl: keepsDefault ? '' : address,
+          apiBaseUrl: address,
           graceHours: grace,
           browserUpdateApps: _browserApps.toList()..sort(),
         ));
@@ -120,6 +123,7 @@ class _FalconFormState extends State<_FalconForm> {
             children: [
               if (state.error != null) AlertBox.error(state.error!),
               if (state.saved) const AlertBox.success('CrowdStrike settings saved.'),
+              const FalconRepairScopeNote(),
               const SizedBox(height: 20),
               SettingsColumns(
                 form: SettingsFormPanel(
@@ -127,13 +131,17 @@ class _FalconFormState extends State<_FalconForm> {
                   children: [
                     const SubHeadingTight('Connection'),
                     const SizedBox(height: 16),
+                    if (settings != null && settings.lastError != null)
+                      AlertBox.error('${settings.lastError!}'
+                          '${settings.lastErrorUtc == null ? '' : ' (${hostRelativeAgo(settings.lastErrorUtc)})'}'),
+                    if (settings != null && settings.lastError == null && settings.lastConnectedUtc != null)
+                      AlertBox.success('Connected ${hostRelativeAgo(settings.lastConnectedUtc)}.'),
                     LabelledField(
                       label: 'API client ID',
                       hints: const [
                         HintText('From Falcon: Support and resources > API clients and keys. Always needed: '
-                            '"Vulnerabilities: Read" and "Hosts: Read". Also needed if used: "Hosts: Write" to tag '
-                            'hosts, and "Sensor Download: Read" to install the sensor. This one client is shared by '
-                            'all of them.'),
+                            '"Hosts: Read". Also needed if used: "Hosts: Write" to tag hosts, and '
+                            '"Sensor Download: Read" to install the sensor. This one client is shared by all of them.'),
                       ],
                       child: KintsugiTextField(
                         controller: _clientId,
@@ -166,14 +174,16 @@ class _FalconFormState extends State<_FalconForm> {
                     LabelledField(
                       label: 'Falcon API address',
                       hints: [
-                        HintText('Use the cloud your tenant is on, for example https://api.us-2.crowdstrike.com. '
+                        HintText('Required: the cloud region your tenant is on. US-1 is https://api.crowdstrike.com, '
+                            'US-2 https://api.us-2.crowdstrike.com, EU-1 https://api.eu-1.crowdstrike.com, '
+                            'US-GOV-1 https://api.laggar.gcw.crowdstrike.com. '
                             'Only CrowdStrike\'s own api.* addresses are accepted. Changing the address removes the '
                             'stored secret, so enter it again with the new address.'
-                            '${settings?.isApiBaseUrlDefault == true ? ' Currently using the default.' : ''}'),
+                            '${settings?.isApiBaseUrlDefault == true ? ' No region has been chosen yet.' : ''}'),
                       ],
                       child: KintsugiTextField(
                         controller: _apiBaseUrl,
-                        hintText: 'https://api.crowdstrike.com',
+                        hintText: 'Required, for example https://api.eu-1.crowdstrike.com',
                         errorText: state.errorFor('ApiBaseUrl'),
                         onChanged: (_) => _edited(),
                       ),
@@ -194,11 +204,22 @@ class _FalconFormState extends State<_FalconForm> {
                       ),
                   ],
                 ),
-                aside: const SettingsAside(
+                aside: SettingsAside(
                   title: 'How it works',
                   children: [
-                    HintText('Kintsugi no longer reads vulnerability findings from Falcon. The API client is used only to '
+                    const HintText('Kintsugi no longer reads vulnerability findings from Falcon. The API client is used only to '
                         'tag hosts that stay behind on patches and to download the sensor installer.'),
+                    const SizedBox(height: 10),
+                    // IP-1320: the hourly read of Falcon's device list, for the Hosts page's CrowdStrike column and the Autonomy
+                    // page's Coverage panel. It needs "Hosts: Read" only and never writes to Falcon.
+                    const HintText('Kintsugi also reads Falcon\'s list of devices every hour (read-only, "Hosts: Read") to show each '
+                        'host\'s CrowdStrike status and to find devices that are in CrowdStrike but not in Kintsugi.'),
+                    const SizedBox(height: 6),
+                    if (settings != null && settings.enabled)
+                      HintText(
+                        key: const Key('falcon-device-list'),
+                        _deviceListLine(settings),
+                      ),
                   ],
                 ),
               ),
@@ -216,4 +237,12 @@ class _FalconFormState extends State<_FalconForm> {
           );
         },
       );
+}
+
+/// "Device list last read": when, and how many devices it held, or why the last read failed (IP-1320).
+String _deviceListLine(FalconSettings s) {
+  final at = s.lastSyncUtc == null ? null : DateFormat('d MMM yyyy HH:mm').format(s.lastSyncUtc!.toLocal());
+  if (at == null) return 'Device list last read: not yet.';
+  if (s.lastSyncStatus == 'error') return 'Device list last read: $at failed. ${s.lastError ?? ''}'.trim();
+  return 'Device list last read: $at, ${s.lastSyncDevices ?? 0} devices.';
 }

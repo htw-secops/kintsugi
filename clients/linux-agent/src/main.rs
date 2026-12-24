@@ -1,4 +1,5 @@
 mod api_address;
+mod apt_repair;
 mod checkin_schedule;
 mod config;
 mod dialogs;
@@ -7,10 +8,13 @@ mod forced_patch_run;
 mod health;
 mod identity;
 mod input_injection;
+mod kernel_cleanup;
 mod lock;
 mod log_collection;
 mod logging;
+mod os_catch_up;
 mod os_update;
+mod package_dependants;
 mod patch_cycle;
 mod policy;
 mod presence;
@@ -161,6 +165,11 @@ struct RegisterHostRequest {
     /// whether a run's restart happened. Omitted when it could not be read, which keeps the stored value.
     #[serde(rename = "lastBootUtc", skip_serializing_if = "Option::is_none")]
     last_boot_utc: Option<String>,
+    /// The kernel this host is running, `uname -r` (`/proc/sys/kernel/osrelease`) — mirrors `CreateHostCommand.RunningKernel`
+    /// (IP-1340). The server counts a kernel package of any other ABI as "installed, not running". Omitted when it could not be
+    /// read, which keeps the stored value.
+    #[serde(rename = "runningKernel", skip_serializing_if = "Option::is_none")]
+    running_kernel: Option<String>,
 }
 
 /// Mirrors the backend's `CreateHostResult` — see
@@ -186,6 +195,11 @@ struct RegisterHostResponse {
     /// Absent for a desktop and from an older server, and ignored on a desktop either way. See `server_patch`.
     #[serde(default)]
     server_patching: Option<server_patch::ServerPatching>,
+    /// Source packages the server wants explained (`CreateHostResult.ExplainPackages`, IP-1341): the ones with a
+    /// known-exploited or critical finding on this host, at most ten. Each is answered with what installed packages
+    /// depend on it, in `RegisterApplicationsRequest::package_dependants`. Absent from an older server.
+    #[serde(default)]
+    explain_packages: Vec<String>,
 }
 
 struct ApplicationInventory {
@@ -226,6 +240,11 @@ struct RegisterApplicationsRequest {
     packages: Option<Vec<system_info::OsPackage>>,
     #[serde(rename = "packageInventoryComplete", skip_serializing_if = "Option::is_none")]
     package_inventory_complete: Option<bool>,
+    /// What needs each package the server asked about (`RegisterApplicationsCommand.PackageDependants`, IP-1341), by source
+    /// package, at most `package_dependants::MAX_DEPENDANTS` each. Sent only when the server asked: an older server never
+    /// does, and one that did and got nothing back keeps its earlier answer.
+    #[serde(rename = "packageDependants", skip_serializing_if = "Option::is_none")]
+    package_dependants: Option<std::collections::BTreeMap<String, Vec<String>>>,
 }
 
 impl RegisterApplicationsRequest {
@@ -241,7 +260,14 @@ impl RegisterApplicationsRequest {
             applications_complete: applications.complete,
             package_inventory_complete: Some(packages.is_some()),
             packages,
+            package_dependants: None,
         }
+    }
+
+    /// Adds what depends on the packages the server asked about. An empty answer is not sent.
+    fn with_package_dependants(mut self, dependants: std::collections::BTreeMap<String, Vec<String>>) -> Self {
+        self.package_dependants = (!dependants.is_empty()).then_some(dependants);
+        self
     }
 }
 
@@ -506,9 +532,12 @@ fn check_in(config: &Config, trigger: CheckInTrigger) -> Result<()> {
     config::repair_directory_modes();
 
     let checkin_schedule_path = config::checkin_schedule_path();
+    // Read before the minute is assigned: the file's absence is what says this is the agent's first
+    // check-in, which `os_catch_up` must not mistake for a long gap.
+    let ran_before = checkin_schedule_path.exists();
     let checkin_minute = checkin_schedule::load_or_assign(&checkin_schedule_path);
 
-    let outcome = register_and_report(config, checkin_minute, trigger);
+    let outcome = register_and_report(config, checkin_minute, trigger, ran_before);
 
     // Last of all, and whether or not the check-in succeeded: reconcile the on-disk timer with the
     // minute this host should be using — its own already-assigned one, or a different one the
@@ -534,7 +563,7 @@ fn check_in(config: &Config, trigger: CheckInTrigger) -> Result<()> {
 
 /// The body of a check-in — everything between reading this host's check-in minute and applying
 /// it to the timer, split out so `check_in` can run the schedule step on every exit path.
-fn register_and_report(config: &Config, checkin_minute: u8, trigger: CheckInTrigger) -> Result<CheckInOutcome> {
+fn register_and_report(config: &Config, checkin_minute: u8, trigger: CheckInTrigger, ran_before: bool) -> Result<CheckInOutcome> {
     let hostname = system_info::hostname().context("could not determine hostname")?;
     // Deliberately fatal, unlike everything else below: without a unique identity this host would
     // share a certificate — and so a host record, and so its data — with every other host whose
@@ -555,6 +584,8 @@ fn register_and_report(config: &Config, checkin_minute: u8, trigger: CheckInTrig
     let os_update_status = os_update::check()
         .inspect_err(|err| logging::warn(&format!("could not check for OS updates: {err}")))
         .ok();
+
+    let os_update_available = os_update_status.as_ref().map(|s| s.available);
 
     let disk_encryption = disk_encryption::state();
 
@@ -610,6 +641,7 @@ fn register_and_report(config: &Config, checkin_minute: u8, trigger: CheckInTrig
         is_server: server_answer,
         server_run_finished_utc: server_patch::load_finished(&config::server_run_finished_path()),
         last_boot_utc: system_info::last_boot_utc(),
+        running_kernel: system_info::running_kernel(),
     };
     // To the configured address, or the fallback when that cannot be reached; then to the address the server names,
     // if it names another. Everything after this uses whichever answered. See `api_address`.
@@ -644,13 +676,28 @@ fn register_and_report(config: &Config, checkin_minute: u8, trigger: CheckInTrig
             None
         }
     };
-    let applications_request = RegisterApplicationsRequest::new(&serial_number, applications, packages);
+    // Only for the packages the server named, and only when the package report itself is complete.
+    let explained = if packages.is_some() && !host_response.explain_packages.is_empty() {
+        package_dependants::collect(&host_response.explain_packages)
+    } else {
+        Default::default()
+    };
+    let applications_request = RegisterApplicationsRequest::new(&serial_number, applications, packages).with_package_dependants(explained);
     let _: serde_json::Value = post_with_retry(&client, &config.register_applications_url(), &applications_request)
         .context("failed to register installed applications")?;
 
     // What this host's own log says about it shutting down by itself or logging hardware errors. Best-effort
     // and read-only: it never fails the check-in.
     health::report_new_events(&client, config, &serial_number);
+
+    // Known-bad apt sources and vendor keys (IP-1340): refresh the signed repair list, and send what past repairs did.
+    // Root half only, with an identity (the list's signature is checked against the key pinned at enrolment).
+    if let Some(identity) = agent_identity.as_ref() {
+        if os_update::detect().is_some_and(|(manager, _)| manager == os_update::PackageManager::Apt) {
+            apt_repair::fetch(&client, config, &serial_number, identity);
+        }
+    }
+    apt_repair::report_pending(&client, config, &serial_number);
 
     // An administrator's on-demand request for this host's log, if one is pending. Best-effort and
     // read-only (journalctl only), time-boxed, and never fails the check-in.
@@ -669,6 +716,11 @@ fn register_and_report(config: &Config, checkin_minute: u8, trigger: CheckInTrig
     // fails the check-in. See `browser_updates`.
     if agent_identity.is_some() {
         browser_probe::run(&client, config, &serial_number, is_server);
+    }
+
+    // A desktop back after more than a week installs the OS backlog now, before the application cycle (IP-1339).
+    if let (CheckInTrigger::Timer, Some(identity)) = (trigger, agent_identity.as_ref()) {
+        catch_up_operating_system(&client, config, &serial_number, identity, is_server, ran_before, os_update_available);
     }
 
     patch_unattended_if_nobody_is_logged_in(&client, config, &serial_number, agent_identity.as_ref(), patching_policy.as_ref(), is_server);
@@ -712,6 +764,51 @@ fn register_and_report(config: &Config, checkin_minute: u8, trigger: CheckInTrig
     Ok(CheckInOutcome::Completed {
         suggested_check_in_minute: host_response.suggested_check_in_minute,
     })
+}
+
+/// The catch-up after a gap: see `os_catch_up`. Root half only, the timer's check-in only (an install can
+/// outlast "Check In Now"'s patience), a desktop only. The attempt is recorded before the install so a
+/// crash or a failure is not retried until tomorrow; the install records its own success
+/// (`ServiceHandler::install_os_updates`). A host with nothing waiting is up to date, which counts as
+/// a success so the gap is not re-opened every day.
+fn catch_up_operating_system(
+    client: &reqwest::blocking::Client,
+    config: &Config,
+    serial_number: &str,
+    identity: &AgentIdentity,
+    is_server: bool,
+    ran_before: bool,
+    os_update_available: Option<bool>,
+) {
+    let path = config::os_update_state_path();
+    let now = schedule::now_epoch();
+    if !os_catch_up::should_run(&os_catch_up::load(&path), now, is_server, ran_before) {
+        return;
+    }
+    let Some(available) = os_update_available else {
+        logging::info("OS update catch-up: the update check failed, so nothing is installed now");
+        return;
+    };
+    os_catch_up::record_attempt(&path, now);
+    if !available {
+        logging::info("OS update catch-up: nothing is waiting, so the host is up to date");
+        os_catch_up::record_success(&path, now);
+        return;
+    }
+    // Somebody signed in gets Patch now's five minutes' notice first, with no Delay and no question; nobody signed in
+    // installs at once. The notice is a notification the root service raises on each signed-in user's own desktop.
+    let users = self_update::logged_in_users();
+    let warning = os_catch_up::warning_for(!users.is_empty());
+    if !warning.is_zero() {
+        logging::info("OS update catch-up: this desktop has not installed operating-system updates for over a week; warning the signed-in user(s), then installing");
+        os_catch_up::notify_users(&users, &os_catch_up::warning_message());
+        std::thread::sleep(warning);
+    } else {
+        logging::info("OS update catch-up: this desktop has not installed operating-system updates for over a week and nobody is signed in; installing now");
+    }
+    if let Err(err) = ServiceHandler::new(client, config, serial_number, identity).install_os_updates() {
+        logging::error(&format!("OS update catch-up failed: {err:#}"));
+    }
 }
 
 /// Re-reports this host's applications straight after a software title was installed or removed,
@@ -1130,6 +1227,7 @@ impl RequestHandler for ServiceHandler<'_> {
         // Read after the install, so a kernel that was just updated is reported as needing a
         // restart straight away rather than at the next hourly check-in.
         os_update::report_patched(self.client, self.config, self.serial_number, os_update::restart_state().as_ref());
+        os_catch_up::record_success(&config::os_update_state_path(), schedule::now_epoch());
         Ok(())
     }
 
@@ -1835,6 +1933,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn package_dependants_ride_the_package_report_only_when_there_is_an_answer() {
+        let empty = || ApplicationInventory::combine((vec![], true), (vec![], true));
+        let mut answer = std::collections::BTreeMap::new();
+        answer.insert("mozjs91".to_string(), vec!["gjs".to_string(), "gnome-shell".to_string()]);
+
+        let with = serde_json::to_value(RegisterApplicationsRequest::new("S1", empty(), Some(vec![])).with_package_dependants(answer)).unwrap();
+        let without = serde_json::to_value(RegisterApplicationsRequest::new("S1", empty(), Some(vec![])).with_package_dependants(Default::default())).unwrap();
+
+        // `RegisterApplicationsCommand.PackageDependants`: camelCase, source -> dependants.
+        assert_eq!(with["packageDependants"], serde_json::json!({"mozjs91": ["gjs", "gnome-shell"]}));
+        assert!(without.get("packageDependants").is_none());
+    }
+
+    #[test]
+    fn explain_packages_is_read_from_the_check_in_answer_and_defaults_to_none() {
+        let asked: RegisterHostResponse = serde_json::from_str(r#"{"explainPackages":["mozjs91","webkit2gtk"]}"#).unwrap();
+        let older: RegisterHostResponse = serde_json::from_str("{}").unwrap();
+
+        assert_eq!(asked.explain_packages, ["mozjs91", "webkit2gtk"]);
+        assert!(older.explain_packages.is_empty());
+    }
+
+    #[test]
     fn applications_request_distinguishes_an_omitted_inventory_from_a_complete_empty_one() {
         let empty = || ApplicationInventory::combine((vec![], true), (vec![], true));
         let request = |packages| serde_json::to_value(RegisterApplicationsRequest::new("S1", empty(), packages)).unwrap();
@@ -1950,6 +2071,7 @@ mod tests {
             is_server: None,
             server_run_finished_utc: None,
             last_boot_utc: None,
+            running_kernel: None,
         };
         let json = |disk_encryption| serde_json::to_value(request(disk_encryption)).unwrap();
 
@@ -1979,6 +2101,7 @@ mod tests {
             is_server,
             server_run_finished_utc: None,
             last_boot_utc: None,
+            running_kernel: None,
         };
         assert_eq!(serde_json::to_value(request(Some(true))).unwrap()["isServer"], serde_json::json!(true));
         assert_eq!(serde_json::to_value(request(Some(false))).unwrap()["isServer"], serde_json::json!(false));
@@ -2008,6 +2131,7 @@ mod tests {
             is_server: Some(true),
             server_run_finished_utc: finished.map(str::to_string),
             last_boot_utc: booted.map(str::to_string),
+            running_kernel: None,
         };
         let sent = serde_json::to_value(request(Some("2026-12-10T06:00:00Z"), Some("2026-12-10T06:02:00Z"))).unwrap();
         assert_eq!(sent["serverRunFinishedUtc"], serde_json::json!("2026-12-10T06:00:00Z"));

@@ -22,6 +22,10 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
 - **`HostRestartPolicyDto.maxUptimeDays`** (0 is off, at most `RestartPolicySettings.MaxMaxUptimeDays`, 90) is mirrored by
   `restart_config::ServerRestartPolicy.max_uptime_days` (`Option`, absent is off) and held to the same ceiling by
   `days_up_past_limit`, where anything past it is off. The admin UI reads and writes `maxUptimeDays` in `restart_policy_mapper.dart`.
+- **`HostRestartPolicyDto.urgent`** (last, defaulted false; set only for a standard-treatment PC a week or more out of date,
+  `RestartUrgency`) is mirrored by `ServerRestartPolicy.urgent` (`#[serde(default)]`, read by `to_policy` only for the standard
+  treatment). Every other field keeps the regular value, so an agent without it keeps the regular schedule. The admin UI does not
+  read it.
 - **`HostRestartPolicyDto.deadlineHours` and `deadlineDays` are both sent**, mirrored by `ServerRestartPolicy.deadline_hours`
   (`Option`, read first) and `deadline_days` (required by every agent before 0.78.0, so removing it from the DTO breaks their
   check-in parse). The admin UI and the update command carry hours only (`deadlineHours`).
@@ -31,6 +35,11 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   `timer|wake|networkChange`, `ok|deviceLocationOff|serviceDisabled|accessDenied|noFix|error`), never ordinals: the C# enums are
   `LocationSource`, `LocationTrigger` and `LocationStatus`, read leniently (an unknown word maps to `unknown` / `timer` / `error`).
   The answer is `{accepted, skipped, location}`. An agent that predates `location` on the check-in answer ignores it.
+- **`CreateHostResult.ExplainPackages` and `RegisterApplicationsCommand.PackageDependants`** (IP-1341) are mirrored by the Linux agent only
+  (`RegisterHostResponse.explain_packages`, `RegisterApplicationsRequest.package_dependants`); the other agents ignore the first and never
+  send the second, which is why both are optional. `MaxExplainedPackages` (10) and `HostPackageDependants.MaxDependants` (50) on the server
+  are `MAX_EXPLAINED_PACKAGES` and `MAX_DEPENDANTS` in `package_dependants.rs`; raise the server's first. The admin UI reads the answer as
+  `HostExploitedItem.neededBy` in `host_exploited_mapper.dart`, and Ubuntu's verdict (`vendorVerdict`, `releaseUpgrade`) the same way.
 - Rust request/response structs mirror C# command/DTO shapes by hand with explicit `serde(rename)`
   — changing a command's JSON shape means changing the matching struct in **all three** agents.
 - **`RegisterHostResponse` reads `suggestedCheckInMinute` and `removalRequested` at the top level of
@@ -101,12 +110,15 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   JSON object and kept by the server as the text it arrived as (`Host.WindowsUpdateStateJson`, 4000 characters, a
   longer one ignored rather than refused). Nothing judges it, and the build and revision are deliberately not in
   it: they travel as `operatingSystemVersionId`, which `WindowsPatchCompliance` reads. Renaming a field in the Rust
-  struct changes what a later reader of the JSON finds; nothing cross-checks the two. **Two parts of it are read by
-  name.** `featureUpgrade` (`feature_repair::Report`) is `FeatureUpgradeStatus.Describe`'s (see `src/CLAUDE.md`).
+  struct changes what a later reader of the JSON finds; nothing cross-checks the two. **Three parts of it are read by
+  name** (the third is `repairInstall`, below). `featureUpgrade` (`feature_repair::Report`) is `FeatureUpgradeStatus.Describe`'s (see `src/CLAUDE.md`).
   `pendingFeatureUpgrade` (`feature_update::Report`: `target`, `title`, `waiting`, `installing`) becomes the
   "Feature upgrade" row on a host's Pending updates in `GetHostActivityQueryHandler.FeatureUpgradeRow`, which the admin UI
   reads as `PendingUpdateDto`'s `kind` `FeatureUpgrade`, `note` and `installing` (`pendingUpdateFromJson`). Pinned on the
   agent by `the_pending_feature_upgrade_goes_under_the_name_the_server_reads` and on the server by `HostActivityTests`.
+- **`windowsUpdateState.repairInstall` (IP-1342) is read by the CrowdStrike repair route**: `repair_install::Report` (`stage`, `outcome`
+  `repaired|gaveUp`, `outcomeUtc`, camelCase) against `RepairInstallReport` in `Kintsugi.Application/FalconRepair/`. Pinned on the agent by
+  `the_repair_install_goes_under_the_name_the_server_reads` and on the server by `RepairInstallReportTests`. A word the server does not know reads as no outcome.
 - **`CreateHostCommand.HardwareInventory` is Windows-only too, and typed** (IP-1135). The `HardwareInventory` record
   (`Kintsugi.Application/Hosts/HardwareInventory.cs`: `machine`, `cellular`, `monitors`, camelCase) mirrors
   `clients/windows-agent/src/hardware_inventory.rs` field for field, and the admin UI reads it back from `HostDto` in
@@ -193,8 +205,8 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   a contract with the server's analyzer: `notify` (`MCE|CMC|NMI|PCIe|BOOT|INIT|other`), section `kind`
   (`processor|memory|pcie|firmware-crashlog|other`), section `severity` (`recoverable|fatal|corrected|
   informational`), action `outcome` (`done|skipped|deferred|failed`; `deferred` is not counted as tried by `DeviceRepairLadder.StepResult`) and the action names `memory-test`,
-  `device-updates`, `maker-bios`, `system-repair` and `repair-install` (`hardware_check::MEMORY_TEST`/`DEVICE_UPDATES`/`MAKER_BIOS`/
-  `SYSTEM_REPAIR`/`REPAIR_INSTALL`, against `LogCollection`'s `…Action` constants and the writer's switch in
+  `device-updates`, `maker-bios`, `system-repair`, `repair-install` and `falcon-uninstall` (`hardware_check::MEMORY_TEST`/`DEVICE_UPDATES`/`MAKER_BIOS`/
+  `SYSTEM_REPAIR`/`REPAIR_INSTALL`/`FALCON_UNINSTALL`, against `LogCollection`'s `…Action` constants and the writer's switch in
   `DeviceInvestigationWriter.Automated`). The size coupling: the agent holds
   `hardware` under `hardware_check::MAX_HARDWARE_BYTES` (32 KB), and `LogPayload.Sanitise` drops a larger
   one, so raise the server's figure first.
@@ -238,7 +250,8 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   not. `ScriptSecretSummaryDto` has no value field on purpose: secret values are write-only.
   `ProhibitPreviewDto` and `ProhibitOptionDto` (IP-1265, the Applications screen's Prohibit button) are read by
   `prohibitPreviewFromJson`; `source` crosses as `"packageManager"` or `"custom"`, and `scriptState` by name, an unknown
-  one reading as not ready. The POST body is the name and the OS only: the plan is recomputed on the server.
+  one reading as not ready. The POST body is the name and the OS only: the plan is recomputed on the server. The POST's
+  `SoftwareScreenDto.ResearchNote` (IP-1296, null on every other route) is read by `softwareOverviewFromJson` as `researchNote`.
   `SoftwareTitleDto.waitForPrinters` (IP-1092) is read by `softwareTitleFromJson` as false when absent, and
   the update body (`SoftwareRepositoryImpl.update`) and `SoftwareTitleDraft.toJson` always send it, because
   the server reads a missing `waitForPrinters` on a save as false and would clear it. No agent sees it: it
@@ -282,7 +295,9 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   `security_agents.rs` `Entry` (one file, identical in the three crates): `security_agents[]` of `provider`,
   `status` (`ok|stopped|missing|degraded|unknown`), `status_reason` (`access_denied|timeout|not_found|parse_error|
   unsupported_platform`), `version`, `device_id`, `cloud_connected` (null is unknown), `checked_at`, optional
-  `detail`. The validator refuses a word it does not know, so a new status or reason needs the server first.
+  `detail`. The report also carries a top-level optional boolean `security_agent_install_enabled` (whether the device's
+  `security-agent-install-enabled` file exists; `ReportSecurityAgentsCommand.InstallEnabled`, stored on the rows, and
+  `SecurityToolDto.InstallEnabled` / `SecurityTool.installEnabled` in the host list; an older agent leaves it out = null). The validator refuses a word it does not know, so a new status or reason needs the server first.
   The config-defined providers (`SecurityAgentProvidersDto`) are read by the same file's `parse_definitions`.
   The admin UI reads `securityAgents`, `securityAgentsReason` and `securityAgentDeviceIdChanged` from `HostDto`
   in `host_mapper.dart`.
@@ -356,3 +371,10 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   control characters, no leading or trailing space, no leading `-`; passphrase 8-63 printable ASCII; at most 20 replaces and
   50 results. `ReportWifiResultsCommandValidator.MaxDetailLength` (8000) stays above the agents' 2000. The admin DTOs have no
   passphrase on purpose: do not add one.
+- **`HostDto.CrowdStrike`, `CrowdStrikeReason` and `Snipe` (`HostSnipeDto`), and `CoverageDto`** (IP-1320, `GET /api/admin/autonomy/coverage`) are read by hand in
+  `web/lib/data/models/host_mapper.dart` (`hostSnipeFromJson`) and `autonomy_mapper.dart` (`fleetCoverageFromJson`), camelCase, pinned by
+  `test/data/coverage_mapper_test.dart`. The CrowdStrike word goes by name (`CrowdStrikeStatus`: `contained`, `notInstalled`, `stopped`,
+  `notInCrowdStrike`, `notSeen`, `reducedFunctionality`, `degraded`, `unknown`, `ok`), as does `Snipe.state` (`matched`, `notInSnipe`,
+  `duplicate`, `unmatchableSerial`); labels and chip keys are `crowdStrikeLabel` and `crowdStrikeChipKey` in `hosts_format.dart`, so a new
+  word needs those too (an unknown one reads as Unknown). `FalconSettingsDto.LastSyncDevices` is read in `settings_mapper.dart`. A list a
+  server leaves out reads as empty. No person is on either DTO: Snipe's assignee is only `Snipe.CheckedOut`.

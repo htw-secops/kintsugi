@@ -408,6 +408,30 @@ copy. A changed address makes the server drop the stored secret (it was given fo
 not a number is refused in the form, because null means "keep the stored value" and would otherwise read as a save. What the sync found is on
 Vulnerabilities > CrowdStrike.
 
+## The CrowdStrike repair route on the device page (IP-1342)
+
+`falcon_repair_route_panel.dart` in `presentation/autonomy/`, shown by `device_report_screen.dart` for a Windows PC only. It reads
+its own status (`GET /api/admin/hosts/{id}/falcon-repair-route`) and **shows nothing at all for a PC that is not blocked and has no
+route**, so every other device page is as it was. When the server says a Windows failure names a CrowdStrike driver with 0xC1900101 it
+shows "Repair blocked by CrowdStrike" and the one button, "Remove CrowdStrike for the repair". **Only that button, and only through its confirm
+dialog's "Remove CrowdStrike", starts a route** (the dialog's words are `falconRepairConfirmText`, pinned by a test); nothing on the page starts one
+by itself, and the server refuses it for a PC the trigger does not match. While a route is open the panel reads it again every 30 seconds and
+shows its step (`FalconRepairRouteState.label`) and `lastError`, in the server's words. A refusal (a route already open, three
+open fleet-wide, Falcon not set up) is shown as the server wrote it.
+
+- **Mirrored by hand** (`.claude/rules/hand-mirrored-dtos.md`'s rule): `FalconRepairRouteDto`, `FalconRepairRouteStatusDto` and `FalconRepairScopesDto` in
+  `falcon_repair_route_mapper.dart`. The state crosses as a **name**; an unknown one reads as `requested`. The host-event kind is
+  `FalconRepairRoute` (`host_activity_mapper.dart`, appended to `_kindNames`).
+- **The Falcon settings screen** shows `FalconRepairScopeNote`: the two scopes the API client needs for a route (**Host groups: Write** and **Sensor update
+  policies: Write**), and, in red, the last time Falcon answered 403 to a route and which scope it named. It is an extra: a failed read leaves it out.
+- **Cancel route** (`CancelFalconRepairRoute`, `POST .../falcon-repair-route/cancel`) is offered for any open route that has not already stopped, through its own confirm dialog
+  (`falconRepairCancelText`). The server cleans up and puts CrowdStrike back if it had been removed.
+- **Close route** (`CloseFalconRepairRoute`, `POST .../falcon-repair-route/close`) is offered only when the server says `canClose`: a failed route whose clean-up is done and whose CrowdStrike never came
+  back. Its confirm dialog (`falconRepairCloseText`) says CrowdStrike may still be missing from that PC, and the panel keeps saying who closed it.
+- **Autonomy** lists a PC with an open route under the cause `falcon-repair` (server side: `AutonomyCauseAnalyzer.FalconRepair`). Patch now cannot reach it.
+- A test that pumps `DeviceReportScreen` or `FalconSettingsScreen` registers `GetFalconRepairStatus` / `GetFalconRepairScopes`, or the panel's
+  `locator` lookup throws.
+
 ## What's new
 
 **One JSON file per pull request in `assets/whats_new/`, read from the bundle, not the API.** Named
@@ -706,6 +730,10 @@ saving would make the guess true.
 server worked out per OS, and confirms with `ProhibitApplication(name, os)`; it sends nothing else, so no package id comes
 from the browser. The icon is on every row but a package manager's own (children included); the server is the guard
 for the names the client cannot tell apart. A `scriptState` the client does not know reads as not ready.
+A custom option with no script says "Kintsugi drafts a removal script now" (IP-1296: the server starts the research, see
+"Prohibit also drafts the removal script" in `src/CLAUDE.md`); a package manager's `Missing` keeps "run Find Upgrade
+Paths first", since no research starts for it. The POST's answer carries `SoftwareOverview.researchNote` when research did not
+start, shown as a snackbar once the dialog has closed.
 
 ## Printers: a top-level screen (IP-1089)
 
@@ -971,6 +999,14 @@ of ~280 hosts). The column is "Asset status", never the register's product name 
 the deployment's choice). The assigned person is the short name only: the full name stays on the recorded Reveal path.
 A distribution-package count has no host rows (it is counted by package triple), so it shows only its sentence.
 
+**A Linux finding says why it is still open (IP-1341).** The server sends Ubuntu's own status for a package finding as `vendorStatuses`
+on a CVE Reporting finding (`VendorStatus`, one line per LTS release and source package, shown under "Affected") and as
+`vendorVerdict` on a device's known-exploited row (`HostExploited`, `host_exploited_mapper.dart`), with its own wording in `line`:
+the client never works a verdict out. `noVendorFix` (deferred or ignored only) adds "no fix available from the vendor"; `notAffected` instead says "Ubuntu says this release is not affected, so there is nothing to patch" (`vendorHint` words both, for the device page and CVE Reporting), so a deferred or ignored CVE is not read
+as a failed patch run. A device's package finding also reads "Needed by: gnome-shell, gjs (+12)" from `neededBy` (`HostExploitedItem.neededByLine`: the first three names and a count; no answer and an empty one say nothing, because neither shows that nothing needs it). A device's `releaseUpgrade` ("Release upgrade needed") shows at the top of its known-exploited section, and a
+`notAffected` row stays listed but is not counted in the CISA KEV badge. The Autonomy page's `ReleaseUpgrade` cause is report only:
+`patchNowConnected`/`patchNowOffline` are 0, so it has no Patch now.
+
 **The second half of the screen is what it cannot see.** `unmappedSubjectCount` and
 `unassessableHostCount` are headline numbers, `_CoverageNotice` spells them out in words, and an
 empty findings table says which of the *three* empties it is — "nothing installed here is in
@@ -1185,7 +1221,7 @@ rendered as markdown or HTML, and a link is opened (`PageNavigator.openInNewTab`
 - **"End-user devices | Servers" is the first thing on the page, and everything else works within its side** (IP-1129). It opens on End-user devices; `?role=servers` opens Servers (`hostRoleFromQuery`, `Routes.hostsFor`). The side is `HostSummary.role`, which the host's own agent reports. Search, filters, sort, tiles, "Where it fails" and the agent banner all read `HostsState.sideHosts`, never `hosts`. A flip keeps the search and every filter the other side offers, and drops the rest (`HostFilters.forRole`) and the ticked hosts (`HostsRoleChanged`). The route keys the screen on its query **without `role`**, and the switch writes the address it had with only `role` changed (`Routes.hostsFor(role, keep: ...)`). A key that included `role`, or a switch that wrote a bare `/hosts?role=servers`, would rebuild the bloc and lose the search each time, including a `?search=<serial>` from the asset register. So `_HostsView.didUpdateWidget` follows a changed `role` itself, which is what Back between the sides needs. **The Servers view has no Select, Department or Location column** (320px less) and has an **OS update · uptime** column instead (`HostOsUpdate`, the details panel's widget: Update Available, Restart Needed, with IP-1131's `serverUptimeText` beneath it from `HostSummary.lastBootUtc`: "Up 3 days", or "Uptime unknown" before the agent reports a boot), and a **Mode** column (IP-1130: `ServerPatchModeCell`, the mode with Last patched and a waiting Do now beneath it, one column rather than two so the table stays under the End-user side's width), so its `minWidth` is 1,590. It has no "No department or location" tile, no department, location or organisation filter or grouping (`HostFilterField.appliesTo`, `HostGroupBy.appliesTo`), no import button, and no assigned person, department or location on the hover card. A server is nobody's desk. Don't fill the room with invented facts. Uptime is the agent's boot time (IP-1131), not "Last uptime", which is the last check-in; it sits under the OS update rather than in a column of its own, for Mode's reason: the table stays under the End-user side's width. A server's details panel has a **Patching** section (`ServerPatchingControls`): the mode picker, the window editor in Window mode, and **Do now** in Window and Manual mode, which asks first and is disabled while one waits or maintenance mode is on. The window is saved with the browser's IANA zone (`TimeZoneSource`, `Intl.DateTimeFormat().resolvedOptions().timeZone`; never `DateTime.timeZoneName`, an abbreviation). The server decides when the server patches, so nothing here judges the window. Its routes are `ServerPatchingRepository`'s, kept apart from `HostRepository` so the Hosts screen's test doubles need nothing new.
 - **Software and Baselines have the same switch** (IP-1141): `HostRoleSwitch` (`presentation/hosts/host_role_switch.dart`), the one widget all three pages use, with the same keys and the same `?role=servers` (`hostRoleFromQuery`, `Routes.softwareFor`, `Routes.baselinesFor`). There it counts rules, not hosts. Each title and baseline carries `role` (by name, `hostRoleFromJson`; anything unknown is an end-user one), and the screen lists only the chosen side's; the server already counts only hosts of a rule's role, so nothing is filtered by host here. Add Software and Import Baseline send the side as `role` (a pasted baseline's own `role` is overridden: the switch is what the administrator was looking at). The Servers side opens empty with an empty state saying its rules act on servers only. Unlike `/hosts`, those two routes are **unkeyed**: there is no other query to key on, so go_router reuses the screen when only `role` changes, and `didUpdateWidget` follows it, keeping the loaded list. The switch flips the side in the screen's own state and then writes the address through `GoRouter.maybeOf`, so the screen tests can pump it without a router. Secrets on the Software screen are shared by both sides and sit above the switch.
 - **Fleet figures count end-user devices only** (IP-1129). The server's `Hosts/FleetFigures` covers the Autonomy page, its daily KPI snapshots and the Horizon feed. In the browser, the Hosts tiles (by the switch) and Patch Health (`endUserDevices` in `patch_health_model.dart`) do the same. Vanta still gets every host, as `SERVER` or `WORKSTATION`.
-- **The table has twelve columns, sized to fit a 1,600px page with no sideways scroll** (the approved mockup's, fewer than the old table): Select, Hostname, Serial, Model (OS beneath), Department, Location, Health, Updates, CVEs, Status, Last uptime, Actions. Each flexible column is a `_ColumnWidth(min, flex)`: never below what its cell needs on one line, and sharing the rest. Hostname and Serial never wrap (ellipsis). **Do not add a column back without taking a width from another**: the minimums add up to about 1,470 and `minWidth` is 1,500. OS update, IP address, agent version and failed-patch count are not columns; they are rows of the details panel (`HostOsUpdate` is the old OS Update cell, moved to its own file), and the IP address is also on the hover card. CVEs is one column: the badge is the count *not confirmed fixed* (`unpatchedCveCount`, the one that alerts) and the count confirmed already up to date is in its tooltip and the panel.
+- **The table has thirteen columns, sized to fit a 1,600px page with no sideways scroll** (the approved mockup's twelve, plus Snipe-IT beside CrowdStrike in IP-1320; CrowdStrike is the old Security agents column): Select, Hostname, Serial, Model (OS beneath), Department, Location, Health, CrowdStrike, Snipe-IT, Updates, CVEs, Status, Last uptime, Actions. **The header words set most of the width** (`_labelFloor`), not the minimums, so IP-1320 bought its room with `_tableGutter` (6 to 4) and by trimming minimums; the 1,600px test in `hosts_organized_test.dart` is what says when it is full again. Each flexible column is a `_ColumnWidth(min, flex)`: never below what its cell needs on one line, and sharing the rest. Hostname and Serial never wrap (ellipsis). **Do not add a column back without taking a width from another**: the minimums add up to about 1,470 and `minWidth` is 1,500. OS update, IP address, agent version and failed-patch count are not columns; they are rows of the details panel (`HostOsUpdate` is the old OS Update cell, moved to its own file), and the IP address is also on the hover card. CVEs is one column: the badge is the count *not confirmed fixed* (`unpatchedCveCount`, the one that alerts) and the count confirmed already up to date is in its tooltip and the panel.
 - **BitLocker recovery keys** (IP-1158, `presentation/bitlocker/`). A Windows host's page has `HostBitLockerKeysPanel` (loads
   itself, shown only when `GetHostBitLockerKeys` is registered, like the Printers panel) with "Key not escrowed" from
   `HostActivity.recoveryKeyNotEscrowed`; the details panel shows the same chip from `HostSummary.recoveryKeyEscrow`, and the
@@ -1262,3 +1298,25 @@ and pinned by `test/data/host_asset_mapper_test.dart`; every field may be absent
   accepts, not what it mints. Allowed callers are one per line, and empty refuses everyone. "Pull now" pulls with the
   saved settings and then re-reads the status; a null answer means the pull is switched off here. Its errors are kept
   apart from the settings error so a failed pull does not read as a failed save.
+
+## CrowdStrike and Snipe-IT status, and the Coverage panel (IP-1320)
+
+The server's half (what the snapshots are, the matching, the severity order of the word, why servers count in two of the numbers)
+is "Coverage: CrowdStrike and Snipe-IT against Kintsugi" in `src/CLAUDE.md`. The shapes are `HostDto.crowdStrike`,
+`crowdStrikeReason` and `snipe` (read in `host_mapper.dart`, `hostSnipeFromJson`) and `CoverageDto` (`fleetCoverageFromJson` in
+`autonomy_mapper.dart`), pinned by `test/data/coverage_mapper_test.dart`; an older server sends none of them and they read as null.
+
+- **The Hosts page.** The **CrowdStrike** column (it was Security agents) draws the word as a `StatusChip` (`crowdStrikeLabel`,
+  `crowdStrikeChipKey` in `hosts_format.dart`) with both views in the tooltip, plus the old "Device ID changed" note. A word this
+  build does not know reads as Unknown, never OK. A host from a server older than IP-1320 has no word and shows the device view as
+  it always did. The **Snipe-IT** column (`_SnipeCell`) shows the status label coloured by type (deployable green, pending amber,
+  undeployable or archived red), Not in Snipe-IT red, Duplicate amber, a dash for a serial that cannot be matched, and nothing until
+  the first Snipe-IT sync; a chip with a link opens the asset through `PageNavigator.openInNewTab`. Neither column sorts and there
+  are no new filters. The existing Security agents filter keeps its name and the device view.
+- **The Coverage panel** (`autonomy_coverage.dart`, shown by `AutonomyScreen` only when `GetFleetCoverage` is registered) loads
+  itself in a request of its own after the page, so a slow Snipe-IT or CrowdStrike read never holds up the patching figures. Five
+  tiles in `_Tiles`' style; a tile with no data shows "—" and its hint ("CrowdStrike device list not read yet: Settings >
+  CrowdStrike", "Snipe-IT not read yet: Settings > Snipe-IT") and does not open. One list is open at a time, as under a cause. A
+  Kintsugi host row links to `Routes.hostsSearch(serial)` and a Snipe row opens its link in a new tab. A failed read shows its message in
+  the panel and leaves the rest of the page alone. Unlike the rest of the page it counts servers in the CrowdStrike numbers, and says so.
+- **Settings > CrowdStrike** now says when the device list was last read and how many devices it held (`lastSyncDevices`).

@@ -205,15 +205,25 @@ returns and calling `Handle::update` from inside one would wait on itself; `repo
 
 `os_update::install` is fixed Rust, not a signed script: it takes no input and runs only the package
 manager's own upgrade verb, so there is nothing to sign and nothing an AI could change. On apt it does
-four things beyond the upgrade itself, all in `os_update.rs`:
+six things beyond the upgrade itself, all in `os_update.rs`:
 
-- **Waits for the dpkg lock** (`-o DPkg::Lock::Timeout=300` on `update` and `upgrade`). Without it a host
+- **The upgrade is `upgrade --with-new-pkgs`, phased updates included** (IP-1339, `apt_upgrade_args`). A plain
+  `upgrade` never installs a package that is new, so a new kernel (`linux-image-<abi>`) never installed. Still
+  never `dist-upgrade` or `full-upgrade`, which can remove packages. The dry run that counts pending updates
+  uses the same two options. A desktop gone more than a week catches up at its next check-in (`os_catch_up.rs`,
+  see "Linux operating-system packages" in `clients/CLAUDE.md`).
+- **Repairs a broken package state** (`apt-get -y -f install --no-remove`, `fix_broken_packages`) after the dpkg repair and
+  before the index refresh. **`--no-remove` is required**: with `-y`, `-f install` removes whatever the resolver proposes
+  (a vendor `.deb` with an unmet dependency, a security sensor, this agent), and with it apt aborts instead. It also
+  carries the two `--force-conf*` options. Best-effort: a failure is logged and the upgrade reports the real one. A test
+  requires every apt argument list in the module to say `--no-remove` or use a verb that cannot remove.
+- **Waits for the dpkg lock** (`-o DPkg::Lock::Timeout=900` on `update`, `-f install` and `upgrade`). Without it a host
   busy with `unattended-upgrades` failed at once with "Could not get lock" and filed a failed update
   for something that cleared itself in a minute. It is a `-o` option, so an `apt` older than 1.9.11
   ignores it and behaves as before.
 - **Repairs an interrupted install** (`dpkg --configure -a`, with the same `--force-conf*` options)
   before anything else, **waiting for the dpkg lock first**. dpkg has no `Lock::Timeout` of its own, so
-  `run_waiting_for_dpkg_lock` retries it every 5 s for the same 300 s while — and only while — dpkg says
+  `run_waiting_for_dpkg_lock` retries it every 5 s for the same 900 s while — and only while — dpkg says
   the lock is held; it never removes a lock file or signals the holder. It used to run once, before
   anything waited, so a busy host skipped the repair. Best-effort; a failure is logged and the install
   then fails with dpkg's own message, which the server turns into "dpkg was interrupted".
@@ -240,6 +250,55 @@ side, and reading "2712" as a version told every Pi 4 it needed a restart that n
 (`restartRequired`, `restartBecause` on `RegisterHostRequest`, so the server learns when the host has
 restarted) and straight after an install (`ReportOsPatchResultRequest`, so a new kernel shows at once).
 The agent only reports it; it does not restart the host.
+
+## Known-bad apt sources and vendor keys (`apt_repair.rs`, IP-1340)
+
+A source pointing at `https://google.com` made `apt-get update` fail (rc 100) and so patched nothing on that device, and
+Docker, Google and HashiCorp keys were missing or expired on two others. Google's cloud-sdk and endpoint-verification share
+one key in **two keyring files**; writing only the first left the second source failing. Shane's answer (22 Dec) was that the
+agent repairs these itself, from a signed list.
+
+- **The list** is `src/Kintsugi.WebApi/AptRepair/apt-repair-list.json` on the server, a file in the repository (a change is a
+  pull request; there is no screen). `GET /api/apt-repair-list` signs it per request with the artifact-signing key and
+  returns `{content, signature}`. The text carries `"kind": "apt-repair-list"` and a `version` that every change to the file raises: the agent refuses a text of another kind (the artifact key signs other documents too) and, at fetch, a version lower than the one it holds (a replay). Raise `version` in the same pull request as any change. The root service caches it at each check-in on an apt host (`apt_repair::fetch`) and
+  **re-verifies the signature at every use** (`load_verified`), so a file edited on disk is ignored.
+- **When**: only when `os_update::refresh_package_lists`'s `apt-get update` failed or printed `W:`/`E:` lines, and the list
+  and an identity are present. After a repair that changed something, `apt-get update` runs once more.
+- **The agent bounds what the text can say**: a `sources` rule needs a non-empty `match` and `inFilesMatching`, and a `replaceWith` that is `https://` and then no whitespace, control or bracket (it cannot add a line or `[trusted=yes]`); a key rule needs 40-hex fingerprints. A rule that fails is dropped and logged.
+- **A source** matching a `sources` entry, in a file whose path contains `inFilesMatching`, is rewritten (whole addresses only:
+  `https://google.com` does not touch `https://google.com.au`) after the file is copied to `<file>.kintsugi-<yyyymmdd>` (inert
+  to apt, which reads only `.list` and `.sources`).
+- **A key** for `NO_PUBKEY`, `EXPKEYSIG`, `EXPIRED` or `is not signed` naming a host in `keys` is downloaded over https
+  (that host only, 1 MiB at most), and **accepted only if every primary key in the download has a pinned fingerprint and every packet is a public-keyring packet** (tags 6, 14, 13, 17, 2, 12 and 10; a secret key, tag 5 or 7, beside the pinned one would be trusted by a verifier that reads it, so any other tag is refused, as is a key body over 0xFFFF bytes). The
+  fingerprint is computed from the OpenPGP packets (`primary_fingerprints`, version 4 keys, SHA-1 written in the file), so it
+  needs no `gpg`; anything it cannot read is refused. It is written to **every** `signed-by` keyring that a source for that
+  host names, **except a keyring a source for another host also names, or that `dpkg -S` says a package owns** (reported, left alone), dearmored unless the name ends `.asc`, `0644`, and **only inside `/usr/share/keyrings`, `/etc/apt/keyrings` or
+  `/etc/apt/trusted.gpg.d`** (`keyring_path_is_allowed`). Nothing else under `/etc/apt` is touched.
+- **Not on the list**: reported as "apt source X fails: <first error line>" and left alone, once per distinct message.
+- **Events**: each fix and each report is an `AptRepair` host event (`HostEventKind.AptRepair`, through the health-events
+  route, health group, never counted by the assessment), queued in `apt-repair-events.json` and sent at the next check-in, so a
+  repair made while the server was unreachable is not lost.
+- **Pinning**: a vendor that rotates its key makes the download fail the check, which is reported, until a pull request
+  updates the pinned fingerprint. That is the intent. HashiCorp's current key was created in Sep 2026.
+
+## Old kernels (`kernel_cleanup.rs`, IP-1340)
+
+Six devices booting a fixed kernel still showed three kernel KEVs each, from older kernels left installed. Two halves, both on
+Shane's "both" (22 Dec):
+
+- **The server counts only the running kernel.** The check-in sends `runningKernel` (`system_info::running_kernel`, the text of
+  `/proc/sys/kernel/osrelease`, which is `uname -r`; omitted when unreadable, which keeps the stored one). The server stores it on
+  `Host.RunningKernel` and `KernelPackages.IsInstalledNotRunning` drops a kernel package (source `linux`, `linux-hwe-*`,
+  `linux-oem-*`, `linux-signed*`, `linux-meta*`; binary `linux-image-*`, `linux-modules-*`, `linux-headers-*`) from the KEV
+  inventory when its version's ABI (`6.8.0-138` from `6.8.0-138.150~22.04.1`, or `6.8.0.138.150` for a meta package) differs from
+  the running ABI **only on a host where some installed kernel package's version carries the running ABI** (`IsHidden`): Debian's source `linux` is "6.1.119-1" against a running 6.1.0-28, so there nothing is hidden. An unknown running kernel, or a version it cannot read, counts as before.
+- **The device removes the rest.** After a successful `os_update::install` on an apt host, **only with no restart pending and only when
+  `server_answer()` is `Some(false)`** (a failed systemctl read is no purge), `kernel_cleanup::after_install` keeps three ABIs, whatever the flavour: the running one, the newest installed, and
+  the newest below the running one (the fallback); every other `linux-*` package whose name carries a different ABI is a candidate, so a dependant such as
+  `linux-modules-iwlwifi-<abi>` or `linux-objects-nvidia-*-<abi>` goes with its kernel. **Simulate first**: `apt-get -s purge <candidates>`, and only if
+  its `Remv`/`Purg` lines name nothing outside the candidates does `apt-get -y purge` run. A running kernel whose ABI cannot be
+  read keeps everything. A package with no `N.N.N-N` ABI in its name (`linux-image-generic`, a Raspberry Pi kernel) is never a
+  candidate. This is the one place the agent removes packages: `autoremove` is still never run.
 
 ## Wi-Fi (`wifi.rs`, 0.34)
 
@@ -414,3 +473,22 @@ everything else.
   hosts, or zenity/kdialog. The pure parts (finding installs, the commands chosen, the schedule, the words) are tested with
   fakes; `SIGTERM` saving the session, `--version` of a deleted binary, `flatpak info`'s `Version:` line and `systemd-run
   --user` are from documentation and must be checked on a real machine.
+
+
+## What needs a vulnerable package (IP-1341)
+
+A KEV or critical finding on a package such as `mozjs91` is often "cannot be removed", not "not patched": GNOME needs it.
+The check-in answer carries `explainPackages` (`RegisterHostResponse.explain_packages`, `CreateHostResult.ExplainPackages`): up to
+ten source packages with a finding on this host. After the package scan `package_dependants::collect` maps each to its installed
+binaries (`dpkg-query -W -f='${binary:Package} ${source:Package}\n'`) and asks `apt-cache rdepends --installed --no-recommends
+--no-suggests --no-enhances --no-conflicts --no-breaks --no-replaces <binary>` (only real dependencies, not packages that merely Break or Replace it) of each (at most 20 binaries a source), leaving out the package's own siblings (a `-dev` of the
+same source is part of it, not something that needs it). The answer, at most 50 names a source, is sent as `packageDependants` on
+the package report in the same check-in, and only when the package report itself is going out and the answer is not empty.
+
+**Bounded**: it runs inline in the check-in before the package report is posted, so every call goes through `upgrade::run_bounded` with a 10 s limit (the process tree is killed), and after 60 s in total it stops asking and sends what it has.
+
+Three things keep it safe. **Read-only**: nothing installs, removes or changes a package. **Fixed arguments**: every name that reaches
+a command line is first held to a Debian package name (`valid_package_name`: lower case, digits, `+ - .`, starts with a letter or digit,
+so never an option), whether the server sent it or dpkg did. **Debian family only**: the binary-to-source map is dpkg's, so any other
+distribution sends nothing, which the server reads as no information and never as "nothing depends on it". A failure logs a warning and
+the check-in goes on: this is explanation, not inventory.

@@ -523,6 +523,36 @@ pub fn feature_update_state_path() -> PathBuf {
     program_data_root().join("feature-update.json")
 }
 
+/// How many times the restart policy has restarted this PC for the same pending update, and whether it has stopped — see
+/// `os_update::LoopState`. Written by the service only.
+pub fn restart_loop_path() -> PathBuf {
+    program_data_root().join("restart-loop.json")
+}
+
+/// The last download failure of each Windows update, so a second 0x80240034 within three days is told from a first — see
+/// `os_update::retry_after_repeated_download_failure`. Written by the service only.
+pub fn download_failures_path() -> PathBuf {
+    program_data_root().join("download-failures.json")
+}
+
+/// Windows updates a restart was needed for, saved until the first check-in after the restart says whether any rolled back — see
+/// `os_update::PendingAfterRestart`. Written by the service only.
+pub fn pending_after_restart_path() -> PathBuf {
+    program_data_root().join("pending-after-restart.json")
+}
+
+/// How many times each Windows update has rolled back at restart — see `os_update::settle_pending_after_restart`. Written by
+/// the service only.
+pub fn rolled_back_updates_path() -> PathBuf {
+    program_data_root().join("rolled-back-updates.json")
+}
+
+/// `%SystemRoot%\Logs`, where CBS keeps `CBS\CBS.log` and `CbsPersist_*.log`.
+pub fn windows_logs_dir() -> PathBuf {
+    let root = std::env::var("SystemRoot").ok().filter(|root| !root.trim().is_empty()).unwrap_or_else(|| r"C:\Windows".into());
+    PathBuf::from(root).join("Logs")
+}
+
 /// A PC Windows Update offers no feature upgrade: what Windows' verdict said and what was done about it — see
 /// `feature_repair`. Written by the service only.
 pub fn feature_upgrade_repair_path() -> PathBuf {
@@ -551,6 +581,19 @@ pub fn server_run_restart_ordered_path() -> PathBuf {
 /// the service only, and read on removal and uninstall to put them back.
 pub fn windows_update_policy_path() -> PathBuf {
     program_data_root().join("windows-update-policy.json")
+}
+
+/// `{ turned_off_at }` while Kintsugi has Windows' reserved storage turned off for an update short of space — see
+/// `reserved_storage`. Written by the service only; read on removal to put it back (IP-1335).
+pub fn reserved_storage_path() -> PathBuf {
+    program_data_root().join("reserved-storage.json")
+}
+
+/// Exists while the component-store repair is short of space (`update_repair::mark_short_of_space`) until an install goes
+/// through (`clear_gave_up`): asks `reserved_storage` to keep reserved storage off. Not `repair-short-of-space`, which the
+/// disk clean-up deletes every run (IP-1335).
+pub fn reserved_storage_request_path() -> PathBuf {
+    program_data_root().join("reserved-storage-request")
 }
 
 /// The last Windows install the tray's update card tells people about (`update_notice::Record`), written by the service
@@ -674,6 +717,12 @@ pub fn security_install_flag_path() -> PathBuf {
     program_data_root().join("security-agent-install-enabled")
 }
 
+/// The log of Falcon's own uninstaller, run by `falcon_uninstall`. In the state directory, which only administrators and
+/// SYSTEM can write, because the uninstaller runs as SYSTEM and appends to whatever path it is given.
+pub fn falcon_uninstall_log_path() -> PathBuf {
+    program_data_root().join("falcon-uninstall.log")
+}
+
 /// Written when an install said a restart is needed to finish; [`crate::os_update::reboot_pending`] counts it until the
 /// host has restarted. Service only.
 pub fn restart_after_install_marker_path() -> PathBuf {
@@ -686,17 +735,15 @@ pub fn update_repair_state_path() -> PathBuf {
     program_data_root().join("update-repair.json")
 }
 
-/// When the update repair first found a PC on a metered connection for one update (`update_repair::MeteredSince`: the KB and
-/// the time, epoch seconds), so it can run on that line once it has waited `METERED_WAIT_SECS`. Removed when an install goes
-/// through. Written by the service only.
-pub fn repair_metered_since_path() -> PathBuf {
-    program_data_root().join("repair-metered-since.json")
-}
-
 /// Where `update_repair` keeps a standalone update package between downloading, checking and installing it. Inside the
 /// state directory so a standard user can read but not replace a file after it was checked.
 pub fn update_repair_dir() -> PathBuf {
     program_data_root().join("update-repair")
+}
+
+/// When Windows updates have been held by battery since, and when the person was last asked to plug in (`battery_notice`). Service only.
+pub fn battery_notice_state_path() -> PathBuf {
+    program_data_root().join("battery-notice.json")
 }
 
 /// When the disk clean-up last ran and the report of it the server has not taken yet (`disk_cleanup::State`). Service only.
@@ -820,6 +867,7 @@ mod tests {
             health_state_path(),
             self_update_restart_marker_path(),
             security_install_flag_path(),
+            falcon_uninstall_log_path(),
             restart_after_install_marker_path(),
         ] {
             assert!(path.starts_with(&root), "{} is not under {}", path.display(), root.display());

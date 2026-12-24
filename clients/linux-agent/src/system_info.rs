@@ -512,6 +512,14 @@ fn ensure_mentions_linux(pretty_name: &str) -> String {
     }
 }
 
+/// The running kernel's release, for `RegisterHostRequest.runningKernel` (IP-1340): what `uname -r` prints, read from
+/// `/proc/sys/kernel/osrelease`. `None` when it cannot be read or is not plain text, so the field is omitted.
+pub fn running_kernel() -> Option<String> {
+    let release = std::fs::read_to_string("/proc/sys/kernel/osrelease").ok()?;
+    let release = release.trim();
+    (!release.is_empty() && release.len() <= 128 && release.chars().all(|c| c.is_ascii_graphic())).then(|| release.to_string())
+}
+
 /// When the host last booted, RFC 3339 UTC, for `RegisterHostRequest.lastBootUtc` (IP-1131): `btime` in `/proc/stat`,
 /// the kernel's own boot time in epoch seconds. `None` when it cannot be read, so the field is omitted.
 pub fn last_boot_utc() -> Option<String> {

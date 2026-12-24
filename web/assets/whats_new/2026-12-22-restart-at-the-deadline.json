@@ -1,0 +1,20 @@
+{
+  "changes": [
+    {
+      "kind": "improved",
+      "text": "Regular restarts keep the Restart Policy settings, and with the next Windows agent a restart now happens at the deadline itself: the final warning and the countdown run in the minutes before it, instead of the countdown starting at the deadline."
+    },
+    {
+      "kind": "new",
+      "text": "A PC that is a week or more out of date now restarts within the hour of its updates finishing, with the next Windows agent: a notice, a 30-minute warning and a 5-minute countdown, and no snooze or extra time. The PC's reminder says why. Restart Policy shows the rule."
+    },
+    {
+      "kind": "improved",
+      "text": "The next Windows agent waits for Windows to finish installing before it restarts a PC, checks the restart really happened and tries another way if it did not, and restarts a staged feature upgrade on the same schedule."
+    },
+    {
+      "kind": "new",
+      "text": "A PC restarted three times in a day for the same update without installing it is no longer restarted again; it appears under Failed Updates. A feature upgrade that rolled back at its restart is reported there too."
+    }
+  ]
+}

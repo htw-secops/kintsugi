@@ -11,6 +11,7 @@ using Kintsugi.Application.Autonomy.Queries.GetMostExposedDevices;
 using Kintsugi.Application.Autonomy.Queries.GetSystemUpdateStatus;
 using Kintsugi.Application.UpgradePaths;
 using Kintsugi.Application.Autonomy.Queries.GetWindowsUpdateStatus;
+using Kintsugi.Application.Coverage;
 using Kintsugi.WebApi.Filters;
 
 namespace Kintsugi.WebApi.Controllers;
@@ -47,6 +48,14 @@ public class AdminAutonomyController : ControllerBase
         [FromQuery] string? month = null,
         CancellationToken cancellationToken = default) =>
         Ok(await _sender.Send(new GetAutonomyQuery(period, month), cancellationToken));
+
+    /// <summary>The Coverage panel (IP-1320): in CrowdStrike but not Kintsugi and the reverse, and three Snipe-IT gaps, each with its list.
+    /// A request of its own so a slow read never holds up the patching figures. Counts servers in the CrowdStrike two.</summary>
+    [HttpGet("coverage")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    [ProducesResponseType(typeof(CoverageDto), StatusCodes.Status200OK)]
+    public async Task<ActionResult<CoverageDto>> Coverage(CancellationToken cancellationToken = default) =>
+        Ok(await _sender.Send(new GetCoverageQuery(), cancellationToken));
 
     /// <summary>Devices with an exploited (KEV) CVE open, per day, and how many are overdue (over 48 hours since first detection). The
     /// series starts the day it was first recorded; nothing before it is invented.</summary>

@@ -13,6 +13,7 @@ import 'package:kintsugi_web/core/widgets/status_chip.dart';
 import 'package:kintsugi_web/data/models/autonomy_mapper.dart';
 import 'package:kintsugi_web/data/models/host_activity_mapper.dart';
 import 'package:kintsugi_web/domain/entities/autonomy.dart';
+import 'package:kintsugi_web/domain/entities/fleet_coverage.dart';
 import 'package:kintsugi_web/domain/entities/enums.dart';
 import 'package:kintsugi_web/domain/entities/host_activity.dart';
 import 'package:kintsugi_web/domain/entities/vulnerability.dart';
@@ -143,6 +144,9 @@ class _Repo implements AutonomyRepository {
   final asked = <(AutonomyPeriod, String?)>[];
   final patched = <(String, int, bool)>[];
   ApiException? patchError;
+
+  @override
+  Future<FleetCoverage> coverage() async => const FleetCoverage(crowdStrikeAvailable: false);
 
   @override
   Future<Autonomy> get(AutonomyPeriod period, {String? month}) async {

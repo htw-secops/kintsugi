@@ -2,6 +2,7 @@ using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using FluentValidation;
 using MediatR;
+using Microsoft.Extensions.Logging;
 using Kintsugi.Application.Common.Exceptions;
 using Kintsugi.Application.Common.Interfaces;
 using Kintsugi.Application.UpgradePaths;
@@ -182,13 +183,17 @@ public class NextSecurityAgentInstallCommandHandler : IRequestHandler<NextSecuri
     private readonly IUnitOfWork _unitOfWork;
     private readonly TimeProvider _time;
     private readonly IArtifactSigningService _signing;
+    private readonly IFalconSettingsRepository _falconSettings;
+    private readonly ILogger<NextSecurityAgentInstallCommandHandler> _logger;
 
     public NextSecurityAgentInstallCommandHandler(
         IHostRepository hosts, ISecurityAgentRepository agents, ISecurityAgentInstallRepository repository,
         IEnumerable<ISecurityAgentInstallProvider> providers, IUnitOfWork unitOfWork, TimeProvider time,
-        IArtifactSigningService signing)
+        IArtifactSigningService signing, IFalconSettingsRepository falconSettings, ILogger<NextSecurityAgentInstallCommandHandler> logger)
     {
         _signing = signing;
+        _falconSettings = falconSettings;
+        _logger = logger;
         _hosts = hosts;
         _agents = agents;
         _repository = repository;
@@ -203,7 +208,7 @@ public class NextSecurityAgentInstallCommandHandler : IRequestHandler<NextSecuri
         var host = await InstallHandlerSupport.HostAsync(_hosts, request.SerialNumber, cancellationToken);
         var now = _time.GetUtcNow();
         var policy = await _repository.GetPolicyAsync(cancellationToken);
-        if (policy is null || SecurityAgentInstallPlanner.WhyNot(host, policy, now) is not null)
+        if (policy is null)
         {
             return none;
         }
@@ -217,6 +222,13 @@ public class NextSecurityAgentInstallCommandHandler : IRequestHandler<NextSecuri
         var job = (await _repository.GetJobsForHostAsync(host.Id, cancellationToken))
             .FirstOrDefault(j => j.Status == SecurityInstallStatus.Queued && j.NotBeforeUtc <= now);
         if (job is null)
+        {
+            return none;
+        }
+
+        // The CrowdStrike repair route's reinstall ignores the kill switch and the pin, and only those (IP-1342).
+        var repairRoute = job.BypassReason is not null;
+        if (SecurityAgentInstallPlanner.WhyNot(host, policy, now, repairRoute) is not null)
         {
             return none;
         }
@@ -237,7 +249,7 @@ public class NextSecurityAgentInstallCommandHandler : IRequestHandler<NextSecuri
             return none;
         }
 
-        var version = policy.PinnedVersionFor(platform)!;
+        var version = repairRoute ? job.Version : policy.PinnedVersionFor(platform)!;
         InstallerOffer? offer;
         try
         {
@@ -245,9 +257,22 @@ public class NextSecurityAgentInstallCommandHandler : IRequestHandler<NextSecuri
             offer = await provider.FindInstallerAsync(
                 new InstallerQuery(platform, facts.Architecture, facts.DistroId, facts.DistroVersion, facts.PackageFormat, version), cancellationToken);
         }
-        catch (ExternalServiceException)
+        catch (ExternalServiceException ex)
         {
-            return none; // the vendor cannot be asked right now: fail closed, try again next cycle
+            // The vendor cannot be asked right now: fail closed and try again next cycle. The agent still hears "no job" (its
+            // contract does not change), but the words are kept where a person looks: on the job and on the Falcon settings.
+            var why = InstallHandlerSupport.Scrub(ex.Message) ?? "Falcon could not be asked.";
+            _logger.LogWarning("Security agent install job {JobId}: the vendor could not be asked: {Error}", job.Id, why);
+            job.NoteVendorError(why);
+            (await _falconSettings.GetAsync(cancellationToken))?.RecordConnectionError(why, now);
+            await _unitOfWork.SaveChangesAsync(cancellationToken);
+            return none;
+        }
+
+        if (offer is not null)
+        {
+            // The call worked (the client already cleared the settings' error); a stale job error goes too.
+            job.NoteVendorError("");
         }
 
         if (offer is null)
@@ -315,7 +340,7 @@ public class ClaimSecurityAgentInstallCommandHandler : IRequestHandler<ClaimSecu
 
         // The kill switch is checked here too: a job queued before it was thrown must not start.
         if (job.Status != SecurityInstallStatus.Queued || job.NotBeforeUtc > now
-            || policy is null || SecurityAgentInstallPlanner.WhyNot(host, policy, now) is not null)
+            || policy is null || SecurityAgentInstallPlanner.WhyNot(host, policy, now, job.BypassReason is not null) is not null)
         {
             return ClaimInstallDto.Wait;
         }
