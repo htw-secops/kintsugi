@@ -4332,7 +4332,7 @@ Compliance counts and "who to chase" lists hold only devices someone uses. Four 
 device plus the offline `dead-agent`, `unassigned-exposed` and `stock-ready` devices with an update waiting, so its history stays comparable
 (`AutonomyKpis.UnreachableWithUpdates`); retiring stock stays out.
 
-**Roman's review round (IP-1343).** Each cause's `DeviceDays` on the wire is `CountedDays` (retiring stock left out), so the Cost ring's slices
+**Cause device-days and a stale Snipe-IT snapshot (IP-1343).** Each cause's `DeviceDays` on the wire is `CountedDays` (retiring stock left out), so the Cost ring's slices
 add up to `TotalDeviceDays`. `FleetHygieneReader` ignores a Snipe-IT snapshot whose newest `PulledUtc` is older than
 `CrowdStrikeStatus.MaxViewAge` (26 hours, #499's rule for CrowdStrike's view): all hosts `Unknown` and counted, `SnipeAvailable` false, so a
 stopped sync cannot hide a re-issued PC.
