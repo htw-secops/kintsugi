@@ -35,6 +35,8 @@ import 'autonomy_most_exposed.dart';
 import 'autonomy_model.dart';
 import 'autonomy_pdf.dart';
 import 'autonomy_rings.dart';
+import 'autonomy_system_updates.dart';
+import 'autonomy_windows_updates.dart';
 import 'autonomy_report.dart';
 import 'device_health_row.dart';
 import 'device_search.dart';
@@ -58,7 +60,7 @@ class AutonomyScreen extends StatefulWidget {
 enum _Tab { overview, report }
 
 class _AutonomyScreenState extends State<AutonomyScreen> {
-  AutonomyPeriod _period = AutonomyPeriod.days30;
+  AutonomyPeriod _period = AutonomyPeriod.days7;
   String? _month;
   Autonomy? _data;
   String? _error;
@@ -85,6 +87,11 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
   Timer? _kevPoll;
   Timer? _kevExpiry;
   bool _readingKev = false;
+  WindowsUpdateStatus? _windowsUpdates;
+
+  /// The Mac and Linux cards, like the Windows one: null until read, and left null if they cannot be.
+  SystemUpdateStatus? _macUpdates;
+  SystemUpdateStatus? _linuxUpdates;
   int? _assessed;
   int? _notAssessed;
 
@@ -120,6 +127,7 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
         assessed: _assessed,
         notAssessed: _notAssessed,
         exposedApps: _exposedApps,
+        updates: _reportUpdates,
       );
 
   @override
@@ -128,6 +136,8 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
     // Once: the CVEs do not depend on the period, and this read carries every match row.
     _loadCves();
     _loadKev();
+    _loadWindowsUpdates();
+    _loadSystemUpdates();
     _kevPoll = Timer.periodic(const Duration(minutes: 1), (_) => _loadKev());
     _loadMappingReview();
     _loadReportData();
@@ -169,6 +179,39 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
       }
     } finally {
       _readingKev = false;
+    }
+  }
+
+  Future<void> _loadWindowsUpdates() async {
+    // Registered or not, like the mapping review: a test that pumps this page alone gets no card.
+    if (!locator.isRegistered<GetWindowsUpdateStatus>()) return;
+    try {
+      final status = await locator<GetWindowsUpdateStatus>()();
+      if (mounted) setState(() => _windowsUpdates = status);
+    } on ApiException {
+      if (mounted) setState(() => _windowsUpdates = null);
+    }
+  }
+
+  ReportUpdates get _reportUpdates => ReportUpdates(windows: _windowsUpdates, mac: _macUpdates, linux: _linuxUpdates);
+
+  Future<void> _loadSystemUpdates() async {
+    if (!locator.isRegistered<GetSystemUpdateStatus>()) return;
+    Future<SystemUpdateStatus?> read(String system) async {
+      try {
+        return await locator<GetSystemUpdateStatus>()(system);
+      } on ApiException {
+        return null;
+      }
+    }
+
+    final mac = await read('macos');
+    final linux = await read('linux');
+    if (mounted) {
+      setState(() {
+        _macUpdates = mac;
+        _linuxUpdates = linux;
+      });
     }
   }
 
@@ -366,7 +409,16 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
           ],
           actions: [
             SecondaryButton(key: const Key('eol-report'), label: 'OS support', onPressed: () => showEndOfLifeReport(context)),
-            SecondaryButton(label: 'Reload', onPressed: _loading ? null : _load),
+            SecondaryButton(
+              label: 'Reload',
+              onPressed: _loading
+                  ? null
+                  : () {
+                      _load();
+                      _loadWindowsUpdates();
+                      _loadSystemUpdates();
+                    },
+            ),
           ],
         ),
         if (_error != null) ...[AlertBox.error(_error!), const SizedBox(height: 12)],
@@ -395,6 +447,9 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
   List<Widget> _overview(Autonomy data) => [
         _Tiles(data: data, onAnchor: _goTo),
         const SizedBox(height: 16),
+        if (_windowsUpdates != null) ...[WindowsUpdatesCard(status: _windowsUpdates!), const SizedBox(height: 16)],
+        if (_macUpdates != null && !_macUpdates!.isEmpty) ...[SystemUpdatesCard(status: _macUpdates!), const SizedBox(height: 16)],
+        if (_linuxUpdates != null && !_linuxUpdates!.isEmpty) ...[SystemUpdatesCard(status: _linuxUpdates!), const SizedBox(height: 16)],
         // IP-1320: loads itself, so a slow Snipe-IT or CrowdStrike read never holds up the figures above.
         if (locator.isRegistered<GetFleetCoverage>()) ...[
           const CoveragePanel(),
@@ -519,6 +574,9 @@ class _AutonomyScreenState extends State<AutonomyScreen> {
                 if (internal) option('How to be faster', _options.faster, (v) => _options = _options.copyWith(faster: v)),
                 option('Trends', _options.trends, (v) => _options = _options.copyWith(trends: v)),
                 option('Patches over time', _options.chart, (v) => _options = _options.copyWith(chart: v)),
+                option('Windows updates', _options.windows, (v) => _options = _options.copyWith(windows: v)),
+                option('macOS updates', _options.mac, (v) => _options = _options.copyWith(mac: v)),
+                option('Linux updates', _options.linux, (v) => _options = _options.copyWith(linux: v)),
                 PrimaryButton(label: 'Download PDF', busy: _saving, onPressed: () => _download(data)),
               ],
             ),

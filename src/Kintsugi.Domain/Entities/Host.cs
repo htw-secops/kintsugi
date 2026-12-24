@@ -27,6 +27,11 @@ public class Host : BaseEntity
     /// macOS) found a pending OS update at last check-in. Null when never reported.</summary>
     public bool? OperatingSystemUpdateAvailable { get; private set; }
 
+    /// <summary>When the server first saw <see cref="OperatingSystemUpdateAvailable"/> turn true, kept while it stays true
+    /// and cleared when it turns false. It is what the macOS and Linux "behind" grace counts from. Null when no update is
+    /// pending, or when the host was already pending before this was recorded (it then starts at its next check-in).</summary>
+    public DateTimeOffset? OperatingSystemUpdateAvailableSinceUtc { get; private set; }
+
     /// <summary>The OS version that check found available, when known. Null if no update is
     /// available, or the reporting agent couldn't determine a version for it.</summary>
     public string? OperatingSystemLatestVersion { get; private set; }
@@ -377,7 +382,7 @@ public class Host : BaseEntity
         SerialNumber = serialNumber;
         OperatingSystem = operatingSystem;
         IpAddress = ipAddress;
-        OperatingSystemUpdateAvailable = operatingSystemUpdateAvailable;
+        NoteUpdateAvailable(operatingSystemUpdateAvailable);
         OperatingSystemLatestVersion = operatingSystemLatestVersion;
         AgentVersion = agentVersion;
         OperatingSystemId = operatingSystemId;
@@ -471,6 +476,20 @@ public class Host : BaseEntity
             : HostStatus.Offline;
     }
 
+    /// <summary>Sets the pending-update flag and keeps its start time: the first true stamps it, later trues leave it, false clears it.</summary>
+    private void NoteUpdateAvailable(bool? available)
+    {
+        OperatingSystemUpdateAvailable = available;
+        if (available == true)
+        {
+            OperatingSystemUpdateAvailableSinceUtc ??= DateTimeOffset.UtcNow;
+        }
+        else if (available == false)
+        {
+            OperatingSystemUpdateAvailableSinceUtc = null;
+        }
+    }
+
     public void Reregister(
         string hostname,
         string? operatingSystem,
@@ -511,7 +530,7 @@ public class Host : BaseEntity
         // as-is; an explicit false (checked, nothing pending) still overwrites a stale true.
         if (operatingSystemUpdateAvailable is not null)
         {
-            OperatingSystemUpdateAvailable = operatingSystemUpdateAvailable;
+            NoteUpdateAvailable(operatingSystemUpdateAvailable);
         }
 
         if (operatingSystemLatestVersion is not null)
@@ -870,7 +889,7 @@ public class Host : BaseEntity
     /// </summary>
     public void RecordOperatingSystemPatched()
     {
-        OperatingSystemUpdateAvailable = false;
+        NoteUpdateAvailable(false);
         OperatingSystemLatestVersion = null;
         RecordHeartbeat(HostStatus.Online);
     }

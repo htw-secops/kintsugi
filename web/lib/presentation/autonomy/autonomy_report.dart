@@ -60,6 +60,9 @@ class ReportOptions {
     this.faster = true,
     this.trends = true,
     this.chart = true,
+    this.windows = false,
+    this.mac = false,
+    this.linux = false,
     this.exposure = false,
     this.exposureCves = false,
     this.ownership = false,
@@ -92,6 +95,10 @@ class ReportOptions {
   final bool trends;
   final bool chart;
 
+  /// The operating system updates table, one row per system ticked. A system whose card could not be read has no row.
+  final bool windows;
+  final bool mac;
+  final bool linux;
   /// The three sections added for a customer's questionnaire. All start off, and so does the detail inside each: a
   /// section that lists CVEs, names people or lists operating systems is something a person chooses to hand over.
   final bool exposure;
@@ -123,6 +130,9 @@ class ReportOptions {
     bool? ownershipDetail,
     bool? osSupport,
     bool? osSupportRows,
+    bool? windows,
+    bool? mac,
+    bool? linux,
     String? commentary,
   }) =>
       ReportOptions(
@@ -140,6 +150,9 @@ class ReportOptions {
         faster: faster ?? this.faster,
         trends: trends ?? this.trends,
         chart: chart ?? this.chart,
+        windows: windows ?? this.windows,
+        mac: mac ?? this.mac,
+        linux: linux ?? this.linux,
         exposure: exposure ?? this.exposure,
         exposureCves: exposureCves ?? this.exposureCves,
         ownership: ownership ?? this.ownership,
@@ -269,6 +282,40 @@ class ReportDocument {
 
 /// Turns the Autonomy data into the general report: why patching is slow and what to do about it, with
 /// no list of devices. Pure, so it is tested without a screen or a browser.
+/// The Windows, Mac and Linux cards as they stood when the report was made. A null one is left out of the report.
+class ReportUpdates {
+  const ReportUpdates({this.windows, this.mac, this.linux});
+
+  final WindowsUpdateStatus? windows;
+  final SystemUpdateStatus? mac;
+  final SystemUpdateStatus? linux;
+}
+
+String _percent(int part, int whole) => whole == 0 ? '0%' : '${(part * 100 / whole).round()}%';
+
+/// One row per ticked system, same columns for each, so the systems can be read side by side.
+List<List<String>> _updateRows(ReportOptions options, ReportUpdates updates) {
+  final rows = <List<String>>[];
+  final w = updates.windows;
+  if (options.windows && w != null) {
+    rows.add([
+      'Windows', '${w.onlinePcs}', '${w.current} (${_percent(w.current, w.onlinePcs)})', '${w.dueSoon}', '${w.behind + w.oldBuild}',
+      '${w.restartPending}', '${w.updateFailed}', '${w.cannotTell}', '${w.updatedLast24Hours}', '${w.offlineBehind}',
+    ]);
+  }
+
+  for (final (on, s) in [(options.mac, updates.mac), (options.linux, updates.linux)]) {
+    if (on && s != null) {
+      rows.add([
+        s.system, '${s.onlineDevices}', '${s.current} (${_percent(s.current, s.onlineDevices)})', '${s.dueSoon}', '${s.behind}',
+        '${s.restartPending}', '${s.updateFailed}', '${s.cannotTell}', '${s.updatedLast24Hours}', '${s.offlineBehind}',
+      ]);
+    }
+  }
+
+  return rows;
+}
+
 ReportDocument buildAutonomyReport(
   Autonomy data,
   ReportOptions options,
@@ -279,6 +326,7 @@ ReportDocument buildAutonomyReport(
   int? assessed,
   int? notAssessed,
   List<ExposedApplication>? exposedApps,
+  ReportUpdates updates = const ReportUpdates(),
 }) {
   final internal = options.audience == ReportAudience.internal;
   final period = data.period == AutonomyPeriod.month && data.month != null ? monthLabel(data.month!) : data.period.label;
@@ -414,6 +462,22 @@ ReportDocument buildAutonomyReport(
                 'give the person a loaner, copy off what is only on it, and raise a warranty claim.',
       ),
       const ReportText(deviceHealthRule, muted: true),
+    ]));
+  }
+
+  final updateRows = _updateRows(options, updates);
+  if (updateRows.isNotEmpty) {
+    sections.add(ReportSection('Operating system updates, right now', [
+      ReportTable(
+        const ['System', 'Online', 'Current', 'Due soon', 'Behind', 'Restart pending', 'Update failed', 'Cannot tell', 'Updated in 24 hours', 'Offline and behind'],
+        updateRows,
+      ),
+      ReportText(
+        'Online devices only, except the last two columns. Servers are left out. On Windows, Behind includes PCs on a build '
+        'Microsoft no longer services and Due soon is inside ${updates.windows?.graceDays ?? 14} days of the newest update. On macOS and Linux, Due soon is an update '
+        'waiting less than ${updates.mac?.graceHours ?? updates.linux?.graceHours ?? 24} hours and Behind is one waiting longer.',
+        muted: true,
+      ),
     ]));
   }
 

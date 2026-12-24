@@ -292,6 +292,11 @@ abstract interface class AutonomyRepository {
   /// The outstanding exploited CVEs, their ages and a zero-by estimate.
   Future<ExposureReport> exposureReport();
 
+  Future<WindowsUpdateStatus> windowsUpdates();
+
+  /// The same card for the Macs (`macos`) or the Linux machines (`linux`).
+  Future<SystemUpdateStatus> systemUpdates(String system);
+
   /// Sets who is accountable for an exploited CVE, the day it should be fixed by and what protects devices until then.
   Future<void> setCveTreatment(String cveId, {required String owner, DateTime? targetDate, String? interimControl});
 

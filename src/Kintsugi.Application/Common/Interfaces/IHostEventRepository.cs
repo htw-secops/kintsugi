@@ -1,4 +1,5 @@
 using Kintsugi.Domain.Entities;
+using Kintsugi.Domain.Enums;
 
 namespace Kintsugi.Application.Common.Interfaces;
 
@@ -20,6 +21,10 @@ public interface IHostEventRepository
     /// <summary>Every host's events since <paramref name="sinceUtc"/>, newest first, at most
     /// <paramref name="take"/>.</summary>
     Task<IReadOnlyList<HostEvent>> GetEventsSinceAsync(DateTimeOffset sinceUtc, int take, CancellationToken cancellationToken);
+
+    /// <summary>The hosts with at least one event of <paramref name="kind"/> since <paramref name="sinceUtc"/>.
+    /// Asked by kind so a busy fleet's other events cannot crowd the answer out.</summary>
+    Task<IReadOnlySet<Guid>> GetHostIdsWithEventSinceAsync(HostEventKind kind, DateTimeOffset sinceUtc, CancellationToken cancellationToken);
 
     /// <summary>Every host's unexpected shutdowns and hardware errors since <paramref name="sinceUtc"/>, for
     /// the health assessment.</summary>

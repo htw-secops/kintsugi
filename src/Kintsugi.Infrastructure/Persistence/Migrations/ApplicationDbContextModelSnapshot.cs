@@ -1855,6 +1855,9 @@ namespace Kintsugi.Infrastructure.Persistence.Migrations
                     b.Property<bool?>("OperatingSystemUpdateAvailable")
                         .HasColumnType("boolean");
 
+                    b.Property<DateTimeOffset?>("OperatingSystemUpdateAvailableSinceUtc")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("OperatingSystemVersionId")
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)");
