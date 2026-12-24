@@ -194,6 +194,22 @@ struct State {
     /// feature-update.json written before it still loads.
     #[serde(default)]
     shutdown_drops: u32,
+    /// The upgrade staged and waiting for the restart that finishes it ([`decide_rollback`]). Defaulted, so a file written
+    /// before it still loads.
+    #[serde(default)]
+    staged: Option<Staged>,
+}
+
+/// An upgrade that staged (it was reported patched with a restart required), kept until a boot shows whether it took.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Staged {
+    /// The release it stages, `"26H2"`.
+    release: String,
+    /// What the PC ran before: `DisplayVersion` (`"25H2"`) and the build with its revision (`"26200.9974"`).
+    from_display_version: String,
+    from_build: String,
+    /// When it staged (epoch seconds): a boot later than this is the restart that was to finish it.
+    at: u64,
 }
 
 impl State {
@@ -233,14 +249,116 @@ pub fn lift_retry_pause() -> bool {
     true
 }
 
-/// This PC's own feature release, from `DisplayVersion` ("25H2"), which Windows 10 21H2 and every Windows 11 carry.
-pub(crate) fn current_release() -> Option<Release> {
+/// This PC's `DisplayVersion` ("25H2"), which Windows 10 21H2 and every Windows 11 carry.
+fn display_version() -> Option<String> {
     use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY};
     let key = winreg::RegKey::predef(HKEY_LOCAL_MACHINE)
         .open_subkey_with_flags(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", KEY_READ | KEY_WOW64_64KEY)
         .ok()?;
-    let display: String = key.get_value("DisplayVersion").ok()?;
-    parse_release(&display)
+    key.get_value("DisplayVersion").ok()
+}
+
+/// This PC's own feature release, from `DisplayVersion` ("25H2").
+pub(crate) fn current_release() -> Option<Release> {
+    parse_release(&display_version()?)
+}
+
+/// What a boot after an upgrade staged shows.
+#[derive(Debug, PartialEq, Eq)]
+enum Rollback {
+    /// Nothing staged.
+    NoRecord,
+    /// No boot since it staged, or a restart is still pending: look again at the next tick.
+    Waiting,
+    /// `DisplayVersion` is the staged release: it took. Clear the record.
+    Succeeded,
+    /// Booted, nothing pending, and still on the release it started from: it rolled back.
+    RolledBack,
+    /// Booted into a release that is neither: not this upgrade's to judge. Clear the record.
+    Other,
+}
+
+/// Judges a staged upgrade, pure: the record, when the PC last booted, its `DisplayVersion` and whether a restart is still
+/// pending. A success is recognised even while another restart is pending, a rollback only once nothing is.
+fn decide_rollback(staged: Option<&Staged>, booted_at: u64, display_version: Option<&str>, restart_pending: bool) -> Rollback {
+    let Some(staged) = staged else { return Rollback::NoRecord };
+    let Some(display) = display_version else { return Rollback::Waiting };
+    if booted_at <= staged.at {
+        return Rollback::Waiting;
+    }
+    if display.trim().eq_ignore_ascii_case(&staged.release) {
+        Rollback::Succeeded
+    } else if restart_pending {
+        Rollback::Waiting
+    } else if display.trim().eq_ignore_ascii_case(&staged.from_display_version) {
+        Rollback::RolledBack
+    } else {
+        Rollback::Other
+    }
+}
+
+/// When this PC last booted (epoch seconds).
+fn booted_at(now: u64) -> u64 {
+    // SAFETY: GetTickCount64 takes no arguments and cannot fail.
+    let uptime_secs = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() } / 1000;
+    now.saturating_sub(uptime_secs)
+}
+
+/// The rollback text filed on Failed Updates.
+fn rollback_text(staged: &Staged, build_now: &str) -> String {
+    format!(
+        "The Windows {} upgrade was staged on {} but Windows came back on {build_now} after the restart: it rolled back.",
+        staged.release,
+        date_of(staged.at)
+    )
+}
+
+/// `YYYY-MM-DD` (UTC) of epoch seconds.
+fn date_of(epoch_secs: u64) -> String {
+    let z = (epoch_secs / 86_400) as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+/// At each hourly tick: a staged upgrade that a boot has since shown rolled back is filed through [`record_failure`] (so the
+/// three-day wait applies) on Failed Updates, once, and the record cleared; one that took is cleared quietly.
+fn check_staged(context: &Context) {
+    if running() {
+        return;
+    }
+    let mut state = State::load();
+    if state.staged.is_none() {
+        return;
+    }
+    let now = now_epoch();
+    let display = display_version();
+    match decide_rollback(state.staged.as_ref(), booted_at(now), display.as_deref(), os_update::reboot_pending()) {
+        Rollback::NoRecord | Rollback::Waiting => {}
+        Rollback::Succeeded | Rollback::Other => {
+            state.staged = None;
+            state.save();
+        }
+        Rollback::RolledBack => {
+            let staged = state.staged.take().expect("a record was judged");
+            let build_now = crate::system_info::operating_system_build().unwrap_or_else(|| display.unwrap_or_default());
+            let err = anyhow::anyhow!("{}", rollback_text(&staged, &build_now));
+            // The shutdown check is skipped: this is a failure that ran, which a later restart does not excuse.
+            if matches!(record_failure(&mut state, &err, || false, now), Failure::Real { .. }) {
+                logging::error(&format!("{err:#}"));
+                if context.has_identity {
+                    os_update::report_failed_unchecked(context.client, context.config, context.serial_number, &err);
+                }
+            }
+            state.save();
+        }
+    }
 }
 
 /// What the service knows at the hourly check-in, handed to [`tick`] and [`report`].
@@ -357,6 +475,8 @@ fn summarise(inputs: &Inputs, decision: &Decision, held: Option<String>) -> Opti
 /// Starts a feature upgrade on its own thread when [`decide`] and the host's power, disk and network all allow it. Run
 /// after each hourly check-in; cheap when the target is blank or reached.
 pub fn tick(context: Context) {
+    // An upgrade that staged and whose restart has happened: did it take, or roll back?
+    check_staged(&context);
     // An in-place upgrade from Kintsugi's ISO that failed or rolled back goes to Failed Updates under `Windows`, like any
     // failed Windows update. Taken whatever the target now says, so it is never lost.
     if let Some(failure) = context.has_identity.then(crate::repair_install::take_upgrade_failure).flatten() {
@@ -430,6 +550,15 @@ pub fn tick(context: Context) {
         match installed {
             Ok(outcome) => {
                 state.installed();
+                if outcome.reboot_required {
+                    // Kept until a boot shows whether the restart finished it ([`check_staged`]).
+                    state.staged = release_in_title(&title).zip(display_version()).map(|((year, half), from_display_version)| Staged {
+                        release: format!("{year:02}H{half}"),
+                        from_display_version,
+                        from_build: crate::system_info::operating_system_build().unwrap_or_default(),
+                        at: now_epoch(),
+                    });
+                }
                 logging::info(&format!("the Windows feature upgrade to {title} is installed; a restart finishes it"));
                 os_update::report_patched(&client, &config, &serial_number, outcome.reboot_required);
             }
@@ -727,7 +856,7 @@ mod tests {
         assert_eq!(record_failure(&mut state, &failed, || true, now), Failure::Dropped);
         assert_eq!((state.shutdown_drops, state.last_failed), (2, None), "no wait yet");
         assert_eq!(record_failure(&mut state, &failed, || true, now), Failure::Real { under_shutdown: true });
-        assert_eq!(state, State { last_failed: Some(now), shutdown_drops: 0 }, "waits, and the count starts again");
+        assert_eq!(state, State { last_failed: Some(now), shutdown_drops: 0, staged: None }, "waits, and the count starts again");
         assert_eq!(SHUTDOWN_DROPS_BEFORE_REPORT, 3);
     }
 
@@ -749,7 +878,7 @@ mod tests {
     #[test]
     fn a_state_file_from_before_the_count_still_loads() {
         let old: State = serde_json::from_str(r#"{"last_failed":1765328400}"#).unwrap();
-        assert_eq!(old, State { last_failed: Some(1_765_328_400), shutdown_drops: 0 });
+        assert_eq!(old, State { last_failed: Some(1_765_328_400), shutdown_drops: 0, staged: None });
         assert_eq!(serde_json::from_str::<State>("{}").unwrap(), State::default());
     }
 
@@ -810,5 +939,53 @@ mod tests {
         let report = summary(Inputs { upgrade: Some((UPGRADE_26H2.into(), long)), ..due() }, None).unwrap();
         assert_eq!(report.title.unwrap().chars().count(), MAX_TITLE_LENGTH);
         assert_eq!(summary(Inputs { target: Some((25, 1)), current: Some((24, 2)), ..due() }, None).unwrap().target, "25H1");
+    }
+
+    fn staged() -> Staged {
+        Staged { release: "26H2".into(), from_display_version: "25H2".into(), from_build: "26200.9974".into(), at: 1_000 }
+    }
+
+    #[test]
+    fn a_staged_upgrade_that_took_is_cleared_and_one_that_rolled_back_is_found() {
+        let staged = staged();
+        // Booted after it staged, no restart pending.
+        assert_eq!(decide_rollback(Some(&staged), 2_000, Some("26H2"), false), Rollback::Succeeded);
+        assert_eq!(decide_rollback(Some(&staged), 2_000, Some("25H2"), false), Rollback::RolledBack);
+        assert_eq!(decide_rollback(Some(&staged), 2_000, Some("26h2 "), false), Rollback::Succeeded, "spelling and spaces");
+        assert_eq!(decide_rollback(Some(&staged), 2_000, Some("24H2"), false), Rollback::Other);
+    }
+
+    #[test]
+    fn a_staged_upgrade_waits_for_a_boot_and_for_a_pending_restart_to_finish() {
+        let staged = staged();
+        assert_eq!(decide_rollback(Some(&staged), 900, Some("25H2"), false), Rollback::Waiting, "no boot since it staged");
+        assert_eq!(decide_rollback(Some(&staged), 1_000, Some("25H2"), false), Rollback::Waiting, "booted before, or as, it staged");
+        assert_eq!(decide_rollback(Some(&staged), 2_000, Some("25H2"), true), Rollback::Waiting, "restart still pending");
+        assert_eq!(decide_rollback(Some(&staged), 2_000, None, false), Rollback::Waiting, "DisplayVersion unreadable");
+        assert_eq!(decide_rollback(Some(&staged), 2_000, Some("26H2"), true), Rollback::Succeeded, "it took, whatever else is pending");
+        assert_eq!(decide_rollback(None, 2_000, Some("25H2"), false), Rollback::NoRecord);
+    }
+
+    #[test]
+    fn a_rollback_is_filed_through_the_three_day_wait_with_the_dated_text() {
+        let staged = Staged { at: 1_800_000_000, ..staged() };
+        assert_eq!(
+            rollback_text(&staged, "26200.9974"),
+            "The Windows 26H2 upgrade was staged on 2027-01-15 but Windows came back on 26200.9974 after the restart: it rolled back."
+        );
+        let mut state = State { staged: Some(staged), ..State::default() };
+        let err = anyhow::anyhow!("rolled back");
+        assert_eq!(record_failure(&mut state, &err, || false, 5_000), Failure::Real { under_shutdown: false });
+        assert_eq!(state.last_failed, Some(5_000), "the three-day wait starts");
+    }
+
+    #[test]
+    fn the_staged_record_is_saved_with_the_state_and_an_older_file_still_loads() {
+        let state = State { staged: Some(staged()), ..State::default() };
+        let text = serde_json::to_string(&state).unwrap();
+        assert_eq!(serde_json::from_str::<State>(&text).unwrap(), state);
+        assert_eq!(serde_json::from_str::<State>(r#"{"last_failed":5,"shutdown_drops":1}"#).unwrap().staged, None);
+        assert_eq!(date_of(0), "1970-01-01");
+        assert_eq!(date_of(951_782_400), "2000-02-29");
     }
 }

@@ -619,10 +619,57 @@ the next tick. Every value is held
 to the server's own limits one by one and falls back alone, so an unreadable quiet-hours window cannot stop the rest of
 the policy applying. Three treatments: **standard**; **exempt** (no prompts, no restarts); and **advance-notice** for
 departments such as developers and IT, whose long-running work a surprise restart can undo: every reminder names the exact
-time of the restart in the device's own clock ("Fri 5 Dec at 02:00", the deadline and then the countdown), one **heads-up**
+time of the restart in the device's own clock ("Fri 5 Dec at 02:00", the deadline: the restart is at the deadline itself), one **heads-up**
 goes out `advanceNoticeHours` before the deadline whether or not the reminders are snoozed, the department may have a
 deadline of its own, and **it is never restarted silently before that time**, so the announced time is the time. The
 warning, the countdown and the forced restart at the deadline are as for everyone.
+
+**The restart is at the deadline, and the warning and countdown run before it** (IP-1331). `deadline_hours` after the
+restart became necessary is the restart; the final warning appears `final_warning_minutes` before it and the countdown that
+cannot be dismissed runs for its last `countdown_minutes` (`restart_policy.rs`, `step`; `restart_time` is the deadline).
+Before, the countdown started at the deadline and the restart came after it, so 1 hour / 30 / 5 meant 65 minutes; now it is
+one hour in total: the notice at once, the final warning at 30 minutes, the countdown at 55, the restart at 60 (Windows'
+own 60-second `shutdown.exe` notice then follows the order). A final warning shorter than the countdown has no phase of its
+own. The "I'm busy" extension is refused once the countdown has started; the call grace is checked when the countdown would
+start and moves the restart by its length. An agent older than this change keeps the old timing until it updates.
+
+**A PC a week or more out of date has the urgent schedule** (IP-1331 part G). The server sets `urgent` on the policy it sends (a
+Windows client whose running build is behind a baseline row Microsoft released 7 or more days ago, or is no longer serviced; the
+treatment is standard; see `RestartUrgency` in `src/CLAUDE.md`), and the other fields stay the regular values. While it is set:
+`RestartState::urgent_since` is the first time the agent saw it for the cycle (cleared when the cycle ends or `urgent` goes false),
+the restart is `max(required_at, urgent_since)` plus 60 minutes or the regular deadline, **whichever is earlier** (urgency never
+delays a restart), with a final warning at 30 and the countdown at the last 5 minutes (fixed constants, `RestartPolicy::schedule`).
+The notice comes at once when urgency starts, even mid-cycle (a regular cycle that turns urgent three hours in gets its full hour
+from then, never an immediate restart); there is **no snooze, no "I'm busy" extension and no call hold** (a snooze taken earlier is
+ignored); the quiet attempt (idle in quiet hours) still restarts sooner; the servicing hold, the confirmation and the loop guard
+apply unchanged. The reminder says "This PC is more than a week behind on updates. It will restart on <time>." and offers only
+Restart now. An older server never sends the flag, and an older agent ignores it.
+
+**Around every restart the policy orders** (`restart_watch::carry_out`, IP-1331), in this order:
+- **Windows' own servicing holds it** (`windows_servicing_busy`): a running `TiWorker.exe`, `TrustedInstaller.exe`,
+  `dism.exe`, `DismHost.exe`, `SetupHost.exe` or `setupprep.exe`, or a process list that cannot be read, means "held, Windows
+  is still installing (<name>)", logged at most every ten minutes, and a held tick orders nothing. After two hours of it
+  without a break inside one open cycle (`Saved::windows_busy_since`) the policy restarts anyway and says so once, because a
+  hung TiWorker must not block the restart that usually clears it. This is separate from `servicing_under_way`, which is
+  Kintsugi's own install. It holds only the policy's own restarts (quiet, forced, uptime), never a person's Restart now.
+- **The restart is confirmed** (`confirm_order`). At the first tick two minutes or more after an order the agent asks the
+  System log for event 1074 since the order (`os_update::restart_logged_since`: `wevtutil.exe` from System32, fixed
+  arguments, a timestamp the agent formats). **No event** means `shutdown /r` returned success and nothing happened (it
+  did, on one PC on 21 Dec), so the restart is ordered once more through `os_update::restart_fallback` (PowerShell
+  `Win32ShutdownTracker`, 60 seconds, restart and force, the same fixed message). Once per order. A failed query orders
+  nothing more, and an event that is there with the PC still up means somebody ran `shutdown /a`, which is allowed: the
+  ten-minute repeat applies as before.
+- **It never loops** (`os_update::restart`'s `Origin`, `restart-loop.json`). A `Policy` restart made while Windows has a
+  restart pending counts against the running build (`OperatingSystemVersionId`, "26200.9974"): the same build within 24
+  hours of the first adds one, anything else starts again at 1, and when the count is already 3 the restart is refused
+  ("held: restarted 3 times for the same pending update and Windows is still on <build>"), logged at most every ten minutes.
+  The hold is filed once as a failed Windows update (`os_update::report_loop_hold`, from the check-in, under `Windows`) saying
+  what is pending. It ends when the running build changes (checked at service start and each tick) or when Patch now for
+  `Windows` is collected. **A person's Restart now (`Origin::Person`, through `queue::restart_now_decision`) is never counted or
+  refused**, and nor is a restart with nothing pending (the uptime restart); a server patch run's own restart is `Person` on purpose (servers are excluded from the policy, and the run has its own one-restart-per-need guard), though no person asked.
+  **An order counts only when the PC has booted since the last counted one** (`last_counted_at` against the boot time), so the
+  policy's ten-minute repeat orders on a PC that stayed up (somebody ran `shutdown /a`, or the restart did not happen) are one
+  restart, never three.
 
 **A PC up too long needs a restart too** (0.84.0). The server's `maxUptimeDays` (Settings > Restart Policy, "Days without a
 restart"; 0, the default, is off, at most 90) makes a host up that many days count as needing a restart even when Windows asks
@@ -995,8 +1042,12 @@ the Upgrades category, because in one batch a feature upgrade took a security up
   Windows runs, never in maintenance mode or on Windows Server, and never without an identity. Then, because they cost a
   PowerShell run, mains power and `update_repair::repair_blocked` (disk, battery, the ladder's own rules).
 - **Finished by a restart it does not order.** Staged and reported as patched with a restart required
-  (`os_update::report_patched`); the restart policy restarts the PC when it is switched on, like any update that needs one.
-  A failure is reported under `Windows` like any failed Windows update and waits three days (`feature-update.json`).
+  (`os_update::report_patched`); the restart policy restarts the PC when it is switched on, like any update that needs one, on its normal schedule.
+  The staging is kept (`feature-update.json`, `staged`: release, the `DisplayVersion` and build it left, when), and the next
+  tick after a boot later than that checks it (`decide_rollback`): `DisplayVersion` is the release, it took, and the record is
+  cleared; no restart pending and still on the old `DisplayVersion`, it **rolled back**, and that is filed through the same
+  failure path as any failed try (so the three-day wait applies) with "The Windows <release> upgrade was staged on <date> but
+  Windows came back on <build> after the restart: it rolled back."; a restart still pending waits. A failure is reported under `Windows` like any failed Windows update and waits three days (`feature-update.json`).
 - **Patch now lifts the three-day wait, and nothing else** (IP-1177). The service's `forced_patch_runs`, which both the
   tray's poll and the unattended one go through, sees the run named `Windows` (Patch now for the host), clears
   `last_failed` (`feature_update::lift_retry_pause`) and sets `feature_update_now`; `run_loop` then runs the ordinary

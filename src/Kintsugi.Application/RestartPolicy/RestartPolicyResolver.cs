@@ -17,7 +17,7 @@ public static class RestartPolicyResolver
     public const string RolloutPrompts = "prompts";
     public const string RolloutEnforce = "enforce";
 
-    public static HostRestartPolicyDto For(string? department, RestartPolicySettings settings, IReadOnlyList<RestartDepartmentRule> rules)
+    public static HostRestartPolicyDto For(string? department, RestartPolicySettings settings, IReadOnlyList<RestartDepartmentRule> rules, bool urgent = false)
     {
         var name = department?.Trim();
         var rule = string.IsNullOrEmpty(name) ? null : rules.FirstOrDefault(r => string.Equals(r.Department, name, StringComparison.OrdinalIgnoreCase));
@@ -46,6 +46,9 @@ public static class RestartPolicyResolver
                 _ => RolloutOff,
             },
             deadlineHours,
-            settings.MaxUptimeDays);
+            settings.MaxUptimeDays,
+            // Only the standard treatment: an exempt or advance-notice department keeps its rule. Every other field stays the regular
+            // value, so an agent that predates this reads the regular schedule and ignores the flag.
+            urgent && rule?.Treatment is not (RestartTreatment.AdvanceNotice or RestartTreatment.Exempt));
     }
 }

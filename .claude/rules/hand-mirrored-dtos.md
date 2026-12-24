@@ -22,6 +22,10 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
 - **`HostRestartPolicyDto.maxUptimeDays`** (0 is off, at most `RestartPolicySettings.MaxMaxUptimeDays`, 90) is mirrored by
   `restart_config::ServerRestartPolicy.max_uptime_days` (`Option`, absent is off) and held to the same ceiling by
   `days_up_past_limit`, where anything past it is off. The admin UI reads and writes `maxUptimeDays` in `restart_policy_mapper.dart`.
+- **`HostRestartPolicyDto.urgent`** (last, defaulted false; set only for a standard-treatment PC a week or more out of date,
+  `RestartUrgency`) is mirrored by `ServerRestartPolicy.urgent` (`#[serde(default)]`, read by `to_policy` only for the standard
+  treatment). Every other field keeps the regular value, so an agent without it keeps the regular schedule. The admin UI does not
+  read it.
 - **`HostRestartPolicyDto.deadlineHours` and `deadlineDays` are both sent**, mirrored by `ServerRestartPolicy.deadline_hours`
   (`Option`, read first) and `deadline_days` (required by every agent before 0.78.0, so removing it from the DTO breaks their
   check-in parse). The admin UI and the update command carry hours only (`deadlineHours`).

@@ -3097,6 +3097,19 @@ whether a call or presentation holds a restart back once. The values and their l
 `AdminSettingsController` (`[RequireAdminSession]`, outside nginx's agent regex), which saves the policy and replaces
 its department rules in one request. The agent can read none of it and write nothing.
 
+**The restart happens at the deadline itself** (the next Windows agent): the final warning and the countdown run in the
+minutes before it, instead of the countdown starting at the deadline. With a 1-hour deadline, a 30-minute warning and a
+5-minute countdown a PC restarts one hour after its updates finish; an older agent keeps the old timing (65 minutes).
+
+**A PC a week or more out of date is urgent** (`RestartUrgency.IsUrgent`, beside `WindowsPatchCompliance`, which supplies the baseline
+row through `BehindSince`, so Patch Health and this agree). A Windows client is urgent when its running build has a baseline row, its
+UBR is below `MinUbr` and Microsoft released that row 7 or more days ago, or when its build is no longer serviced
+(`UNSUPPORTED_OS`). Not a server, a non-Windows host, a host with no revision, or a serviced build with no row. The check-in sets
+`HostRestartPolicyDto.Urgent` (last, defaulted) only when the treatment is Standard; every other field keeps the **regular** values, so an
+agent older than this change ignores the flag and keeps the regular schedule (no version gate needed). The urgent schedule lives in
+the Windows agent (`clients/windows-agent/CLAUDE.md`): one hour from when urgency is first seen, a 30-minute warning, a 5-minute
+countdown, no snooze, extension or call hold. Linux and macOS do not follow it.
+
 **`MaxUptimeDays` makes a PC up too long need a restart** (0, the default and the migration's value, is off; at most 90).
 It is set apart from the numbers (`SetMaxUptimeDays`, like `SetRollout`), because it decides what starts a restart rather
 than how one goes, and is off until set because on the day it is switched on most of the fleet is already past a week. It

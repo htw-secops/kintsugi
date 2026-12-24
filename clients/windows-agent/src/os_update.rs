@@ -1573,7 +1573,27 @@ pub const OS_FAILURE_APPLICATION_NAME: &str = "Windows";
 /// and the message has no parameters, so nothing a request carries can change what runs. Whoever is
 /// at the machine can still run `shutdown /a` to abort it, as with any Windows restart notice; this
 /// is a warning, not a lock.
-pub fn restart(delay_seconds: u64) -> Result<()> {
+pub fn restart(delay_seconds: u64, origin: Origin) -> Result<()> {
+    let loop_path = crate::config::restart_loop_path();
+    let mut loop_state = LoopState::load(&loop_path);
+    if origin == Origin::Policy {
+        // Before anything runs: a PC that has been restarted three times for the same pending update is not restarted a
+        // fourth. An unreadable build never blocks (nothing to compare), and nothing counts without a restart pending.
+        let build = crate::system_info::operating_system_build();
+        let pending = build.is_some() && reboot_pending();
+        if let Some(build) = build.as_deref().filter(|_| pending) {
+            if let Err(message) = loop_state.count_restart(build, origin, true, crate::schedule::now_epoch() as i64, boot_epoch()) {
+                loop_state.report_message.get_or_insert_with(|| {
+                    format!(
+                        "Kintsugi restarted this PC {LOOP_MAX_RESTARTS} times in 24 hours for the same pending update and it is still on {build}. Restart pending because: {}. Kintsugi has stopped restarting it until the build changes or somebody presses Patch now.",
+                        restart_state(false).because.unwrap_or_else(|| "Windows asked for a restart".to_string())
+                    )
+                });
+                loop_state.save(&loop_path);
+                return Err(anyhow::Error::new(RestartHeld(message)));
+            }
+        }
+    }
     // The last line, whatever the caller decided: `/t 0` closes every open application at once with
     // no chance to save, so nothing below the minimum reaches shutdown.exe.
     if !crate::queue::restart_delay_in_bounds(delay_seconds) {
@@ -1596,7 +1616,7 @@ pub fn restart(delay_seconds: u64) -> Result<()> {
             &delay_seconds.to_string(),
             "/c",
             // Not "to finish installing updates": the restart policy also restarts a host for having been up too long.
-            "Kintsugi is restarting this computer. Please save your work.",
+            RESTART_MESSAGE,
         ])
         .output()
         .with_context(|| format!("could not run {}", shutdown.display()))?;
@@ -1611,7 +1631,215 @@ pub fn restart(delay_seconds: u64) -> Result<()> {
     }
 
     RESTART_DUE_AT.store(crate::schedule::now_epoch() + delay_seconds, std::sync::atomic::Ordering::SeqCst);
+    // Counted only once Windows took the order, so a `shutdown.exe` that failed is not a restart that changed nothing.
+    if origin == Origin::Policy {
+        loop_state.save(&loop_path);
+    }
     Ok(())
+}
+
+/// The fixed text of every restart this agent orders, which is what the user sees in Windows' own notice.
+const RESTART_MESSAGE: &str = "Kintsugi is restarting this computer. Please save your work.";
+
+/// Orders a restart a second way, for a PC where [`restart`]'s `shutdown.exe /r` returned success and nothing happened
+/// (the restart policy found no System event 1074 after the order: [`restart_logged_since`]). `Win32ShutdownTracker`
+/// with a 60-second timeout, flags 6 (restart and force), the same reason code and the same fixed message. Run by
+/// `restart_watch` only, once per order, after the policy's own countdown, so the 60 seconds are the only extra wait.
+/// A fixed script from System32 by full path with no parameters from outside.
+pub fn restart_fallback() -> Result<()> {
+    let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+    let powershell = std::path::Path::new(&system_root).join("System32").join("WindowsPowerShell").join("v1.0").join("powershell.exe");
+    let script = format!(
+        "Invoke-CimMethod -ClassName Win32_OperatingSystem -MethodName Win32ShutdownTracker -Arguments @{{ Timeout = [uint32]60; Comment = '{RESTART_MESSAGE}'; ReasonCode = [uint32]0x80020011; Flags = [int]6 }} | Out-Null"
+    );
+    let output = Command::new(&powershell)
+        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &script])
+        .output()
+        .with_context(|| format!("could not run {}", powershell.display()))?;
+    if !output.status.success() {
+        anyhow::bail!("the fallback restart exited with {}: {}", output.status, String::from_utf8_lossy(&output.stderr).trim());
+    }
+    RESTART_DUE_AT.store(crate::schedule::now_epoch() + 60, std::sync::atomic::Ordering::SeqCst);
+    Ok(())
+}
+
+/// Whether Windows logged a System event 1074 (a restart or shutdown was started) at or after `epoch_secs`. `Ok(false)` is
+/// the answer "no event": the restart that was ordered did not start. `wevtutil.exe` from System32 by full path with
+/// fixed arguments; the timestamp is the only variable part and is formatted here from a number.
+pub fn restart_logged_since(epoch_secs: i64) -> Result<bool> {
+    let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+    let wevtutil = std::path::Path::new(&system_root).join("System32").join("wevtutil.exe");
+    let output = Command::new(&wevtutil)
+        .args(["qe", "System", &event_1074_query(epoch_secs), "/c:1", "/rd:true", "/f:text"])
+        .output()
+        .with_context(|| format!("could not run {}", wevtutil.display()))?;
+    if !output.status.success() {
+        anyhow::bail!("wevtutil exited with {}: {}", output.status, String::from_utf8_lossy(&output.stderr).trim());
+    }
+    Ok(!String::from_utf8_lossy(&output.stdout).trim().is_empty())
+}
+
+/// The `/q:` argument of [`restart_logged_since`]: event 1074 at or after the UTC instant `epoch_secs`.
+fn event_1074_query(epoch_secs: i64) -> String {
+    format!("/q:*[System[(EventID=1074) and TimeCreated[@SystemTime>='{}']]]", utc_iso8601(epoch_secs))
+}
+
+/// Unix seconds as `YYYY-MM-DDTHH:MM:SS.000Z` (proleptic Gregorian, UTC), the form the event log's `@SystemTime` compares.
+fn utc_iso8601(epoch_secs: i64) -> String {
+    let days = epoch_secs.div_euclid(86_400);
+    let secs = epoch_secs.rem_euclid(86_400);
+    // Civil-from-days (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { year + 1 } else { year };
+    format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.000Z", secs / 3_600, secs % 3_600 / 60, secs % 60)
+}
+
+/// Who asked for a restart. Only the restart policy's own restarts are counted by the loop guard and only they are ever
+/// refused by it: a person's Restart now, or an administrator's, is never held back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// `restart_watch`'s quiet, forced and uptime restarts, and a forced run's restart (`queue::restart_decision`).
+    Policy,
+    /// Somebody asked: the cards' Restart now (`queue::restart_now_decision`), or a server patch run's own restart.
+    Person,
+}
+
+/// A restart the loop guard refused: carried as the error's source so a caller can log it quietly.
+#[derive(Debug)]
+pub struct RestartHeld(pub String);
+
+impl std::fmt::Display for RestartHeld {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for RestartHeld {}
+
+/// Restarts for one pending update that change nothing, before the policy stops: the third is allowed, the fourth refused.
+pub const LOOP_MAX_RESTARTS: u32 = 3;
+/// The window a count lasts for, from its first restart.
+const LOOP_WINDOW_SECS: i64 = 24 * 60 * 60;
+
+/// What `restart-loop.json` keeps: the build the policy has been restarting for, how many times, since when, and whether it
+/// has stopped (and told the server).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LoopState {
+    pub build: String,
+    pub count: u32,
+    pub first_at: i64,
+    pub held_since: Option<i64>,
+    pub reported: bool,
+    /// When the last counted order was made. The next order counts only if the PC has booted since: a repeat order on a PC
+    /// that never restarted (somebody ran `shutdown /a`, or the restart did not happen) is not a restart that changed nothing.
+    #[serde(default)]
+    pub last_counted_at: i64,
+    /// The text of the failure to file once ([`report_loop_hold`]); set when the hold starts.
+    #[serde(default)]
+    pub report_message: Option<String>,
+}
+
+impl LoopState {
+    fn load(path: &Path) -> Self {
+        std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+    }
+
+    fn save(&self, path: &Path) {
+        if let Err(err) = serde_json::to_string(self).map_err(anyhow::Error::from).and_then(|text| std::fs::write(path, text).map_err(Into::into)) {
+            crate::logging::warn(&format!("could not save the restart loop guard's state: {err:#}"));
+        }
+    }
+
+    /// The loop guard's rule, pure. Counts a restart ordered for `build` and says whether it may go ahead. Only a
+    /// [`Origin::Policy`] restart with a restart pending counts or is refused. Same build and inside the 24 hours of
+    /// `first_at`: one more; anything else starts again at 1. When the count is already [`LOOP_MAX_RESTARTS`] for this
+    /// build inside the window the restart is refused (`Err`) and `held_since` is set. The caller saves the state only
+    /// when the restart then really started, so a refused or failed order leaves the count as it was. **An order counts
+    /// only when the PC has booted since the last counted one** (`booted_at` is when it last booted): the policy repeats an
+    /// order every ten minutes on a PC that is still up, and those repeats are one restart that has not happened yet, not
+    /// three that changed nothing. They are neither counted nor refused.
+    pub fn count_restart(&mut self, build: &str, origin: Origin, pending: bool, now: i64, booted_at: i64) -> std::result::Result<(), String> {
+        if origin != Origin::Policy || !pending {
+            return Ok(());
+        }
+        let inside = self.build == build && now - self.first_at < LOOP_WINDOW_SECS && self.count > 0;
+        if !inside {
+            *self = LoopState { build: build.to_string(), count: 1, first_at: now, last_counted_at: now, ..LoopState::default() };
+            return Ok(());
+        }
+        if booted_at <= self.last_counted_at {
+            return Ok(());
+        }
+        if self.count >= LOOP_MAX_RESTARTS {
+            self.held_since.get_or_insert(now);
+            return Err(format!("held: restarted {LOOP_MAX_RESTARTS} times for the same pending update and Windows is still on {build}"));
+        }
+        self.count += 1;
+        self.last_counted_at = now;
+        Ok(())
+    }
+
+    /// The hold ends when the running build is not the one counted: the update went in, or something else changed it.
+    /// Whether anything was cleared.
+    pub fn clear_if_build_changed(&mut self, running_build: &str) -> bool {
+        if self.build.is_empty() || self.build == running_build {
+            return false;
+        }
+        *self = LoopState::default();
+        true
+    }
+}
+
+/// When this PC last booted (epoch seconds), from the tick count, which a restart resets.
+fn boot_epoch() -> i64 {
+    // SAFETY: GetTickCount64 takes no arguments and cannot fail.
+    let uptime_secs = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() } / 1000;
+    crate::schedule::now_epoch() as i64 - uptime_secs as i64
+}
+
+/// Clears the loop guard when the running build is not the one it counted. Called at service start and by each restart-watch
+/// tick; a cheap read when the file is absent.
+pub fn clear_loop_hold_if_build_changed() {
+    let path = crate::config::restart_loop_path();
+    if !path.exists() {
+        return;
+    }
+    let Some(build) = crate::system_info::operating_system_build() else { return };
+    let mut state = LoopState::load(&path);
+    if state.clear_if_build_changed(&build) {
+        crate::logging::info(&format!("restart policy: Windows is on {build} now, so the restart loop guard starts again"));
+        state.save(&path);
+    }
+}
+
+/// An administrator's Patch now for Windows (the forced run named `Windows`) lifts the hold, and the count with it.
+pub fn clear_loop_hold() {
+    let path = crate::config::restart_loop_path();
+    if path.exists() {
+        let _ = std::fs::remove_file(&path);
+        crate::logging::info("an administrator's Patch now cleared the restart loop guard");
+    }
+}
+
+/// Files the loop guard's hold on Failed Updates, once: a failed Windows update under [`OS_FAILURE_APPLICATION_NAME`]. Run
+/// by the service at the check-in, where the identity is (the restart watch has none). Best effort.
+pub fn report_loop_hold(client: &reqwest::blocking::Client, config: &Config, serial_number: &str) {
+    let path = crate::config::restart_loop_path();
+    let mut state = LoopState::load(&path);
+    let (Some(_), false, Some(message)) = (state.held_since, state.reported, state.report_message.clone()) else { return };
+    // Marked first: a report that is not accepted is not retried every hour for a PC that cannot be reached.
+    state.reported = true;
+    state.save(&path);
+    crate::logging::warn(&message);
+    report_failed_unchecked(client, config, serial_number, &anyhow::anyhow!(message));
 }
 
 /// Aborts a restart that is counting down (`shutdown /a`). A fixed command with no input, from System32 by full path.
@@ -2348,5 +2576,132 @@ mod tests {
     #[test]
     fn truncate_to_char_boundary_leaves_a_short_value_alone() {
         assert_eq!(truncate_to_char_boundary("KB5012345", MAX_LATEST_VERSION_LENGTH), "KB5012345");
+    }
+
+    const LOOP_T0: i64 = 1_800_000_000;
+    const HOUR: i64 = 3_600;
+
+    /// An order with a boot a minute before it, i.e. one after the previous order's restart really happened.
+    fn counted(state: &mut LoopState, build: &str, now: i64) -> std::result::Result<(), String> {
+        state.count_restart(build, Origin::Policy, true, now, now - 60)
+    }
+
+    #[test]
+    fn the_third_restart_for_one_update_is_allowed_and_the_fourth_is_refused() {
+        let mut state = LoopState::default();
+        for (n, hours) in [0, 2, 4].into_iter().enumerate() {
+            assert_eq!(counted(&mut state, "26200.9974", LOOP_T0 + hours * HOUR), Ok(()), "restart {}", n + 1);
+            assert_eq!(state.count, n as u32 + 1);
+        }
+        let refused = counted(&mut state, "26200.9974", LOOP_T0 + 6 * HOUR).unwrap_err();
+        assert_eq!(refused, "held: restarted 3 times for the same pending update and Windows is still on 26200.9974");
+        assert_eq!(state.held_since, Some(LOOP_T0 + 6 * HOUR));
+        assert_eq!(state.count, 3, "a refused restart is not counted");
+        // Still refused later, and the hold keeps its first time.
+        assert!(counted(&mut state, "26200.9974", LOOP_T0 + 8 * HOUR).is_err());
+        assert_eq!(state.held_since, Some(LOOP_T0 + 6 * HOUR));
+    }
+
+    #[test]
+    fn repeat_orders_on_a_pc_that_never_booted_count_once_and_are_never_refused() {
+        let build = "26200.9974";
+        let mut state = LoopState::default();
+        let boot = LOOP_T0 - HOUR; // booted long before the first order: nothing restarted since
+        // The first order, then the policy's repeat every ten minutes after somebody ran `shutdown /a`.
+        for minutes in [0, 10, 20, 30, 40, 50] {
+            assert_eq!(state.count_restart(build, Origin::Policy, true, LOOP_T0 + minutes * 60, boot), Ok(()), "order at +{minutes} min");
+        }
+        assert_eq!((state.count, state.held_since), (1, None), "three or more orders with no boot between them count once");
+
+        // Even after the guard is full, a repeat of the third order is not a fourth restart.
+        let mut full = LoopState { build: build.into(), count: 3, first_at: LOOP_T0, last_counted_at: LOOP_T0 + HOUR, ..LoopState::default() };
+        assert_eq!(full.count_restart(build, Origin::Policy, true, LOOP_T0 + HOUR + 600, LOOP_T0 + HOUR - 600), Ok(()));
+        assert_eq!((full.count, full.held_since), (3, None));
+    }
+
+    #[test]
+    fn the_fourth_order_is_refused_after_three_real_boots() {
+        let build = "26200.9974";
+        let mut state = LoopState::default();
+        // Order, boot, order, boot, order, boot, order.
+        assert_eq!(state.count_restart(build, Origin::Policy, true, LOOP_T0, LOOP_T0 - HOUR), Ok(()));
+        assert_eq!(state.count_restart(build, Origin::Policy, true, LOOP_T0 + 2 * HOUR, LOOP_T0 + HOUR), Ok(()));
+        assert_eq!(state.count_restart(build, Origin::Policy, true, LOOP_T0 + 4 * HOUR, LOOP_T0 + 3 * HOUR), Ok(()));
+        assert_eq!(state.count, 3);
+        let refused = state.count_restart(build, Origin::Policy, true, LOOP_T0 + 6 * HOUR, LOOP_T0 + 5 * HOUR).unwrap_err();
+        assert!(refused.starts_with("held: restarted 3 times"), "{refused}");
+        assert_eq!(state.held_since, Some(LOOP_T0 + 6 * HOUR));
+    }
+
+    #[test]
+    fn a_new_build_or_a_new_day_starts_the_count_again() {
+        let mut state = LoopState::default();
+        for hours in [0, 1, 2] {
+            counted(&mut state, "26200.9974", LOOP_T0 + hours * HOUR).unwrap();
+        }
+        assert!(counted(&mut state, "26200.9974", LOOP_T0 + 3 * HOUR).is_err());
+
+        // The build changed: the update went in.
+        assert_eq!(counted(&mut state, "26200.9980", LOOP_T0 + 4 * HOUR), Ok(()));
+        assert_eq!((state.build.as_str(), state.count, state.first_at, state.held_since, state.reported), ("26200.9980", 1, LOOP_T0 + 4 * HOUR, None, false));
+
+        // 24 hours after the first restart of the count, the same build starts again at 1.
+        let mut state = LoopState::default();
+        for hours in [0, 1, 2] {
+            counted(&mut state, "26200.9974", LOOP_T0 + hours * HOUR).unwrap();
+        }
+        assert_eq!(counted(&mut state, "26200.9974", LOOP_T0 + 24 * HOUR), Ok(()));
+        assert_eq!((state.count, state.first_at), (1, LOOP_T0 + 24 * HOUR));
+        assert_eq!(counted(&mut state, "26200.9974", LOOP_T0 + 24 * HOUR + 120), Ok(()));
+        assert_eq!(state.count, 2);
+    }
+
+    #[test]
+    fn a_person_is_never_counted_or_refused_and_nor_is_a_restart_with_nothing_pending() {
+        let mut held = LoopState { build: "26200.9974".into(), count: 3, first_at: LOOP_T0, ..LoopState::default() };
+        let before = held.clone();
+        assert_eq!(held.count_restart("26200.9974", Origin::Person, true, LOOP_T0 + HOUR, LOOP_T0 + HOUR - 60), Ok(()), "Restart now is never refused");
+        assert_eq!(held, before, "and never counted");
+        assert_eq!(held.count_restart("26200.9974", Origin::Policy, false, LOOP_T0 + HOUR, LOOP_T0 + HOUR - 60), Ok(()), "an uptime restart with nothing pending is not the loop");
+        assert_eq!(held, before);
+
+        let mut fresh = LoopState::default();
+        fresh.count_restart("26200.9974", Origin::Person, true, LOOP_T0, LOOP_T0 - 60).unwrap();
+        fresh.count_restart("26200.9974", Origin::Policy, false, LOOP_T0, LOOP_T0 - 60).unwrap();
+        assert_eq!(fresh, LoopState::default());
+    }
+
+    #[test]
+    fn the_hold_clears_only_when_the_running_build_is_not_the_counted_one() {
+        let mut state = LoopState { build: "26200.9974".into(), count: 3, first_at: LOOP_T0, held_since: Some(LOOP_T0), reported: true, last_counted_at: LOOP_T0, report_message: Some("x".into()) };
+        assert!(!state.clear_if_build_changed("26200.9974"));
+        assert_eq!(state.count, 3);
+        assert!(state.clear_if_build_changed("26200.9980"));
+        assert_eq!(state, LoopState::default());
+        assert!(!state.clear_if_build_changed("26200.9980"), "nothing counted, nothing to clear");
+    }
+
+    #[test]
+    fn the_loop_state_survives_being_saved_and_a_file_without_the_message_still_loads() {
+        let dir = std::env::temp_dir().join(format!("kintsugi-restart-loop-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("restart-loop.json");
+        let state = LoopState { build: "26200.9974".into(), count: 2, first_at: LOOP_T0, held_since: None, reported: false, last_counted_at: LOOP_T0, report_message: None };
+        state.save(&path);
+        assert_eq!(LoopState::load(&path), state);
+        std::fs::write(&path, r#"{"build":"26200.9974","count":1,"first_at":5,"held_since":null,"reported":false}"#).unwrap();
+        assert_eq!(LoopState::load(&path).count, 1);
+        std::fs::write(&path, "not json").unwrap();
+        assert_eq!(LoopState::load(&path), LoopState::default());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_event_log_query_names_event_1074_and_a_utc_time_the_agent_formats() {
+        assert_eq!(utc_iso8601(0), "1970-01-01T00:00:00.000Z");
+        assert_eq!(utc_iso8601(951_782_400), "2000-02-29T00:00:00.000Z", "a leap day");
+        assert_eq!(utc_iso8601(1_800_000_000), "2027-01-15T08:00:00.000Z");
+        assert_eq!(utc_iso8601(1_800_003_661), "2027-01-15T09:01:01.000Z");
+        assert_eq!(event_1074_query(1_800_000_000), "/q:*[System[(EventID=1074) and TimeCreated[@SystemTime>='2027-01-15T08:00:00.000Z']]]");
     }
 }

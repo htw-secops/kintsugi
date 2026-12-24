@@ -143,7 +143,9 @@ public class CreateHostCommandHandler : IRequestHandler<CreateHostCommand, Creat
         }
 
         var settings = await _restartPolicy.GetSettingsAsync(cancellationToken) ?? RestartPolicySettings.Defaults();
-        return RestartPolicyResolver.For(host.Department, settings, await _restartPolicy.GetRulesAsync(cancellationToken));
+        var now = DateTimeOffset.UtcNow;
+        var urgent = RestartUrgency.IsUrgent(host.OperatingSystem, host.OperatingSystemVersionId, host.Role == HostRole.Server, await _baselines.GetAllAsync(cancellationToken), now);
+        return RestartPolicyResolver.For(host.Department, settings, await _restartPolicy.GetRulesAsync(cancellationToken), urgent);
     }
 
     /// <summary>

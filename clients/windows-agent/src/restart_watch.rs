@@ -221,7 +221,42 @@ pub struct Saved {
     /// Whether "the prompts are off" has been logged for this cycle, so it is said once and not every tick.
     #[serde(default)]
     pub logged_prompts_off: bool,
+    /// When Windows' own servicing (TiWorker and the like) was first seen running by an order this cycle, without a break
+    /// ([`windows_servicing_verdict`]). Cleared when Windows is idle at an order and when the cycle ends.
+    #[serde(default)]
+    pub windows_busy_since: Option<i64>,
+    /// Whether "Windows has been busy for 2 hours; restarting anyway" has been logged for this run of busy readings.
+    #[serde(default)]
+    pub windows_busy_cap_logged: bool,
+    /// When "held, Windows is still installing" was last logged: at most every [`HELD_LOG_REPEAT_SECS`].
+    #[serde(default)]
+    pub last_held_log_at: Option<i64>,
+    /// When a restart refused by the loop guard was last logged: at most every [`HELD_LOG_REPEAT_SECS`].
+    #[serde(default)]
+    pub last_refused_log_at: Option<i64>,
+    /// The restart last ordered and not yet confirmed ([`confirm_order`]).
+    #[serde(default)]
+    pub order_check: Option<OrderCheck>,
 }
+
+/// A restart the policy ordered, kept until Windows' event log has been asked whether it started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrderCheck {
+    pub ordered_at: i64,
+    /// The event log has been asked (or could not be): once per order.
+    pub checked: bool,
+    pub fell_back: bool,
+}
+
+/// The restart policy's own restart waits this long at most for Windows' servicing to finish: a hung `TiWorker.exe` must
+/// not block the restart that usually clears it.
+const WINDOWS_BUSY_CAP_SECS: i64 = 2 * 60 * 60;
+/// A repeated hold or refusal is logged this often at most.
+const HELD_LOG_REPEAT_SECS: i64 = 10 * 60;
+/// How long after an order Windows is given to log event 1074 before it is asked.
+const CONFIRM_AFTER_SECS: i64 = 120;
+/// Image names of Windows' own servicing: while any runs, the policy does not restart.
+const SERVICING_PROCESSES: [&str; 6] = ["TiWorker.exe", "TrustedInstaller.exe", "dism.exe", "DismHost.exe", "SetupHost.exe", "setupprep.exe"];
 
 impl Saved {
     fn load(path: &std::path::Path) -> Self {
@@ -407,6 +442,8 @@ pub fn advance(policy: &RestartPolicy, saved: &mut Saved, snapshot: &Snapshot) -
                 saved.last_notice_at = None;
                 saved.last_tick_at = None;
                 saved.logged_prompts_off = false;
+                saved.windows_busy_since = None;
+                saved.windows_busy_cap_logged = false;
             }
         }
         return log;
@@ -461,7 +498,7 @@ pub fn advance(policy: &RestartPolicy, saved: &mut Saved, snapshot: &Snapshot) -
         Action::FinalWarning { .. } | Action::Countdown { .. } => {}
         Action::ForceRestart => {
             if snapshot.enforce && snapshot.prompts_on {
-                let countdown = i64::from(policy.countdown_minutes) * 60;
+                let countdown = policy.schedule(state).2;
                 match saved.warned_since {
                     Some(since) if now - since >= countdown => {}
                     other => {
@@ -542,6 +579,10 @@ pub fn advance(policy: &RestartPolicy, saved: &mut Saved, snapshot: &Snapshot) -
 /// What a plain Windows message says for a host whose tray is not running. The warnings are the same ones, in words.
 fn notice_text(view: &PromptView, now: i64) -> String {
     match view {
+        PromptView::Notify { restart_at: Some(restart_at), urgent: true, .. } => format!(
+            "This PC is more than a week behind on updates. It will restart on {}. Please save your work.",
+            restart_prompt::format_local(*restart_at)
+        ),
         PromptView::Notify { restart_at: Some(restart_at), up_days: Some(days), .. } => format!(
             "This computer has not restarted in {days} days, and it will restart on {}. If you are deploying software or running a long job, plan around that time, or restart it yourself before then.",
             restart_prompt::format_local(*restart_at)
@@ -707,7 +748,7 @@ fn restart_now() -> String {
         return "Windows updates are still installing, so your computer is not restarting yet. Please restart in a few minutes, once they have finished.".to_string();
     }
     match queue::restart_now_decision(&presence::logged_on_sessions()) {
-        RestartDecision::RestartIn(seconds) => match os_update::restart(seconds) {
+        RestartDecision::RestartIn(seconds) => match os_update::restart(seconds, os_update::Origin::Person) {
             Ok(()) => format!("Your computer will restart in {}. Save your work.", restart_prompt::minutes_phrase((seconds as i64 / 60).max(1))),
             Err(err) => {
                 logging::warn(&format!("could not start the restart the person asked for: {err:#}"));
@@ -891,6 +932,96 @@ fn snapshot() -> Snapshot {
     }
 }
 
+/// The first of [`SERVICING_PROCESSES`] in a process listing (image paths, any case), by name; a listing that failed counts
+/// as busy. Pure over the listing, so it is tested.
+fn servicing_in(listing: anyhow::Result<Vec<String>>) -> Option<String> {
+    match listing {
+        Err(_) => Some("the process list could not be read".to_string()),
+        Ok(images) => images.iter().find_map(|image| {
+            let name = image.rsplit(['\\', '/']).next().unwrap_or(image);
+            SERVICING_PROCESSES.iter().find(|busy| busy.eq_ignore_ascii_case(name)).map(|busy| (*busy).to_string())
+        }),
+    }
+}
+
+/// Windows' own servicing: the file name of the first running `TiWorker.exe`, `TrustedInstaller.exe`, `dism.exe`,
+/// `DismHost.exe`, `SetupHost.exe` or `setupprep.exe`. Different from [`servicing_under_way`], which is Kintsugi's own
+/// install: this is whatever Windows itself is doing, which a restart would cut short.
+fn windows_servicing_busy() -> Option<String> {
+    servicing_in(crate::running_apps::running_processes().map(|processes| processes.into_iter().map(|(_, image)| image).collect()))
+}
+
+/// What a restart the policy is about to order does about Windows' own servicing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Servicing {
+    /// Windows is idle, or has been busy under the cap: go.
+    Go,
+    /// Windows is still installing (this process): wait for the next tick.
+    Hold(String),
+    /// Windows has been busy for [`WINDOWS_BUSY_CAP_SECS`] without a break: restart anyway.
+    GoAnyway,
+}
+
+/// The rule, pure: the busy process (if any), when the run of busy readings began (if one did) and now, to the verdict and
+/// the new "busy since". Idle clears the run; the first busy reading starts it; two hours of it ends the wait.
+fn windows_servicing_verdict(busy: Option<String>, busy_since: Option<i64>, now: i64) -> (Servicing, Option<i64>) {
+    let Some(name) = busy else { return (Servicing::Go, None) };
+    let since = busy_since.unwrap_or(now);
+    if now - since >= WINDOWS_BUSY_CAP_SECS {
+        (Servicing::GoAnyway, Some(since))
+    } else {
+        (Servicing::Hold(name), Some(since))
+    }
+}
+
+/// Whether to order the restart a second way: at least [`CONFIRM_AFTER_SECS`] after the order, Windows' event log says
+/// **no** restart was logged since, and this order has not already fallen back. An unknown answer (the query failed) never
+/// forces one. Pure.
+fn should_fall_back(ordered_at: i64, now: i64, logged: Option<bool>, already_fell_back: bool) -> bool {
+    !already_fell_back && now - ordered_at >= CONFIRM_AFTER_SECS && logged == Some(false)
+}
+
+/// Asks, once per order and no sooner than [`CONFIRM_AFTER_SECS`] after it, whether Windows logged event 1074 since the
+/// order, and if it did not orders the restart another way. `may_act` is "enforcement is still on and a restart is still
+/// needed": without it the record is dropped. Returns the lines to log. The query and the fallback are passed in, so this is tested.
+fn confirm_order(
+    saved: &mut Saved,
+    now: i64,
+    may_act: bool,
+    query: impl FnOnce(i64) -> anyhow::Result<bool>,
+    fallback: impl FnOnce() -> anyhow::Result<()>,
+) -> Vec<String> {
+    let mut log = Vec::new();
+    let Some(mut check) = saved.order_check else { return log };
+    if !may_act || now - check.ordered_at > 60 * 60 {
+        saved.order_check = None;
+        return log;
+    }
+    if check.checked || now - check.ordered_at < CONFIRM_AFTER_SECS {
+        return log;
+    }
+    check.checked = true;
+    let logged = match query(check.ordered_at) {
+        Ok(logged) => Some(logged),
+        Err(err) => {
+            log.push(format!("restart policy: could not ask Windows whether the restart ordered {}s ago started: {err:#}", now - check.ordered_at));
+            None
+        }
+    };
+    if should_fall_back(check.ordered_at, now, logged, check.fell_back) {
+        log.push(format!("restart policy: the restart ordered {}s ago did not start (Windows logged no restart); ordering it another way", now - check.ordered_at));
+        check.fell_back = true;
+        match fallback() {
+            Ok(()) => log.push("restart policy: the restart was ordered through Win32ShutdownTracker, in 60 seconds".to_string()),
+            Err(err) => log.push(format!("restart policy: the second way of restarting failed too: {err:#}")),
+        }
+    } else if logged == Some(true) {
+        log.push("restart policy: Windows logged the restart that was ordered".to_string());
+    }
+    saved.order_check = Some(check);
+    log
+}
+
 /// Carries out a restart the policy decided on. Re-checks both things that could have changed since the decision:
 /// enforcement is still on (the kill switch) and a restart is still needed ([`restart_needed`]).
 fn carry_out(method: Method, saved: &mut Saved) {
@@ -904,9 +1035,41 @@ fn carry_out(method: Method, saved: &mut Saved) {
         forget_order(saved);
         return;
     }
+    // Windows' own servicing (a hung TiWorker aside, after two hours): a restart under it cuts the install short.
+    let now = now_epoch();
+    let (verdict, since) = windows_servicing_verdict(windows_servicing_busy(), saved.windows_busy_since, now);
+    saved.windows_busy_since = since;
+    match verdict {
+        Servicing::Hold(name) => {
+            if saved.last_held_log_at.is_none_or(|at| now - at >= HELD_LOG_REPEAT_SECS) {
+                logging::info(&format!("restart policy: held, Windows is still installing ({name})"));
+                saved.last_held_log_at = Some(now);
+            }
+            forget_order(saved);
+            return;
+        }
+        Servicing::GoAnyway => {
+            if !saved.windows_busy_cap_logged {
+                saved.windows_busy_cap_logged = true;
+                logging::warn("restart policy: Windows has been busy for 2 hours; restarting anyway");
+            }
+        }
+        Servicing::Go => saved.windows_busy_cap_logged = false,
+    }
     logging::info(&format!("restart policy: restarting this host ({method:?})"));
-    match os_update::restart(crate::queue::MIN_RESTART_DELAY_SECONDS) {
-        Ok(()) => ORDERED_AT.store(now_epoch(), Ordering::SeqCst),
+    match os_update::restart(crate::queue::MIN_RESTART_DELAY_SECONDS, os_update::Origin::Policy) {
+        Ok(()) => {
+            ORDERED_AT.store(now, Ordering::SeqCst);
+            saved.order_check = Some(OrderCheck { ordered_at: now, checked: false, fell_back: false });
+        }
+        Err(err) if err.downcast_ref::<os_update::RestartHeld>().is_some() => {
+            // The loop guard: logged now and then, not every tick, and tried (and refused) again next tick.
+            if saved.last_refused_log_at.is_none_or(|at| now - at >= HELD_LOG_REPEAT_SECS) {
+                logging::warn(&format!("restart policy: not restarting: {err:#}"));
+                saved.last_refused_log_at = Some(now);
+            }
+            forget_order(saved);
+        }
         Err(err) => {
             logging::warn(&format!("restart policy: the restart could not be started: {err:#}"));
             // Tried again next tick.
@@ -995,8 +1158,16 @@ pub fn tick() {
             saved.warned_since.get_or_insert(snapshot.now);
         }
     }
+    // A hold the loop guard put on a build the PC has since left ends here, then it is looked at again.
+    os_update::clear_loop_hold_if_build_changed();
     if let Some(method) = saved.pending_order.take() {
         carry_out(method, &mut saved);
+    }
+    if saved.order_check.is_some() {
+        let may_act = enforcement_enabled() && restart_needed();
+        for line in confirm_order(&mut saved, snapshot.now, may_act, os_update::restart_logged_since, os_update::restart_fallback) {
+            logging::info(&line);
+        }
     }
     saved.save(&path);
 }
@@ -1184,10 +1355,13 @@ mod tests {
         open_cycle(&mut saved, |t| snap(t, NIGHT, true, true, true), START);
         let due = OPENED + 3 * DAY;
 
-        let log = advance(&policy(), &mut saved, &snap(due, DAYTIME, true, false, true));
-
-        assert!(log.iter().any(|l| l.contains("final warning")), "the call moved the deadline by the grace: {log:?}");
+        // The countdown would start 5 minutes before the deadline: the call holds it, and the restart moves by the grace.
+        advance(&policy(), &mut saved, &snap(due - 300, DAYTIME, true, false, true));
         assert!(saved.state.as_ref().unwrap().call_grace_used);
+        assert_eq!(policy().deadline(saved.state.as_ref().unwrap()), due + 30 * 60);
+
+        let log = advance(&policy(), &mut saved, &snap(due + 60, DAYTIME, true, false, true));
+        assert!(log.iter().any(|l| l.contains("final warning")), "the call moved the restart by the grace: {log:?}");
     }
 
     #[test]
@@ -1416,16 +1590,17 @@ mod tests {
         let due = OPENED + 3 * DAY;
         due_pending(&mut saved, DAYTIME);
 
-        advance(&policy(), &mut saved, &snap(due - 600, DAYTIME, true, false, false));
+        // The final warning starts 30 minutes before the deadline, the countdown 5 minutes before it.
+        advance(&policy(), &mut saved, &snap(due - 1000, DAYTIME, true, false, false));
         let warning = |saved: &mut Saved, at| answer_with(&policy(), saved, Command::Poll, at, DAYTIME, &mut || unreachable!()).view;
-        assert!(matches!(warning(&mut saved, due - 590), PromptView::FinalWarning { can_extend: true, .. }));
-        assert_eq!(warning(&mut saved, due - 560), PromptView::None, "closed, and not nagged for five minutes");
-        advance(&policy(), &mut saved, &snap(due - 280, DAYTIME, true, false, false));
-        assert!(matches!(warning(&mut saved, due - 279), PromptView::FinalWarning { .. }));
+        assert!(matches!(warning(&mut saved, due - 990), PromptView::FinalWarning { can_extend: true, .. }));
+        assert_eq!(warning(&mut saved, due - 960), PromptView::None, "closed, and not nagged for five minutes");
+        advance(&policy(), &mut saved, &snap(due - 680, DAYTIME, true, false, false));
+        assert!(matches!(warning(&mut saved, due - 679), PromptView::FinalWarning { .. }));
 
-        advance(&policy(), &mut saved, &snap(due + 30, DAYTIME, true, false, false));
-        assert!(matches!(warning(&mut saved, due + 31), PromptView::Countdown { .. }));
-        assert!(matches!(warning(&mut saved, due + 35), PromptView::Countdown { .. }), "a countdown that was closed comes straight back");
+        advance(&policy(), &mut saved, &snap(due - 270, DAYTIME, true, false, false));
+        assert!(matches!(warning(&mut saved, due - 269), PromptView::Countdown { .. }));
+        assert!(matches!(warning(&mut saved, due - 265), PromptView::Countdown { .. }), "a countdown that was closed comes straight back");
     }
 
     #[test]
@@ -1522,8 +1697,7 @@ mod tests {
         let mut saved = Saved::default();
         open_cycle(&mut saved, |t| snap_on(t, DAYTIME, false, false, false, true), START);
         advance(&policy(), &mut saved, &snap_on(due - 600, DAYTIME, false, false, false, true));
-        advance(&policy(), &mut saved, &snap_on(due + 60, DAYTIME, false, false, false, true));
-        let log = advance(&policy(), &mut saved, &snap_on(due + 400, DAYTIME, false, false, false, true));
+        let log = advance(&policy(), &mut saved, &snap_on(due + 60, DAYTIME, false, false, false, true));
 
         assert_eq!(saved.pending_order, None, "nobody was ever warned, so nobody is restarted");
         assert!(log.iter().any(|l| l.contains("the prompts are off")), "{log:?}");
@@ -1540,12 +1714,12 @@ mod tests {
         at(&mut saved, due - 600);
         deliver(&mut saved, due - 600);
         assert_eq!(saved.warned_since, Some(due - 600), "the tray collected the final warning");
-        ticks(&mut saved, due - 540, due + 240);
+        ticks(&mut saved, due - 540, due - 60);
         assert_eq!(saved.pending_order, None, "the countdown is running");
-        at(&mut saved, due + 5 * 60);
+        at(&mut saved, due);
 
-        assert_eq!(saved.pending_order, Some(Method::Forced));
-        assert_eq!(saved.restart_ordered_at, Some(due + 5 * 60));
+        assert_eq!(saved.pending_order, Some(Method::Forced), "the restart is at the deadline");
+        assert_eq!(saved.restart_ordered_at, Some(due));
     }
 
     /// The final warning was on screen, then the lid was closed for two days. Waking is not "the person was warned".
@@ -1580,8 +1754,8 @@ mod tests {
         open_cycle(&mut saved, |t| snap_on(t, DAYTIME, false, false, true, true), START);
         advance(&policy(), &mut saved, &snap_on(due - 600, DAYTIME, false, false, true, true));
         deliver(&mut saved, due - 600);
-        ticks(&mut saved, due - 540, due + 120);
-        deliver(&mut saved, due + 120);
+        ticks(&mut saved, due - 540, due - 120);
+        deliver(&mut saved, due - 120);
 
         let wake = due + DAY;
         advance(&policy(), &mut saved, &snap_on(wake, DAYTIME, false, false, true, true));
@@ -1621,10 +1795,9 @@ mod tests {
         let off = |now| snap_on(now, DAYTIME, false, false, false, true);
         open_cycle(&mut saved, off, START);
         advance(&policy(), &mut saved, &off(due - 600));
-        advance(&policy(), &mut saved, &off(due + 60));
-        let first = advance(&policy(), &mut saved, &off(due + 400));
-        let second = advance(&policy(), &mut saved, &off(due + 460));
-        let third = advance(&policy(), &mut saved, &off(due + 520));
+        let first = advance(&policy(), &mut saved, &off(due + 60));
+        let second = advance(&policy(), &mut saved, &off(due + 400));
+        let third = advance(&policy(), &mut saved, &off(due + 460));
 
         assert!(first.iter().any(|l| l.contains("the prompts are off")), "{first:?}");
         assert!(!second.iter().chain(&third).any(|l| l.contains("the prompts are off")), "{second:?} {third:?}");
@@ -1762,7 +1935,7 @@ mod tests {
 
         open_cycle_with(&notice, &mut saved, |t| snap_on(t, NIGHT, true, false, true, true), START);
         assert_eq!(saved.pending_order, None, "idle at night, enforcing, and still not restarted early");
-        assert!(matches!(saved.view, Some(PromptView::Notify { restart_at: Some(at), heads_up: false, .. }) if at == due + 300), "{:?}", saved.view);
+        assert!(matches!(saved.view, Some(PromptView::Notify { restart_at: Some(at), heads_up: false, .. }) if at == due), "{:?}", saved.view);
 
         let log = advance(&notice, &mut saved, &snap_on(due - 24 * 3600, DAYTIME, false, false, true, true));
         assert!(log.iter().any(|l| l.contains("heads-up")), "{log:?}");
@@ -1785,10 +1958,10 @@ mod tests {
 
     #[test]
     fn the_notice_for_a_host_with_no_tray_names_the_time_when_it_is_told_one() {
-        let notice = notice_text(&PromptView::Notify { snoozes: vec![], restart_at: Some(START), heads_up: false, up_days: None }, START);
+        let notice = notice_text(&PromptView::Notify { snoozes: vec![], restart_at: Some(START), heads_up: false, up_days: None, urgent: false }, START);
         assert!(notice.contains("will restart on") && notice.contains("plan around that time"), "{notice}");
-        assert!(notice_text(&PromptView::Notify { snoozes: vec![], restart_at: None, heads_up: false, up_days: None }, START).contains("need a restart"));
-        let up = notice_text(&PromptView::Notify { snoozes: vec![], restart_at: None, heads_up: false, up_days: Some(8) }, START);
+        assert!(notice_text(&PromptView::Notify { snoozes: vec![], restart_at: None, heads_up: false, up_days: None, urgent: false }, START).contains("need a restart"));
+        let up = notice_text(&PromptView::Notify { snoozes: vec![], restart_at: None, heads_up: false, up_days: Some(8), urgent: false }, START);
         assert!(up.contains("has not restarted in 8 days") && !up.contains("updates"), "{up}");
     }
 
@@ -1834,5 +2007,105 @@ mod tests {
         let mut saved = finished(None);
         assert!(!report_if_pending(&mut saved, "S1", |_| panic!("sent")));
         assert!(saved.report_sent, "it is not kept for ever");
+    }
+
+    #[test]
+    fn windows_own_servicing_is_found_by_image_name_in_any_case_and_an_unreadable_list_is_busy() {
+        let list = |images: &[&str]| Ok(images.iter().map(|image| image.to_string()).collect::<Vec<_>>());
+        assert_eq!(servicing_in(list(&[r"c:\windows\system32\svchost.exe", r"c:\windows\winsxs\amd64_x\tiworker.exe"])), Some("TiWorker.exe".to_string()));
+        for (image, name) in [
+            (r"C:\Windows\servicing\TrustedInstaller.exe", "TrustedInstaller.exe"),
+            (r"c:\windows\system32\DISM.EXE", "dism.exe"),
+            (r"c:\windows\temp\x\dismhost.exe", "DismHost.exe"),
+            (r"c:\$windows.~bt\sources\setuphost.exe", "SetupHost.exe"),
+            (r"c:\$windows.~bt\sources\setupprep.exe", "setupprep.exe"),
+        ] {
+            assert_eq!(servicing_in(list(&[image])), Some(name.to_string()), "{image}");
+        }
+        assert_eq!(servicing_in(list(&[r"c:\windows\explorer.exe", r"c:\tools\mytiworker.exe.bak", r"c:\tiworker\notepad.exe"])), None, "the file name, not a folder or a part of it");
+        assert_eq!(servicing_in(list(&[])), None);
+        assert_eq!(servicing_in(Err(anyhow::anyhow!("EnumProcesses failed"))), Some("the process list could not be read".to_string()));
+    }
+
+    #[test]
+    fn a_restart_waits_for_windows_servicing_and_stops_waiting_after_two_hours_without_a_break() {
+        let busy = || Some("TiWorker.exe".to_string());
+        // Idle: go, and no run of busy readings.
+        assert_eq!(windows_servicing_verdict(None, Some(START), START + 5), (Servicing::Go, None));
+        // First busy reading starts the run and holds.
+        assert_eq!(windows_servicing_verdict(busy(), None, START), (Servicing::Hold("TiWorker.exe".into()), Some(START)));
+        // Under two hours: still held, the run keeps its start.
+        assert_eq!(windows_servicing_verdict(busy(), Some(START), START + 2 * 3600 - 1), (Servicing::Hold("TiWorker.exe".into()), Some(START)));
+        // Two hours: restart anyway.
+        assert_eq!(windows_servicing_verdict(busy(), Some(START), START + 2 * 3600), (Servicing::GoAnyway, Some(START)));
+        // A break in the middle starts the two hours again.
+        let (_, since) = windows_servicing_verdict(None, Some(START), START + 3600);
+        assert_eq!(windows_servicing_verdict(busy(), since, START + 3 * 3600), (Servicing::Hold("TiWorker.exe".into()), Some(START + 3 * 3600)));
+    }
+
+    #[test]
+    fn the_restart_is_ordered_another_way_only_when_windows_logged_none_after_two_minutes_and_only_once() {
+        assert!(should_fall_back(START, START + 120, Some(false), false));
+        assert!(!should_fall_back(START, START + 119, Some(false), false), "too soon");
+        assert!(!should_fall_back(START, START + 600, Some(true), false), "Windows logged it: somebody ran shutdown /a, which is allowed");
+        assert!(!should_fall_back(START, START + 600, None, false), "an unknown answer never forces a restart");
+        assert!(!should_fall_back(START, START + 600, Some(false), true), "once per order");
+    }
+
+    fn ordered(at: i64) -> Saved {
+        Saved { order_check: Some(OrderCheck { ordered_at: at, checked: false, fell_back: false }), ..Saved::default() }
+    }
+
+    #[test]
+    fn confirming_an_order_asks_once_and_falls_back_once() {
+        let mut saved = ordered(START);
+        let asked = std::cell::Cell::new(0);
+        let fell = std::cell::Cell::new(0);
+        let run = |saved: &mut Saved, now, logged: anyhow::Result<bool>| {
+            let mut answer = Some(logged);
+            confirm_order(saved, now, true, |at| {
+                assert_eq!(at, START, "asks about events since the order");
+                asked.set(asked.get() + 1);
+                answer.take().unwrap()
+            }, || {
+                fell.set(fell.get() + 1);
+                Ok(())
+            })
+        };
+
+        assert!(run(&mut saved, START + 60, Ok(false)).is_empty());
+        assert_eq!((asked.get(), fell.get()), (0, 0), "not before 120 seconds");
+
+        let log = run(&mut saved, START + 130, Ok(false));
+        assert_eq!((asked.get(), fell.get()), (1, 1));
+        assert!(log.iter().any(|line| line.contains("did not start")) && log.iter().any(|line| line.contains("Win32ShutdownTracker")), "{log:?}");
+
+        assert!(run(&mut saved, START + 190, Ok(false)).is_empty());
+        assert_eq!((asked.get(), fell.get()), (1, 1), "once per order");
+    }
+
+    #[test]
+    fn a_restart_windows_logged_or_a_failed_query_orders_nothing_more() {
+        for answer in [Ok(true), Err(anyhow::anyhow!("wevtutil exited with 15007"))] {
+            let mut saved = ordered(START);
+            let mut fell = 0;
+            let log = confirm_order(&mut saved, START + 200, true, |_| answer, || {
+                fell += 1;
+                Ok(())
+            });
+            assert_eq!(fell, 0, "{log:?}");
+            assert!(saved.order_check.is_some_and(|check| check.checked && !check.fell_back));
+        }
+    }
+
+    #[test]
+    fn an_order_nobody_may_act_on_any_more_is_dropped_unchecked() {
+        let mut saved = ordered(START);
+        let log = confirm_order(&mut saved, START + 200, false, |_| unreachable!("enforcement is off or nothing is needed"), || unreachable!());
+        assert!(log.is_empty() && saved.order_check.is_none());
+
+        let mut old = ordered(START);
+        confirm_order(&mut old, START + 3 * 3600, true, |_| unreachable!("a stale order is not asked about"), || unreachable!());
+        assert!(old.order_check.is_none());
     }
 }

@@ -523,6 +523,12 @@ pub fn feature_update_state_path() -> PathBuf {
     program_data_root().join("feature-update.json")
 }
 
+/// How many times the restart policy has restarted this PC for the same pending update, and whether it has stopped — see
+/// `os_update::LoopState`. Written by the service only.
+pub fn restart_loop_path() -> PathBuf {
+    program_data_root().join("restart-loop.json")
+}
+
 /// The last download failure of each Windows update, so a second 0x80240034 within three days is told from a first — see
 /// `os_update::retry_after_repeated_download_failure`. Written by the service only.
 pub fn download_failures_path() -> PathBuf {
