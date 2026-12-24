@@ -1,4 +1,5 @@
 using MediatR;
+using Kintsugi.Application.Autonomy;
 using Kintsugi.Application.Common.Interfaces;
 using Kintsugi.Application.SnipeIt.Commands.SyncSnipeItAssets;
 using Kintsugi.Application.UpgradePaths;
@@ -58,6 +59,7 @@ public class GetCoverageQueryHandler : IRequestHandler<GetCoverageQuery, Coverag
 
         var inCrowdStrike = CoverageLists.Empty<CoverageFalconDeviceDto>();
         var inKintsugi = CoverageLists.Empty<CoverageHostDto>();
+        var silent = CoverageLists.Empty<CoverageHostDto>();
         if (context.CrowdStrikeAvailable)
         {
             var since = now - CrowdStrikeWindow;
@@ -73,6 +75,17 @@ public class GetCoverageQueryHandler : IRequestHandler<GetCoverageQuery, Coverag
                 .OrderBy(x => x.Host.Hostname, StringComparer.OrdinalIgnoreCase)
                 .Select(x => new CoverageHostDto(
                     x.Host.Id, x.Host.Hostname, x.Host.SerialNumber, PlatformBucket.From(x.Host.OperatingSystem), x.Verdict!.Word, x.Verdict.Reason, x.Host.LastSeenUtc))
+                .ToList());
+
+            // IP-1343: the agent is dead although the PC is on. The word NotSeen above is the other way round (CrowdStrike is the one that is silent).
+            silent = CoverageLists.Of<CoverageHostDto>(hosts
+                .Select(h => (Host: h, Seen: context.Match.DeviceFor(h)?.LastSeenUtc))
+                .Where(x => FleetHygiene.IsDeadAgent(x.Host.LastSeenUtc, x.Seen, now))
+                .OrderBy(x => x.Host.Hostname, StringComparer.OrdinalIgnoreCase)
+                .Select(x => new CoverageHostDto(
+                    x.Host.Id, x.Host.Hostname, x.Host.SerialNumber, PlatformBucket.From(x.Host.OperatingSystem), "deadAgent",
+                    $"Seen by CrowdStrike {CrowdStrikeAgo(now - x.Seen!.Value)}, last checked in to Kintsugi {CrowdStrikeAgo(now - x.Host.LastSeenUtc!.Value)}: the agent isn't reaching the server.",
+                    x.Host.LastSeenUtc))
                 .ToList());
         }
 
@@ -114,8 +127,11 @@ public class GetCoverageQueryHandler : IRequestHandler<GetCoverageQuery, Coverag
         }
 
         return new CoverageDto(
-            context.CrowdStrikeAvailable, context.CrowdStrikePulledUtc, context.SnipePulledUtc, inCrowdStrike, inKintsugi, notInSnipe, retired, deployed);
+            context.CrowdStrikeAvailable, context.CrowdStrikePulledUtc, context.SnipePulledUtc, inCrowdStrike, inKintsugi, notInSnipe, retired, deployed, silent);
     }
+
+    private static string CrowdStrikeAgo(TimeSpan span) => span.TotalHours < 1 ? $"{(int)span.TotalMinutes} minutes ago"
+        : span.TotalDays < 1 ? $"{(int)span.TotalHours} hours ago" : $"{(int)span.TotalDays} days ago";
 
     /// <summary>Workstations, servers and domain controllers. Phones are left out: Kintsugi has no phone agent.</summary>
     private static bool IsComputer(FalconDevice device) =>

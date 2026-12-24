@@ -65,6 +65,7 @@ HostSummary hostFromJson(Map<String, dynamic> json) => HostSummary(
         final Map<String, dynamic> snipe => hostSnipeFromJson(snipe),
         _ => null,
       },
+      membership: _text(json['membership']) ?? 'inUse',
       securityTools: [
         for (final t in (json['securityTools'] as List<dynamic>? ?? const []))
           SecurityTool(

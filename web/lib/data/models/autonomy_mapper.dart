@@ -12,6 +12,22 @@ AutonomyPeriod autonomyPeriodFromJson(Object? raw) => AutonomyPeriod.values.firs
 int _int(Object? v) => (v as num?)?.toInt() ?? 0;
 double _double(Object? v) => (v as num?)?.toDouble() ?? 0;
 
+/// Reads `AutonomyDto.stockRetiring` (IP-1343); an older server sends none, which reads as no stock.
+AutonomyStock _stock(Object? raw) {
+  if (raw is! Map<String, dynamic>) return AutonomyStock.none;
+  return AutonomyStock(
+    count: _int(raw['count']),
+    items: listFromJson(
+      raw['items'],
+      (j) => AutonomyStockHost(
+        hostId: j['hostId'] as String? ?? '',
+        hostname: j['hostname'] as String? ?? '',
+        lastSeenUtc: dateTimeFromJson(j['lastSeenUtc']),
+      ),
+    ),
+  );
+}
+
 AutonomyCause _cause(Map<String, dynamic> j) => AutonomyCause(
       key: j['key'] as String? ?? '',
       title: j['title'] as String? ?? '',
@@ -137,6 +153,7 @@ Autonomy autonomyFromJson(Map<String, dynamic> json) {
     ),
     deviceHealth: _health(json['deviceHealth']),
     aiCost: _aiCost(json['aiCost']),
+    stockRetiring: _stock(json['stockRetiring']),
     events: listFromJson(
       json['events'],
       (j) => AutonomyEvent(
@@ -354,6 +371,7 @@ FleetCoverage fleetCoverageFromJson(Map<String, dynamic> json) => FleetCoverage(
           lastSeenUtc: _utc(j['lastSeenUtc']),
         ),
       ),
+      onlineInCrowdStrikeSilentInKintsugi: _coverageList(json['onlineInCrowdStrikeSilentInKintsugi'], _coverageHost),
       deployedNotInKintsugi: _coverageList(
         json['deployedNotInKintsugi'],
         (j) => CoverageSnipeAsset(

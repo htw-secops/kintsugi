@@ -378,3 +378,8 @@ Nothing in CI cross-checks them, because the client and the agents are compiled 
   `duplicate`, `unmatchableSerial`); labels and chip keys are `crowdStrikeLabel` and `crowdStrikeChipKey` in `hosts_format.dart`, so a new
   word needs those too (an unknown one reads as Unknown). `FalconSettingsDto.LastSyncDevices` is read in `settings_mapper.dart`. A list a
   server leaves out reads as empty. No person is on either DTO: Snipe's assignee is only `Snipe.CheckedOut`.
+- **`HostDto.Membership`, `AutonomyDto.StockRetiring` and `CoverageDto.OnlineInCrowdStrikeSilentInKintsugi`** (IP-1343) are mirrored by
+  `host_mapper.dart` (`membership`), `autonomy_mapper.dart` (`_stock`, `fleetCoverageFromJson`). The membership words are camelCase strings
+  from `FleetMembershipRules.Word`; the Autonomy cause categories `Stock` and `Exposed` are read by name in `autonomy_screen.dart` and
+  `autonomy_model.dart`. A newer server's field an older build lacks reads as absent: in use, no stock row, an empty sixth list.
+

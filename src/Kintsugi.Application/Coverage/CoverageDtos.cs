@@ -23,7 +23,8 @@ public sealed record CoverageRetiredHostDto(
 public sealed record CoverageSnipeAssetDto(string? AssetTag, string? Serial, string? Model, string? Status, string? Link, string? Reason = null);
 
 /// <summary>
-/// <c>GET /api/admin/autonomy/coverage</c> (IP-1320). When <see cref="CrowdStrikeAvailable"/> is false the first two lists are
+/// <c>GET /api/admin/autonomy/coverage</c> (IP-1320; the sixth list, <see cref="OnlineInCrowdStrikeSilentInKintsugi"/>, IP-1343: a host
+/// CrowdStrike saw in the last day, 24 hours or more after it last checked in to Kintsugi). When <see cref="CrowdStrikeAvailable"/> is false the first two lists are
 /// empty and the UI shows "—"; when <see cref="SnipePulledUtc"/> is null the last three are.
 /// </summary>
 public sealed record CoverageDto(
@@ -34,7 +35,8 @@ public sealed record CoverageDto(
     CoverageListDto<CoverageHostDto> InKintsugiNotCrowdStrike,
     CoverageListDto<CoverageHostDto> NotInSnipe,
     CoverageListDto<CoverageRetiredHostDto> RetiredButOnline,
-    CoverageListDto<CoverageSnipeAssetDto> DeployedNotInKintsugi);
+    CoverageListDto<CoverageSnipeAssetDto> DeployedNotInKintsugi,
+    CoverageListDto<CoverageHostDto>? OnlineInCrowdStrikeSilentInKintsugi = null);
 
 public static class CoverageLists
 {

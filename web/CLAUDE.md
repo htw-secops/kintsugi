@@ -1346,3 +1346,16 @@ is "Coverage: CrowdStrike and Snipe-IT against Kintsugi" in `src/CLAUDE.md`. The
   Kintsugi host row links to `Routes.hostsSearch(serial)` and a Snipe row opens its link in a new tab. A failed read shows its message in
   the panel and leaves the rest of the page alone. Unlike the rest of the page it counts servers in the CrowdStrike numbers, and says so.
 - **Settings > CrowdStrike** now says when the device list was last read and how many devices it held (`lastSyncDevices`).
+
+## Fleet hygiene on the Hosts, Patch Health and Autonomy pages (IP-1343)
+
+Server half: "Fleet hygiene" in `src/CLAUDE.md`. `HostDto.membership` (`inUse`, `stockReady`, `stockRetiring`, `unknown`; read in
+`host_mapper.dart`, an older server's host is `inUse`) makes `HostSummary.isRetiringStock`. **IT stock waiting for a wipe or disposal is
+listed but not counted:** the Hosts tiles (`HostsState.countIn`, `withoutPlace`) and Patch Health (`endUserDevices`, so the fleet size and
+the rows) skip it; the Hosts table still shows it. The Autonomy page shows it once, as `StockRetiringRow` (`autonomy_stock.dart`), a
+collapsed row under the causes, "In stock, waiting for wipe or disposal: N (not counted)", from `AutonomyDto.stockRetiring`. The
+causes `unassigned-exposed` (category `Exposed`, always first in `_Causes`), `dead-agent` and `stock-ready` (category `Stock`) arrive as
+ordinary causes. The Coverage panel has a **sixth tile**, "Online in CrowdStrike, silent in Kintsugi" (`onlineInCrowdStrikeSilentInKintsugi`,
+needs the CrowdStrike view). Pinned by `coverage_mapper_test.dart`, `autonomy_coverage_test.dart`, `autonomy_stock_test.dart`,
+`patch_health_test.dart` and `hosts_role_filters_test.dart`.
+

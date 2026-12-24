@@ -1,11 +1,12 @@
 using Kintsugi.Application.HostActivity.Queries.GetHostActivity;
+using Kintsugi.Application.Hosts;
 using Kintsugi.Application.PatchFailures;
 using Kintsugi.Domain.Entities;
 using Kintsugi.Domain.Enums;
 
 namespace Kintsugi.Application.Autonomy;
 
-public enum CauseCategory { Disconnected, Restart, Maintenance, Failure, ReleaseUpgrade }
+public enum CauseCategory { Disconnected, Restart, Maintenance, Failure, ReleaseUpgrade, Stock, Exposed }
 
 /// <summary>A device that is held up by one cause.</summary>
 /// <param name="Days">How long it has been held up. The unit the cost of a cause is added up in.</param>
@@ -63,6 +64,9 @@ public static class AutonomyCauseAnalyzer
     public const string HeldDisk = "held-disk";
     public const string PatchNowUnclaimed = "patch-now-unclaimed";
     public const string FalconRepair = "falcon-repair";
+    public const string StockReady = "stock-ready";
+    public const string DeadAgent = "dead-agent";
+    public const string UnassignedExposed = "unassigned-exposed";
     public const string FailurePrefix = "failure:";
 
     /// <summary>Linux only and report only (IP-1341): Ubuntu has fixed an exploited or critical CVE in a newer LTS but
@@ -83,14 +87,45 @@ public static class AutonomyCauseAnalyzer
         DateTimeOffset now,
         AutonomyHolds? holds = null,
         IReadOnlyList<FalconRepairRoute>? openFalconRoutes = null,
-        IReadOnlyDictionary<Guid, Vulnerabilities.ReleaseUpgradeDto>? releaseUpgrades = null)
+        IReadOnlyDictionary<Guid, Vulnerabilities.ReleaseUpgradeDto>? releaseUpgrades = null,
+        FleetHygiene? hygiene = null)
     {
         holds ??= AutonomyHolds.None;
+        hygiene ??= FleetHygiene.None;
         var byId = hosts.ToDictionary(h => h.Id);
         bool Windows(Host h) => h.OperatingSystem?.Contains("Windows", StringComparison.OrdinalIgnoreCase) ?? false;
 
+        // IP-1343. A host is listed in one of these three first, in this order, and then not in "disconnected":
+        // unassigned and badly exposed, then an agent that is dead while CrowdStrike sees the PC, then plain offline.
+        // Stock (ready or retiring) is never on a "call the user" list; retiring stock is not in `hosts` at all.
+        var unassignedExposed = (hygiene.SnipeAvailable ? hosts.Concat(hygiene.RetiringHosts) : [])
+            .Where(h => hygiene.MembershipOf(h.Id) != FleetMembership.InUse
+                && h.LastSeenUtc is { } seen && now - seen > FleetHygiene.UnassignedOfflineAfter
+                && hygiene.Exposure.TryGetValue(h.Id, out var e) && (e.Kev > 0 || e.Cves > FleetHygiene.ExposedCveThreshold))
+            .Select(h =>
+            {
+                var e = hygiene.Exposure[h.Id];
+                return new CauseDevice(
+                    h.Id, h.Hostname, Connected: false, PatchNowEligible: false, Days: DaysSince(h.LastSeenUtc, now),
+                    Detail: $"{(hygiene.MembershipOf(h.Id) == FleetMembership.Unknown ? "Snipe-IT record missing or duplicated" : "in stock, not checked out")} · offline {Ago(h.LastSeenUtc, now)}"
+                        + $" · {(e.Kev > 0 ? $"{e.Kev} known-exploited, " : "")}{e.Cves:N0} CVE matches");
+            })
+            .OrderByDescending(d => d.Days)
+            .ToList();
+        var unassignedIds = unassignedExposed.Select(d => d.HostId).ToHashSet();
+
+        var deadAgent = hosts
+            .Where(h => !unassignedIds.Contains(h.Id) && !hygiene.IsStock(h.Id)
+                && hygiene.CrowdStrikeSeen.TryGetValue(h.Id, out var cs) && FleetHygiene.IsDeadAgent(h.LastSeenUtc, cs, now))
+            .Select(h => new CauseDevice(
+                h.Id, h.Hostname, Connected: false, PatchNowEligible: false, Days: DaysSince(h.LastSeenUtc, now),
+                Detail: $"Seen by CrowdStrike {Ago(hygiene.CrowdStrikeSeen[h.Id], now)} ago, last checked in to Kintsugi {Ago(h.LastSeenUtc, now)} ago: the agent isn't reaching the server"))
+            .OrderByDescending(d => d.Days)
+            .ToList();
+        var deadIds = deadAgent.Select(d => d.HostId).ToHashSet();
+
         var disconnected = hosts
-            .Where(h => h.StatusAt(now) == HostStatus.Offline)
+            .Where(h => h.StatusAt(now) == HostStatus.Offline && !unassignedIds.Contains(h.Id) && !deadIds.Contains(h.Id) && !hygiene.IsStock(h.Id))
             .Select(h => (
                 Host: h,
                 Waiting: (h.OperatingSystemUpdateAvailable == true ? 1 : 0) + appUpdates.GetValueOrDefault(h.Id),
@@ -224,7 +259,40 @@ public static class AutonomyCauseAnalyzer
             .OrderByDescending(d => d.Days)
             .ToList();
 
-        var causes = new List<CauseEntry>
+        // Ready stock is counted and must be patched before it is issued (IP-1343); retiring stock is not counted at all.
+        var stockReady = hosts
+            .Where(h => hygiene.MembershipOf(h.Id) == FleetMembership.StockReady && !unassignedIds.Contains(h.Id))
+            .Select(h => (Host: h, Waiting: (h.OperatingSystemUpdateAvailable == true ? 1 : 0) + appUpdates.GetValueOrDefault(h.Id),
+                Behind: Windows(h) && holds.BehindBaseline.TryGetValue(h.Id, out var behind) ? behind : null))
+            .Where(x => x.Waiting > 0 || x.Behind is not null)
+            .Select(x => new CauseDevice(
+                x.Host.Id, x.Host.Hostname, Connected: x.Host.StatusAt(now) == HostStatus.Online,
+                PatchNowEligible: !x.Host.IsInMaintenance(now) && Windows(x.Host) && (x.Host.OperatingSystemUpdateAvailable == true || x.Behind is not null),
+                Days: DaysSince(x.Host.LastSeenUtc, now),
+                Detail: x.Waiting > 0 ? $"{x.Waiting} update{(x.Waiting == 1 ? "" : "s")} waiting" : x.Behind!))
+            .OrderByDescending(d => d.Days)
+            .ToList();
+
+        var causes = new List<CauseEntry>();
+        if (unassignedExposed.Count > 0)
+        {
+            causes.Add(new(UnassignedExposed, "Unassigned, offline and exposed", CauseCategory.Exposed, true,
+                "Nobody has this device (Snipe-IT shows it as stock, or has no single record of it), it has not checked in for over a week, and it holds a known-exploited "
+                    + "vulnerability or more than 1,000 CVE matches. Nobody is using it, so nobody will notice it is behind.",
+                "Decide once: wipe or dispose of it, or switch it on so it patches. Kintsugi cannot patch a device that is off.",
+                unassignedExposed));
+        }
+
+        if (deadAgent.Count > 0)
+        {
+            causes.Add(new(DeadAgent, "Agent not reaching the server", CauseCategory.Disconnected, true,
+                "CrowdStrike has seen the PC in the last day, so it is on and online, but the Kintsugi agent has not checked in for a day or more: "
+                    + "the agent is stopped, or cannot reach the server.",
+                "Check the Kintsugi service on the PC and that it can reach the server; if the agent cannot be fixed, reinstall it.",
+                deadAgent));
+        }
+
+        causes.AddRange(new List<CauseEntry>
         {
             new(Disconnected, "Disconnected: has not checked in", CauseCategory.Disconnected, true,
                 "The device is off, asleep or off the network. Kintsugi cannot reach it, so nothing can be tried. It is not a fault.",
@@ -238,7 +306,15 @@ public static class AutonomyCauseAnalyzer
                 "An administrator put the device in maintenance mode, usually to fix something. Kintsugi gives it no patch work and refuses Patch now until it ends. The device stays on and keeps checking in. Operating-system updates, baselines and agent updates still run.",
                 "Finish the work, then end maintenance mode on the host. Set an end time next time so it is not forgotten.",
                 maintenance),
-        };
+        });
+
+        if (stockReady.Count > 0)
+        {
+            causes.Add(new(StockReady, "In stock: patch before it is issued", CauseCategory.Stock, true,
+                "The device is in stock and ready to issue, but it is not up to date. It will go to a person behind.",
+                "Switch it on and let it patch (Patch now), or check it has the Kintsugi agent, before it is issued.",
+                stockReady));
+        }
 
         // Listed only while a PC is in it, like a failure: the three above are the page's fixed rows.
         if (featureUpgradeRetry.Count > 0)

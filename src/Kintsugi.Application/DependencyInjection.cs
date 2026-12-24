@@ -23,6 +23,7 @@ public static class DependencyInjection
         services.AddScoped<PatchFailures.PatchFailureReconciler>();
         services.AddScoped<Vulnerabilities.CveRemediationPlanner>();
         services.AddScoped<Vulnerabilities.HostVendorVerdictReader>();
+        services.AddScoped<Autonomy.FleetHygieneReader>();
         services.AddSingleton<PatchFailures.FailureClassificationCache>();
         services.AddScoped<PatchFailures.AiFailureClassifier>();
         services.AddSingleton<PatchFailures.Commands.DraftPatchFailureRepairs.RepairDraftAttempts>();

@@ -31,6 +31,7 @@ public class GetAutonomyQueryHandler : IRequestHandler<GetAutonomyQuery, Autonom
     private readonly Vulnerabilities.HostVendorVerdictReader? _verdicts;
 
     private readonly IFalconRepairRouteRepository? _falconRoutes;
+    private readonly FleetHygieneReader? _hygieneReader;
 
     public GetAutonomyQueryHandler(
         IHostRepository hosts,
@@ -43,8 +44,10 @@ public class GetAutonomyQueryHandler : IRequestHandler<GetAutonomyQuery, Autonom
         IKpiSnapshotRepository snapshots,
         IAiUsageRepository aiUsage,
         IFalconRepairRouteRepository? falconRoutes = null,
-        Vulnerabilities.HostVendorVerdictReader? verdicts = null)
+        Vulnerabilities.HostVendorVerdictReader? verdicts = null,
+        FleetHygieneReader? hygieneReader = null)
     {
+        _hygieneReader = hygieneReader;
         _falconRoutes = falconRoutes;
         _verdicts = verdicts;
         _hosts = hosts;
@@ -63,7 +66,7 @@ public class GetAutonomyQueryHandler : IRequestHandler<GetAutonomyQuery, Autonom
         var now = DateTimeOffset.UtcNow;
         var (from, to, month) = Window(request, now);
 
-        var inputs = await AutonomyInputs.LoadAsync(_hosts, _failures, _upgradePaths, _downloads, _forcedRuns, _baselines, cancellationToken, _events, _falconRoutes, _verdicts);
+        var inputs = await AutonomyInputs.LoadAsync(_hosts, _failures, _upgradePaths, _downloads, _forcedRuns, _baselines, cancellationToken, _events, _falconRoutes, _verdicts, _hygieneReader);
         var names = inputs.Hosts.ToDictionary(h => h.Id, h => h.Hostname);
 
         // One lean read for the whole chart range, plus a day before it so a pickup just ahead of the first
@@ -96,16 +99,21 @@ public class GetAutonomyQueryHandler : IRequestHandler<GetAutonomyQuery, Autonom
         }
 
         var causes = inputs.Causes(now);
-        // The release-upgrade cause is report only, so the totals and shares are over the patching causes.
+        // The release-upgrade cause is report only (IP-1341), and `unassigned-exposed` also lists retiring stock ("wipe it or patch
+        // it", IP-1343), which is in no figure. So the total, the delayed count and each share are over the patching causes and
+        // the counted hosts (`inputs.Hosts`) only, and can never exceed the fleet counted.
+        var counted = inputs.Hosts.Select(h => h.Id).ToHashSet();
         var patching = causes.Where(c => c.Key != AutonomyCauseAnalyzer.ReleaseUpgrade).ToList();
-        var totalDays = patching.Sum(c => c.DeviceDays);
+        double CountedDays(CauseEntry c) => Math.Round(c.Devices.Where(d => counted.Contains(d.HostId)).Sum(d => d.Days), 1);
+        // Each cause's own device-days are counted the same way, so the Cost ring's slices add up to the centre (totalDeviceDays).
+        var totalDays = patching.Sum(CountedDays);
         var causeDtos = causes
             .Select(c => new AutonomyCauseDto(
-                c.Key, c.Title, c.Category.ToString(), c.Measured, c.Devices.Count, c.DeviceDays,
-                totalDays <= 0 ? 0 : (int)Math.Round(c.DeviceDays * 100 / totalDays),
+                c.Key, c.Title, c.Category.ToString(), c.Measured, c.Devices.Count, CountedDays(c),
+                totalDays <= 0 ? 0 : (int)Math.Round(CountedDays(c) * 100 / totalDays),
                 c.Explanation, c.SuggestedFix, c.PatchNowConnected, c.PatchNowOffline))
             .ToList();
-        var delayed = patching.SelectMany(c => c.Devices).Select(d => d.HostId).Distinct().Count();
+        var delayed = patching.SelectMany(c => c.Devices).Select(d => d.HostId).Where(counted.Contains).Distinct().Count();
 
         var snapshots = await _snapshots.GetSinceAsync(now - HistoryReach, cancellationToken);
         var kpis = BuildKpis(inputs, causes, inPeriod.Count, inPeriod.Count(p => p.AdminStarted), snapshots, now);
@@ -139,7 +147,11 @@ public class GetAutonomyQueryHandler : IRequestHandler<GetAutonomyQuery, Autonom
             activity.Where(a => a.Kind != HostEventKind.PatchNowRequested).Select(a => a.HostId).Where(names.ContainsKey).Distinct().Count(),
             inputs.Hosts.Count, delayed, Math.Round(totalDays, 1),
             new AutonomyPatchesDto(inPeriod.Count, inPeriod.Count(p => !p.AdminStarted), inPeriod.Count(p => p.AdminStarted)),
-            buckets, months, causeDtos, kpis, history, BuildHealth(inputs), feed, aiCost);
+            buckets, months, causeDtos, kpis, history, BuildHealth(inputs), feed, aiCost,
+            new AutonomyStockDto(
+                inputs.RetiringStock.Count,
+                inputs.RetiringStock.OrderBy(h => h.Hostname, StringComparer.OrdinalIgnoreCase).Take(GetAutonomyQueryHandlerLimits.StockRows)
+                    .Select(h => new AutonomyStockHostDto(h.Id, h.Hostname, h.LastSeenUtc)).ToList()));
     }
 
     private static List<AutonomyKpiDto> BuildKpis(

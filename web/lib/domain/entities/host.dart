@@ -278,6 +278,7 @@ class HostSummary extends Equatable {
     this.crowdStrike,
     this.crowdStrikeReason,
     this.snipe,
+    this.membership = 'inUse',
     this.securityTools = const [],
     this.diskEncryption,
     this.recoveryKeyEscrow,
@@ -411,6 +412,13 @@ class HostSummary extends Equatable {
   /// What Snipe-IT says about this host (IP-1320); null before the first Snipe-IT sync.
   final HostSnipe? snipe;
 
+  /// Whose the device is (IP-1343, `HostDto.membership`): `inUse`, `stockReady`, `stockRetiring` or `unknown`. Read from Snipe-IT's status
+  /// type, never its label. A server, a host before the first Snipe-IT sync and an older server's host are `inUse`.
+  final String membership;
+
+  /// IT stock waiting for a wipe or disposal: nobody's PC, so the Hosts tiles and Patch Health leave it out of their figures.
+  bool get isRetiringStock => membership == 'stockRetiring';
+
   /// A security agent has reported more than one device id for this host, so the vendor's tool probably holds an
   /// old duplicate record to clean up.
   final bool securityAgentDeviceIdChanged;
@@ -509,6 +517,7 @@ class HostSummary extends Equatable {
         crowdStrike,
         crowdStrikeReason,
         snipe,
+        membership,
         securityAgentDeviceIdChanged,
         diskEncryption,
         recoveryKeyEscrow,

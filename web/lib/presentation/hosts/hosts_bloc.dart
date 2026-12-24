@@ -287,9 +287,12 @@ final class HostsState extends Equatable {
 
   /// How many hosts the search, the Agent filter and the chosen filters leave in each state: the
   /// tiles across the top.
-  int countIn(HostHealthState state) => _matching(const {}).where((h) => h.health == state).length;
+  ///
+  /// IT stock waiting for a wipe or disposal (IP-1343) is listed but not counted here: it is nobody's PC.
+  int countIn(HostHealthState state) => _matching(const {}).where((h) => !h.isRetiringStock && h.health == state).length;
 
-  int get withoutPlace => _matching(const {}).where((h) => h.department == null || h.location == null).length;
+  int get withoutPlace =>
+      _matching(const {}).where((h) => !h.isRetiringStock && (h.department == null || h.location == null)).length;
 
   /// Whether anything narrows the table: the search, the Agent filter or a chosen filter.
   bool get isNarrowed => search.isNotEmpty || agentFilter != 'all' || !filters.isEmpty;

@@ -51,12 +51,14 @@ public class ChaseBehindWindowsHostsCommandHandler : IRequestHandler<ChaseBehind
     private readonly IDeviceInvestigationRepository _investigations;
     private readonly IHostEventRecorder _events;
     private readonly IUnitOfWork _unitOfWork;
+    private readonly ISnipeItAssetSnapshotRepository? _snipe;
 
     public ChaseBehindWindowsHostsCommandHandler(
         IHostRepository hosts, IWindowsPatchBaselineRepository baselines, IPatchFailureRepository failures,
         IForcedPatchRunRepository forcedRuns, ILogCollectionRepository collections, IDeviceInvestigationRepository investigations,
-        IHostEventRecorder events, IUnitOfWork unitOfWork)
+        IHostEventRecorder events, IUnitOfWork unitOfWork, ISnipeItAssetSnapshotRepository? snipe = null)
     {
+        _snipe = snipe;
         _hosts = hosts;
         _baselines = baselines;
         _failures = failures;
@@ -80,7 +82,16 @@ public class ChaseBehindWindowsHostsCommandHandler : IRequestHandler<ChaseBehind
 
         var raised = 0;
         // GetAllAsync leaves out a host whose removal was requested, and so does this.
-        foreach (var host in await _hosts.GetAllAsync(cancellationToken))
+        var allHosts = await _hosts.GetAllAsync(cancellationToken);
+
+        // IP-1343: a PC in stock and ready to issue is chased the moment it is DUE, not three days later: nobody is using it, so no one
+        // is waiting for it. Retiring stock is chased like any PC.
+        var stockReady = _snipe is null
+            ? new HashSet<Guid>()
+            : FleetMembershipRules.Map(allHosts, await _snipe.GetAllAsync(cancellationToken))
+                .Where(p => p.Value == FleetMembership.StockReady).Select(p => p.Key).ToHashSet();
+
+        foreach (var host in allHosts)
         {
             if (PlatformBucket.From(host.OperatingSystem) != PlatformBucket.Windows
                 || ForcedRunRules.IsServer(host)
@@ -100,7 +111,7 @@ public class ChaseBehindWindowsHostsCommandHandler : IRequestHandler<ChaseBehind
 
             var baseline = BaselineOf(host, baselines);
             if (baseline is null
-                || (verdict.Value.State == WindowsPatchCompliance.Due && now - baseline.EffectiveFromUtc < ChaseBehindWindowsHostsCommand.DueAfter))
+                || (verdict.Value.State == WindowsPatchCompliance.Due && !stockReady.Contains(host.Id) && now - baseline.EffectiveFromUtc < ChaseBehindWindowsHostsCommand.DueAfter))
             {
                 continue;
             }

@@ -16,8 +16,13 @@ public record AutonomyInputs(
     IReadOnlyList<HostHealthAssessment> Health,
     AutonomyHolds? Holds = null,
     IReadOnlyList<FalconRepairRoute>? OpenFalconRoutes = null,
-    IReadOnlyDictionary<Guid, Vulnerabilities.ReleaseUpgradeDto>? ReleaseUpgrades = null)
+    IReadOnlyDictionary<Guid, Vulnerabilities.ReleaseUpgradeDto>? ReleaseUpgrades = null,
+    FleetHygiene? Hygiene = null)
 {
+    /// <summary>End-user devices in stock waiting for a wipe or disposal: left out of <see cref="Hosts"/> and every figure
+    /// worked out from it (IP-1343), shown as one row "In stock, waiting for wipe or disposal: N (not counted)".</summary>
+    public IReadOnlyList<Host> RetiringStock => Hygiene?.RetiringHosts ?? [];
+
     public static async Task<AutonomyInputs> LoadAsync(
         IHostRepository hosts,
         IPatchFailureRepository failures,
@@ -28,11 +33,17 @@ public record AutonomyInputs(
         CancellationToken cancellationToken,
         IHostEventRepository? events = null,
         IFalconRepairRouteRepository? falconRoutes = null,
-        Vulnerabilities.HostVendorVerdictReader? verdicts = null)
+        Vulnerabilities.HostVendorVerdictReader? verdicts = null,
+        FleetHygieneReader? hygieneReader = null)
     {
         // End-user devices only (IP-1129): a server is left out of every figure here, so its failures, updates
         // and health events are too, and Patch now by cause never reaches one. See FleetFigures.
-        var all = FleetFigures.EndUserDevices(await hosts.GetAllAsync(cancellationToken));
+        var everyone = FleetFigures.EndUserDevices(await hosts.GetAllAsync(cancellationToken));
+
+        // Stock waiting for a wipe or disposal is nobody's PC: left out of every figure (IP-1343).
+        var hygiene = hygieneReader is null ? null : await hygieneReader.ReadAsync(everyone, DateTimeOffset.UtcNow, cancellationToken);
+        var retiring = hygiene?.RetiringHosts.Select(h => h.Id).ToHashSet() ?? [];
+        var all = retiring.Count == 0 ? everyone : everyone.Where(h => !retiring.Contains(h.Id)).ToList();
         var ids = all.Select(h => h.Id).ToHashSet();
         var open = (await failures.GetAllAsync(cancellationToken))
             .Where(f => f.Resolution == PatchFailureResolution.Outstanding && ids.Contains(f.HostId))
@@ -81,8 +92,8 @@ public record AutonomyInputs(
                 .Select(h => new Vulnerabilities.HostVendorVerdictReader.HostFacts(h.Id, h.OperatingSystemId, h.OperatingSystemVersionId)).ToList(),
             cancellationToken);
 
-        return new AutonomyInputs(all, open, appUpdates, health, holds, routes, upgrades);
+        return new AutonomyInputs(all, open, appUpdates, health, holds, routes, upgrades, hygiene);
     }
 
-    public IReadOnlyList<CauseEntry> Causes(DateTimeOffset now) => AutonomyCauseAnalyzer.Analyze(Hosts, OpenFailures, AppUpdates, now, Holds, OpenFalconRoutes, ReleaseUpgrades);
+    public IReadOnlyList<CauseEntry> Causes(DateTimeOffset now) => AutonomyCauseAnalyzer.Analyze(Hosts, OpenFailures, AppUpdates, now, Holds, OpenFalconRoutes, ReleaseUpgrades, Hygiene);
 }

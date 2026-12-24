@@ -63,6 +63,24 @@ public static class AutonomyKpis
         return snapshot.Denominator == 0 ? 0 : Math.Round(snapshot.Numerator * 100.0 / snapshot.Denominator, 1);
     }
 
+    /// <summary>Devices not reachable with updates waiting, whichever cause now lists them (IP-1343 moved some out of `disconnected`):
+    /// every `disconnected` device, plus the offline devices of `dead-agent`, `unassigned-exposed` and `stock-ready` that have an update
+    /// waiting. Only counted hosts: retiring stock is in no figure.</summary>
+    internal static int UnreachableWithUpdates(IReadOnlyList<Host> hosts, IReadOnlyDictionary<Guid, int> appUpdates, IReadOnlyList<CauseEntry> causes)
+    {
+        var counted = hosts.ToDictionary(h => h.Id);
+        var ids = causes.First(c => c.Key == AutonomyCauseAnalyzer.Disconnected).Devices.Select(d => d.HostId).ToHashSet();
+        foreach (var d in causes
+                     .Where(c => c.Key is AutonomyCauseAnalyzer.DeadAgent or AutonomyCauseAnalyzer.UnassignedExposed or AutonomyCauseAnalyzer.StockReady)
+                     .SelectMany(c => c.Devices)
+                     .Where(d => !d.Connected && counted.TryGetValue(d.HostId, out var h) && (h.OperatingSystemUpdateAvailable == true || appUpdates.GetValueOrDefault(h.Id) > 0)))
+        {
+            ids.Add(d.HostId);
+        }
+
+        return ids.Count(counted.ContainsKey);
+    }
+
     public static readonly KpiDefinition AdminStarted =
         new(AdminStartedShare, "Patching", "Patches started by an administrator (for information)", KpiDirection.Information, 0, 0, true);
 
@@ -85,7 +103,7 @@ public static class AutonomyKpis
             V(0, openFailures.Where(f => ids.Contains(f.HostId)).Select(f => f.HostId).Distinct().Count()),
             V(1, hosts.Count(h => h.OperatingSystemUpdateAvailable == true)),
             V(2, hosts.Count(h => appUpdates.GetValueOrDefault(h.Id) > 0)),
-            V(3, causes.First(c => c.Key == AutonomyCauseAnalyzer.Disconnected).Devices.Count),
+            V(3, UnreachableWithUpdates(hosts, appUpdates, causes)),
             V(4, hosts.Count(h => h.LastSeenUtc is not null && h.LastSeenUtc >= now.AddHours(-24))),
             V(5, hosts.Count(h => h.RestartRequiredSinceUtc is not null && h.RestartRequiredSinceUtc <= now.AddDays(-7))),
             V(6, health.Count(a => a.Health == Kintsugi.Application.DeviceHealth.HostHealth.Unstable)),

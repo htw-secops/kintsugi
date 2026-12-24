@@ -15,10 +15,12 @@ public class GetAutonomyCauseDevicesQueryHandler : IRequestHandler<GetAutonomyCa
     private readonly IWindowsPatchBaselineRepository _baselines;
 
     private readonly IFalconRepairRouteRepository? _falconRoutes;
+    private readonly FleetHygieneReader? _hygieneReader;
 
     public GetAutonomyCauseDevicesQueryHandler(IHostRepository hosts, IPatchFailureRepository failures, IUpgradePathRepository upgradePaths, IHostUpdateDownloadRepository downloads, IForcedPatchRunRepository forcedRuns, IWindowsPatchBaselineRepository baselines, IFalconRepairRouteRepository? falconRoutes = null,
-        Vulnerabilities.HostVendorVerdictReader? verdicts = null)
+        Vulnerabilities.HostVendorVerdictReader? verdicts = null, FleetHygieneReader? hygieneReader = null)
     {
+        _hygieneReader = hygieneReader;
         _falconRoutes = falconRoutes;
         _verdicts = verdicts;
         _hosts = hosts;
@@ -31,7 +33,7 @@ public class GetAutonomyCauseDevicesQueryHandler : IRequestHandler<GetAutonomyCa
 
     public async Task<AutonomyDevicesPageDto> Handle(GetAutonomyCauseDevicesQuery request, CancellationToken cancellationToken)
     {
-        var inputs = await AutonomyInputs.LoadAsync(_hosts, _failures, _upgradePaths, _downloads, _forcedRuns, _baselines, cancellationToken, null, _falconRoutes, _verdicts);
+        var inputs = await AutonomyInputs.LoadAsync(_hosts, _failures, _upgradePaths, _downloads, _forcedRuns, _baselines, cancellationToken, null, _falconRoutes, _verdicts, _hygieneReader);
         var cause = inputs.Causes(DateTimeOffset.UtcNow).FirstOrDefault(c => c.Key == request.Key)
             ?? throw new NotFoundException($"No cause '{request.Key}' is holding patching up.");
 

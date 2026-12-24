@@ -1,0 +1,20 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "PCs that are IT stock waiting for a wipe or disposal in Snipe-IT are no longer counted as someone's PC. They are left out of Patch Health, the Hosts tiles and the Autonomy figures, and shown in one collapsed row on Autonomy: \"In stock, waiting for wipe or disposal\". They are still patched if they check in."
+    },
+    {
+      "kind": "new",
+      "text": "Autonomy now lists stock that is ready to issue but not up to date under \"In stock: patch before it is issued\", and stock never appears in a list of people to call."
+    },
+    {
+      "kind": "new",
+      "text": "A PC that CrowdStrike sees online while Kintsugi has heard nothing for a day or more is now listed as \"Agent not reaching the server\", and counted in a sixth Coverage number, \"Online in CrowdStrike, silent in Kintsugi\"."
+    },
+    {
+      "kind": "new",
+      "text": "A new group at the top of the causes, \"Unassigned, offline and exposed\", lists devices Snipe-IT shows nobody holding, off for over a week, with a known-exploited vulnerability or more than 1,000 CVE matches: wipe it or patch it."
+    }
+  ]
+}
