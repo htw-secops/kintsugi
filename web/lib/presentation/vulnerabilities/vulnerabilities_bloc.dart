@@ -517,6 +517,16 @@ final class CpeMappingsBulkReset extends CpeMappingsEvent {
   const CpeMappingsBulkReset();
 }
 
+/// Marks not applicable: [ids] when a group's button names them, else the ticked visible rows.
+final class CpeMappingsBulkDismissed extends CpeMappingsEvent {
+  const CpeMappingsBulkDismissed([this.ids]);
+
+  final List<String>? ids;
+
+  @override
+  List<Object?> get props => [ids];
+}
+
 final class CpeMappingsBulkResultDismissed extends CpeMappingsEvent {
   const CpeMappingsBulkResultDismissed();
 }
@@ -736,6 +746,7 @@ class CpeMappingsBloc extends Bloc<CpeMappingsEvent, CpeMappingsState> {
     required ResetCpeMapping resetMapping,
     required ConfirmCpeMappings confirmMappings,
     required ResetCpeMappings resetMappings,
+    required MarkCpeMappingsNotApplicable markManyNotApplicable,
     CpeMappingFilters filters = const CpeMappingFilters(),
   })  : _getMappings = getMappings,
         _searchDictionary = searchDictionary,
@@ -744,6 +755,7 @@ class CpeMappingsBloc extends Bloc<CpeMappingsEvent, CpeMappingsState> {
         _resetMapping = resetMapping,
         _confirmMappings = confirmMappings,
         _resetMappings = resetMappings,
+        _markManyNotApplicable = markManyNotApplicable,
         super(CpeMappingsState(filters: filters)) {
     on<CpeMappingsRequested>(_onRequested);
     on<CpeDictionarySearched>(_onSearch);
@@ -759,6 +771,8 @@ class CpeMappingsBloc extends Bloc<CpeMappingsEvent, CpeMappingsState> {
     on<CpeMappingsBulkReset>(_onBulkReset);
     on<CpeMappingsGroupConfirmed>(
         (event, emit) => _bulk(emit, _confirmMappings.call, only: event.ids));
+    on<CpeMappingsBulkDismissed>(
+        (event, emit) => _bulk(emit, _markManyNotApplicable.call, only: event.ids));
     on<CpeMappingsBulkResultDismissed>(_onBulkResultDismissed);
   }
 
@@ -769,6 +783,7 @@ class CpeMappingsBloc extends Bloc<CpeMappingsEvent, CpeMappingsState> {
   final ResetCpeMapping _resetMapping;
   final ConfirmCpeMappings _confirmMappings;
   final ResetCpeMappings _resetMappings;
+  final MarkCpeMappingsNotApplicable _markManyNotApplicable;
 
   Future<void> _onRequested(CpeMappingsRequested event, Emitter<CpeMappingsState> emit) async {
     emit(state.copyWith(loading: true, clearError: true));

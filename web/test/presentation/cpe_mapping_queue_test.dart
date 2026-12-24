@@ -53,7 +53,8 @@ void main() {
       ..registerSingleton(MarkCpeMappingNotApplicable(repository))
       ..registerSingleton(ResetCpeMapping(repository))
       ..registerSingleton(ConfirmCpeMappings(repository))
-      ..registerSingleton(ResetCpeMappings(repository));
+      ..registerSingleton(ResetCpeMappings(repository))
+      ..registerSingleton(MarkCpeMappingsNotApplicable(repository));
   });
 
   tearDown(() => locator.reset());
@@ -209,6 +210,33 @@ void main() {
       expect(repository.bulkConfirmed.single.toSet(), {'vc1', 'vc2'});
       expect(find.text('2 subjects updated.'), findsOneWidget);
     });
+  });
+
+  testWidgets('a group can be marked not applicable as a whole', (tester) async {
+    repository
+      ..add(_mapping(id: 'b1', displayName: 'Microsoft.BingSearch', status: CpeMappingStatus.suggested,
+          hostCount: 6, vendor: 'microsoft', product: 'bing'))
+      ..add(_mapping(id: 'b2', displayName: 'Microsoft Bing Service', status: CpeMappingStatus.suggested,
+          hostCount: 1, vendor: 'microsoft', product: 'bing'));
+    await pumpQueue(tester);
+
+    await tester.tap(find.byKey(const ValueKey('open-group-microsoft:bing')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(SecondaryButton, 'All 2 not applicable'));
+    await tester.pumpAndSettle();
+
+    expect(repository.bulkDismissed.single.toSet(), {'b1', 'b2'});
+  });
+
+  testWidgets('selected rows can be marked not applicable together', (tester) async {
+    await pumpQueue(tester);
+
+    await tester.tap(find.byTooltip('Select the 3 rows these filters leave'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(SecondaryButton, 'Not applicable'));
+    await tester.pumpAndSettle();
+
+    expect(repository.bulkDismissed.single.toSet(), {'zoom', 'firefox', 'slack'});
   });
 
   testWidgets('each column filters the rows under it', (tester) async {
@@ -419,6 +447,7 @@ class _FakeVulnerabilityRepository implements VulnerabilityRepository {
   final List<String> confirmed = [];
   final List<List<String>> bulkConfirmed = [];
   final List<List<String>> bulkReset = [];
+  final List<List<String>> bulkDismissed = [];
 
   @override
   Future<List<CpeMapping>> readMappings() async {
@@ -466,6 +495,12 @@ class _FakeVulnerabilityRepository implements VulnerabilityRepository {
   @override
   Future<BulkMappingResult> resetMappings(List<String> ids) async {
     bulkReset.add(ids);
+    return BulkMappingResult(applied: ids.length, skipped: const []);
+  }
+
+  @override
+  Future<BulkMappingResult> markMappingsNotApplicable(List<String> ids) async {
+    bulkDismissed.add(ids);
     return BulkMappingResult(applied: ids.length, skipped: const []);
   }
 

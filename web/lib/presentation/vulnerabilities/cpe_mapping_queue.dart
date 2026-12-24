@@ -45,6 +45,7 @@ class CpeMappingQueue extends StatelessWidget {
           resetMapping: locator<ResetCpeMapping>(),
           confirmMappings: locator<ConfirmCpeMappings>(),
           resetMappings: locator<ResetCpeMappings>(),
+          markManyNotApplicable: locator<MarkCpeMappingsNotApplicable>(),
           filters: initialFilters,
         )..add(const CpeMappingsRequested()),
         child: const _MappingQueueView(),
@@ -506,13 +507,20 @@ class _GroupPanel extends StatelessWidget {
             'so one decision covers them. NVD decides which versions are affected. Open any one '
             'below to see its versions and evidence.',
           ),
-          if (ids.isNotEmpty)
+          if (ids.isNotEmpty) ...[
             PrimaryButton(
               label: 'Confirm all ${ids.length}',
               busy: bulkBusy,
               onPressed: () => context.read<CpeMappingsBloc>().add(CpeMappingsGroupConfirmed(ids)),
-            )
-          else
+            ),
+            // The same rows as Confirm all: a confirmed member is never dismissed from here.
+            SecondaryButton(
+              label: 'All ${ids.length} not applicable',
+              onPressed: bulkBusy
+                  ? null
+                  : () => context.read<CpeMappingsBloc>().add(CpeMappingsBulkDismissed(ids)),
+            ),
+          ] else
             const HintText('All of them are confirmed.'),
         ],
       ),
@@ -602,6 +610,11 @@ class _SelectionToolbar extends StatelessWidget {
           label: 'Confirm selected',
           busy: state.bulkBusy,
           onPressed: () => bloc.add(const CpeMappingsBulkConfirmed()),
+        ),
+        SecondaryButton(
+          label: 'Not applicable',
+          tooltip: 'Marks every selected subject not applicable and removes its findings.',
+          onPressed: state.bulkBusy ? null : () => bloc.add(const CpeMappingsBulkDismissed()),
         ),
         SecondaryButton(
           label: 'Clear selected',

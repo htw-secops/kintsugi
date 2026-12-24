@@ -2,6 +2,7 @@ using Moq;
 using Kintsugi.Application.Common.Interfaces;
 using Kintsugi.Application.Vulnerabilities.Commands.ConfirmCpeMappings;
 using Kintsugi.Application.Vulnerabilities.Commands.ResetCpeMappings;
+using Kintsugi.Application.Vulnerabilities.Commands.SetCpeMappingsNotApplicable;
 using Kintsugi.Domain.Entities;
 using Kintsugi.Domain.Enums;
 
@@ -51,6 +52,25 @@ public class BulkCpeMappingCommandTests
         Assert.Equal(CpeComponentIdentity.ReviewReason, Assert.Single(result.Skipped).Reason);
         Assert.False(component.IsAssessable);
         Assert.True(parent.IsAssessable);
+    }
+
+    [Fact]
+    public async Task NotApplicable_MarksEveryRowAndNamesWhatItSkipped()
+    {
+        var search = Suggested("Microsoft.BingSearch", "microsoft", "bing");
+        var service = Suggested("Microsoft Bing Service", "microsoft", "bing");
+        Holding(search, service);
+        var missing = Guid.NewGuid();
+        var handler = new SetCpeMappingsNotApplicableCommandHandler(_repository.Object, _unitOfWork.Object);
+
+        var result = await handler.Handle(
+            new SetCpeMappingsNotApplicableCommand([search.Id, service.Id, missing]), CancellationToken.None);
+
+        Assert.Equal(2, result.Applied);
+        Assert.Equal(missing, Assert.Single(result.Skipped).Id);
+        Assert.Equal(CpeMappingStatus.NotApplicable, search.Status);
+        Assert.Null(service.Product);
+        _unitOfWork.Verify(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
