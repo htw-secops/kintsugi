@@ -31,7 +31,7 @@ String remediationFixRoute(String fixKind, {String? target}) => switch (fixKind)
       _ => Routes.vulnerabilities,
     };
 
-enum _View { all, kev, cve, patching, blocked, done }
+enum _View { all, person, automatic, kev, cve, patching, blocked, done }
 
 const _groups = ['now', 'next', 'later', 'blocked', 'done'];
 
@@ -73,6 +73,8 @@ class _RemediationScreenState extends State<RemediationScreen> {
   Timer? _devicesExpiry;
   bool _devicesUnavailable = false;
   String? _error;
+  DateTime? _lastCheckedUtc;
+  DateTime? _nextCheckUtc;
   _View _view = _View.all;
   bool _busy = false;
 
@@ -94,17 +96,37 @@ class _RemediationScreenState extends State<RemediationScreen> {
       _error = null;
     });
     try {
-      final board = await locator<GetRemediation>()();
-      if (!mounted) return;
-      _devicesExpiry?.cancel();
-      final remaining = board.devicesValidUntilUtc?.difference(DateTime.now().toUtc());
-      setState(() {
-        _tasks = board.tasks;
-        _devicesUnavailable = remaining == null || remaining <= Duration.zero;
-      });
-      if (remaining != null && remaining > Duration.zero) {
-        _devicesExpiry = Timer(remaining, () => setState(() => _devicesUnavailable = true));
-      }
+      _adopt(await locator<GetRemediation>()());
+    } on ApiException catch (error) {
+      if (mounted) setState(() => _error = error.message);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  void _adopt(RemediationBoard board) {
+    if (!mounted) return;
+    _devicesExpiry?.cancel();
+    final remaining = board.devicesValidUntilUtc?.difference(DateTime.now().toUtc());
+    setState(() {
+      _tasks = board.tasks;
+      _lastCheckedUtc = board.lastCheckedUtc;
+      _nextCheckUtc = board.nextCheckUtc;
+      _devicesUnavailable = remaining == null || remaining <= Duration.zero;
+    });
+    if (remaining != null && remaining > Duration.zero) {
+      _devicesExpiry = Timer(remaining, () => setState(() => _devicesUnavailable = true));
+    }
+  }
+
+  /// The server's own 3-hour check, now: it reads the approval repository and closes what is no longer a problem.
+  Future<void> _check() async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      _adopt(await locator<RunRemediationCheck>()());
     } on ApiException catch (error) {
       if (mounted) setState(() => _error = error.message);
     } finally {
@@ -125,6 +147,8 @@ class _RemediationScreenState extends State<RemediationScreen> {
 
   bool _shown(RemediationTask t) => switch (_view) {
         _View.all => !t.isDone,
+        _View.person => t.needs == 'person' && !t.isDone,
+        _View.automatic => t.needs == 'automatic' && !t.isDone,
         _View.kev => t.kind == 'kev' && !t.isDone,
         _View.cve => t.kind == 'cve' && !t.isDone,
         _View.patching => t.kind == 'patching' && !t.isDone,
@@ -156,6 +180,8 @@ class _RemediationScreenState extends State<RemediationScreen> {
               segments: [
                 for (final (view, label) in [
                   (_View.all, 'All'),
+                  (_View.person, 'Needs a person'),
+                  (_View.automatic, 'Automatic'),
                   (_View.kev, 'Exploited (KEV)'),
                   (_View.cve, 'CVEs'),
                   (_View.patching, 'Patching'),
@@ -169,9 +195,12 @@ class _RemediationScreenState extends State<RemediationScreen> {
               onSelectionChanged: (s) => setState(() => _view = s.first),
             ),
             SecondaryButton(label: 'Reload', onPressed: _busy ? null : _load),
+            SecondaryButton(key: const Key('check-now'), label: 'Check now', onPressed: _busy ? null : _check),
             if (tasks != null) HintText('${shown.length} ${shown.length == 1 ? 'task' : 'tasks'} in this view'),
           ],
         ),
+        const SizedBox(height: 8),
+        if (tasks != null) _Summary(tasks: tasks, lastCheckedUtc: _lastCheckedUtc, nextCheckUtc: _nextCheckUtc),
         const SizedBox(height: 12),
         if (tasks == null)
           EmptyPanel(_error == null ? 'Loading…' : 'Could not load the tasks.')
@@ -184,7 +213,7 @@ class _RemediationScreenState extends State<RemediationScreen> {
             if (shown.any((t) => (t.isDone ? 'done' : t.group) == group)) ...[
               _GroupHeader(group: group, count: shown.where((t) => (t.isDone ? 'done' : t.group) == group).length),
               KintsugiTable(
-                minWidth: 1030,
+                minWidth: 1100,
                 columns: [
                   const TableColumnSpec(label: 'Done', width: FixedColumnWidth(60)),
                   const TableColumnSpec(label: 'Task', width: FlexColumnWidth(3)),
@@ -193,7 +222,8 @@ class _RemediationScreenState extends State<RemediationScreen> {
                   const TableColumnSpec(label: 'Why', width: FlexColumnWidth(2.4)),
                   const TableColumnSpec(label: 'Affects', width: FlexColumnWidth(1.2)),
                   const TableColumnSpec(label: 'Fix', width: FlexColumnWidth(1.6)),
-                  const TableColumnSpec(label: 'Status', width: FlexColumnWidth(1.4)),
+                  // Sized to the longest badge, as Type is.
+                  TableColumnSpec(label: 'Status', width: TableColumnSpec.forContent(StatusChip.widthFor(context, 'Done automatically'))),
                   const TableColumnSpec(label: '', width: FixedColumnWidth(160)),
                 ],
                 rows: [
@@ -218,7 +248,7 @@ class _RemediationScreenState extends State<RemediationScreen> {
                         Text(t.why),
                         Text(t.affects),
                         Text(t.fix),
-                        Text(_status(t)),
+                        _StatusCell(task: t),
                         t.isDone
                             ? const SizedBox()
                             : PrimaryButton(
@@ -234,13 +264,6 @@ class _RemediationScreenState extends State<RemediationScreen> {
             ],
       ],
     );
-  }
-
-  static String _status(RemediationTask t) {
-    if (t.isDone) return 'Done${t.owner == null ? '' : ' by ${t.owner}'}';
-    if (t.isStarted) return 'In progress${t.owner == null ? '' : ' · ${t.owner}'}';
-    if (t.reopened) return 'Open again: still not fixed';
-    return t.status == 'blocked' ? 'Waiting' : 'Open';
   }
 }
 
@@ -261,4 +284,68 @@ class _GroupHeader extends StatelessWidget {
           ],
         ),
       );
+}
+
+/// The badge says who has to act; the line under it says where the task is.
+class _StatusCell extends StatelessWidget {
+  const _StatusCell({required this.task});
+
+  final RemediationTask task;
+
+  static (String, String) _badge(RemediationTask t) => switch (t.needs) {
+        'done' => (t.closedByCheck ? 'Done automatically' : 'Done', 'up-to-date'),
+        'automatic' => ('Automatic', 'managed-elsewhere'),
+        _ => ('Needs a person', 'review-sign'),
+      };
+
+  static String detail(RemediationTask t) {
+    if (t.isDone) return t.closedByCheck ? 'The check found the problem gone' : 'Done${t.owner == null ? '' : ' by ${t.owner}'}';
+    if (t.isStarted) return 'In progress${t.owner == null ? '' : ' · ${t.owner}'}';
+    if (t.reopened) return 'Open again: still not fixed';
+    return switch (t.status) {
+      'waiting' => 'Fix approved, waiting for devices',
+      'blocked' => 'Waiting',
+      _ => t.needs == 'automatic' ? 'Waiting on devices' : 'Open',
+    };
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final (label, key) = _badge(task);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [StatusChip(label, statusKey: key), const SizedBox(height: 4), Text(detail(task))],
+    );
+  }
+}
+
+/// One line that answers "what do I have to do?": how many tasks need a person, how many clear themselves, and when
+/// the server last checked and will check next.
+class _Summary extends StatelessWidget {
+  const _Summary({required this.tasks, required this.lastCheckedUtc, required this.nextCheckUtc});
+
+  final List<RemediationTask> tasks;
+  final DateTime? lastCheckedUtc;
+  final DateTime? nextCheckUtc;
+
+  static String _clock(DateTime utc) {
+    final t = utc.toLocal();
+    return '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final open = tasks.where((t) => !t.isDone);
+    final person = open.where((t) => t.needs == 'person').length;
+    final automatic = open.where((t) => t.needs == 'automatic').length;
+    final closed = tasks.where((t) => t.closedByCheck).length;
+    final checked = lastCheckedUtc == null
+        ? 'Not checked yet, the first check runs a few minutes after the server starts'
+        : 'Last checked ${_clock(lastCheckedUtc!)}${nextCheckUtc == null ? '' : ' · next check about ${_clock(nextCheckUtc!)}'}';
+    return HintText(
+      '$person need a person · $automatic clear by themselves · $closed closed automatically today · $checked. '
+      'Kintsugi checks every 3 hours; Check now runs it straight away.',
+    );
+  }
 }

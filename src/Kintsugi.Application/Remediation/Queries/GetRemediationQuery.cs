@@ -39,10 +39,11 @@ public class GetRemediationQueryHandler : IRequestHandler<GetRemediationQuery, R
             scripts.AwaitingReview,
             autonomy.Causes);
 
+        var check = await _states.GetCheckAsync(cancellationToken);
         var tasks = RemediationTasks.Build(input, states, DateTimeOffset.UtcNow);
         return new RemediationDto(tasks
             .OrderBy(t => Array.IndexOf(new[] { "now", "next", "later", "blocked", "done" }, t.Group))
             .ThenBy(t => t.Kind == "kev" ? 0 : 1)
-            .ToList(), devices?.ValidUntilUtc);
+            .ToList(), devices?.ValidUntilUtc, check?.CheckedUtc, check?.CheckedUtc + Commands.RemediationCheckSchedule.Interval);
     }
 }

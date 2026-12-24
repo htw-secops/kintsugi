@@ -32,7 +32,7 @@ public class GetExposedApplicationsQueryHandler : IRequestHandler<GetExposedAppl
         // What research said about each name. Found means Kintsugi's own patching deals with it, so it is not here.
         var statuses = (await _upgradePaths.GetPathStatusesAsync(cancellationToken))
             .GroupBy(p => p.ApplicationName, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(g => g.Key, g => g.Select(p => p.Status).ToList(), StringComparer.OrdinalIgnoreCase);
+            .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.OrdinalIgnoreCase);
 
         var byApplication = new Dictionary<string, Exposure>(StringComparer.Ordinal);
         foreach (var finding in findings)
@@ -55,8 +55,8 @@ public class GetExposedApplicationsQueryHandler : IRequestHandler<GetExposedAppl
                 route = ExposureRoute.ManagedElsewhere;
             }
             else if (statuses.TryGetValue(exposure.DisplayName, out var found)
-                && !found.Contains(UpgradePathStatus.Found)
-                && found.Any(s => s is UpgradePathStatus.NotFound or UpgradePathStatus.Failed))
+                && !found.Any(r => r.Status == UpgradePathStatus.Found)
+                && found.Any(r => r.Status is UpgradePathStatus.NotFound or UpgradePathStatus.Failed))
             {
                 route = ExposureRoute.NoUpgradePath;
             }
@@ -64,7 +64,7 @@ public class GetExposedApplicationsQueryHandler : IRequestHandler<GetExposedAppl
             {
                 // Still listed, so an application with an open CVE is never missing from this screen: the
                 // route says who fixes it. Found means Kintsugi's patching does.
-                route = statuses.TryGetValue(exposure.DisplayName, out var known) && known.Contains(UpgradePathStatus.Found)
+                route = statuses.TryGetValue(exposure.DisplayName, out var known) && known.Any(r => r.Status == UpgradePathStatus.Found)
                     ? ExposureRoute.KintsugiPatches
                     : ExposureRoute.NotResearched;
             }
@@ -80,7 +80,10 @@ public class GetExposedApplicationsQueryHandler : IRequestHandler<GetExposedAppl
                 exposure.CveIds.Count,
                 exposure.KnownExploited,
                 exposure.KnownRansomwareUse,
-                exposure.Versions.Sum(v => installed.GetValueOrDefault((key, v)))));
+                exposure.Versions.Sum(v => installed.GetValueOrDefault((key, v))),
+                // A signed script is one agents will run: the merge is done, the devices just have not updated yet.
+                route == ExposureRoute.KintsugiPatches
+                    && statuses.GetValueOrDefault(exposure.DisplayName)!.Any(r => r.Status == UpgradePathStatus.Found && r.Signed)));
         }
 
         return new ExposedApplicationsDto(exposed

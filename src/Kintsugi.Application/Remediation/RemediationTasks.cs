@@ -20,6 +20,9 @@ public record RemediationInputs(
 /// </summary>
 public static class RemediationTasks
 {
+    /// <summary>Who a task is closed by when the check finds the problem gone and nobody had started it.</summary>
+    public const string CheckOwner = "Kintsugi check";
+
     // "Done today" is the administrators' day, which is Sydney's, not the UTC day (that turns over at 11:00 or 10:00 there).
     private static readonly TimeZoneInfo Sydney = TimeZoneInfo.FindSystemTimeZoneById("Australia/Sydney");
 
@@ -52,7 +55,12 @@ public static class RemediationTasks
                 _ => ($"Find an update path for {a.ApplicationName}", "Find upgrade paths", "research"),
             };
             var why = a.WorstCveId is null ? Plural(a.CveCount, "CVE") : $"{a.WorstCveId}{(a.CveCount > 1 ? $" and {a.CveCount - 1} more" : "")}";
-            candidates.Add(Open("app:" + a.ApplicationName.ToLowerInvariant(), group, kind, title, why, Plural(a.HostCount, "device"), fix, fixKind) with { Target = a.ApplicationName });
+            candidates.Add(Open("app:" + a.ApplicationName.ToLowerInvariant(), group, kind, title, why, Plural(a.HostCount, "device"), fix, fixKind) with
+            {
+                Target = a.ApplicationName,
+                // Nothing left for a person to do: the script is signed and agents run it. It leaves the list by itself when the CVEs go.
+                Status = a.FixApproved ? "waiting" : "open",
+            });
         }
 
         if (input.MappingsAwaitingReview > 0)
@@ -117,8 +125,20 @@ public static class RemediationTasks
             result.Add(new RemediationTaskDto(s.Key, "done", s.Kind, s.Title, "", "", "", "", "done", s.Owner, s.StartedUtc, s.DoneUtc, false));
         }
 
-        return result;
+        return result.Select(Finish).ToList();
     }
+
+    /// <summary>
+    /// Who has to act. A signed fix that devices have not run yet, devices that are off, and a restart that is waiting
+    /// all clear by themselves; everything else needs somebody to sign, name an owner, contact a vendor or confirm.
+    /// </summary>
+    private static RemediationTaskDto Finish(RemediationTaskDto t) => t with
+    {
+        Needs = t.Status == "done" ? "done"
+            : t.FixKind is "queue" or "autonomy" || (t.FixKind == "patch" && t.Status == "waiting") ? "automatic"
+            : "person",
+        ClosedByCheck = t.Status == "done" && t.Owner == CheckOwner,
+    };
 
     private static RemediationTaskDto Open(string key, string group, string kind, string title, string why, string affects, string fix, string fixKind) =>
         new(key, group, kind, title, why, affects, fix, fixKind, "open", null, null, null, false);

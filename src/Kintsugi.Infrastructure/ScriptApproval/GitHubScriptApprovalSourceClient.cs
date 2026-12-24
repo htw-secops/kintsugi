@@ -14,11 +14,16 @@ namespace Kintsugi.Infrastructure.ScriptApproval;
 /// </summary>
 public class GitHubScriptApprovalSourceClient : IScriptApprovalSourceClient
 {
+    // Under HttpClient's own 100 seconds, so this deadline is the one that fires and its message is the one shown.
+    private static readonly TimeSpan DefaultCorpusTimeout = TimeSpan.FromSeconds(90);
+
+    private readonly TimeSpan _corpusTimeout;
     private readonly HttpClient _httpClient;
     private readonly IGitHubSettingsProvider _settingsProvider;
 
-    public GitHubScriptApprovalSourceClient(HttpClient httpClient, IGitHubSettingsProvider settingsProvider)
+    public GitHubScriptApprovalSourceClient(HttpClient httpClient, IGitHubSettingsProvider settingsProvider, TimeSpan? corpusTimeout = null)
     {
+        _corpusTimeout = corpusTimeout ?? DefaultCorpusTimeout;
         _httpClient = httpClient;
         _settingsProvider = settingsProvider;
         ScriptApprovalGitHubHeaders.ApplyStaticHeaders(_httpClient);
@@ -60,20 +65,33 @@ public class GitHubScriptApprovalSourceClient : IScriptApprovalSourceClient
     {
         var settings = await _settingsProvider.GetAsync(cancellationToken);
 
-        // No MetadataTimeout here — unlike the status check this is an explicit button press, and the
-        // archive is the whole repository rather than one JSON document.
-        using var request = ScriptApprovalGitHubHeaders.Request(
-            HttpMethod.Get, $"https://api.github.com/repos/{settings.ScriptApprovalRepository}/tarball/{commitish}", settings.ApiToken);
-        using var response = await _httpClient.SendAsync(request, cancellationToken);
-        response.EnsureSuccessStatusCode();
+        // The archive is the whole repository, so it gets a longer deadline than the metadata calls. The 3-hour
+        // remediation check runs this unattended: a stalled download must end as a failure the check reports, not
+        // hang it. A timeout is told from a caller's cancel, and thrown as InvalidOperationException, which
+        // RunRemediationCheckCommand and the Upgrade Scripts refresh already report as a reason.
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(_corpusTimeout);
 
-        // Buffered: TarReader over a GZipStream reads forward only, but the archive is a handful of
-        // small text files and holding it in memory keeps the failure modes simple.
-        using var buffered = new MemoryStream();
-        await response.Content.CopyToAsync(buffered, cancellationToken);
-        buffered.Position = 0;
+        try
+        {
+            using var request = ScriptApprovalGitHubHeaders.Request(
+                HttpMethod.Get, $"https://api.github.com/repos/{settings.ScriptApprovalRepository}/tarball/{commitish}", settings.ApiToken);
+            using var response = await _httpClient.SendAsync(request, timeout.Token);
+            response.EnsureSuccessStatusCode();
 
-        return ReadCorpus(buffered);
+            // Buffered: TarReader over a GZipStream reads forward only, but the archive is a handful of
+            // small text files and holding it in memory keeps the failure modes simple.
+            using var buffered = new MemoryStream();
+            await response.Content.CopyToAsync(buffered, timeout.Token);
+            buffered.Position = 0;
+
+            return ReadCorpus(buffered);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new InvalidOperationException(
+                $"Reading {settings.ScriptApprovalRepository} took longer than {_corpusTimeout.TotalSeconds:0} seconds.");
+        }
     }
 
     public async Task<OpenApprovalPullRequestsResult> GetOpenApprovalPullRequestsAsync(CancellationToken cancellationToken)

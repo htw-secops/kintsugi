@@ -1,0 +1,5 @@
+{"changes": [
+  {"kind": "new", "text": "Remediation now shows what each task needs: \"Needs a person\", \"Automatic\" (a fix is approved and the devices only need time) or \"Done automatically\". The top of the page says when the last check ran and when the next one is due."},
+  {"kind": "new", "text": "Kintsugi checks every 3 hours: it reads the script approval repository, then closes the tasks whose problem is gone. \"Check now\" runs the same check straight away, for example right after you approve a script."},
+  {"kind": "improved", "text": "Remediation has new \"Needs a person\" and \"Automatic\" tabs, and shows \"Fix approved, waiting for devices\" when a signed update script exists for an application."}
+]}

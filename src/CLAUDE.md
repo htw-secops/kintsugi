@@ -3319,6 +3319,16 @@ Each device is ranked by distinct open CISA KEVs. Re-enrolments link to the most
 An unavailable reading returns HTTP 503 for this list. Remediation keeps unrelated tasks available
 and marks its device count unavailable when `devicesValidUntilUtc` is missing or has passed.
 
+**The Remediation check runs every 3 hours and on "Check now" (`RunRemediationCheckCommand`).** It reads the approval
+repository first (so a merged script is on this server), then builds the task list and compares it with the open tasks the
+last check saved in `remediation_checks` (one row, replaced each time). A task that was open and is gone is marked done, by
+`RemediationTasks.CheckOwner` unless a person had started it. A missing `devices:kev` is never read as gone when
+`devicesValidUntilUtc` is null: that task is missing for lack of data. Each task also carries `Needs` (`person`,
+`automatic` or `done`, from `RemediationTasks.Finish`) and a signed fix shows as status `waiting` (`FixApproved` on
+`ExposedApplicationDto`: a signed script or command exists on a Found path). `RemediationCheckBackgroundService` waits
+until 3 hours after the last check, so a restart neither skips a check nor runs two close together. Adopting an approved
+script this server does not have stays a person's click: the import never does it.
+
 The daily record in `native_kev_backlog_snapshots` is unique per policy, assessment method and UTC date.
 The stored series key includes the method from v3 onward. The public `basis` stays the 48-hour policy.
 An upgrade can replace a different method's live marker on its first pass without waiting for the

@@ -396,6 +396,7 @@ void _registerUseCases() {
     ..registerSingleton(GetKevCoverageGaps(locator<KevCoverageGapsRepository>()))
     ..registerSingleton(GetRemediation(locator<RemediationRepository>()))
     ..registerSingleton(SetRemediationStatus(locator<RemediationRepository>()))
+    ..registerSingleton(RunRemediationCheck(locator<RemediationRepository>()))
     ..registerSingleton(GetCveImpact(vulnerabilities))
     ..registerSingleton(GetCveImpactList(vulnerabilities))
     ..registerSingleton(GetCveRemediation(cveRemediation))

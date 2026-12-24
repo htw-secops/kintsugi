@@ -12,4 +12,9 @@ public interface IRemediationRepository
     Task AddAsync(RemediationTaskState state, CancellationToken cancellationToken);
 
     void Remove(RemediationTaskState state);
+
+    /// <summary>The last check's record, tracked so the next check can replace it. Null before the first check.</summary>
+    Task<RemediationCheck?> GetCheckAsync(CancellationToken cancellationToken);
+
+    Task AddCheckAsync(RemediationCheck check, CancellationToken cancellationToken);
 }
