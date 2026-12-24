@@ -6,6 +6,7 @@ import 'package:kintsugi_web/data/models/autonomy_mapper.dart';
 import 'package:kintsugi_web/domain/entities/autonomy.dart';
 import 'package:kintsugi_web/domain/repositories/repositories.dart';
 import 'package:kintsugi_web/domain/usecases/autonomy_usecases.dart';
+import 'package:kintsugi_web/presentation/autonomy/cve_treatment_dialog.dart';
 import 'package:kintsugi_web/presentation/autonomy/exposure_report_dialog.dart';
 
 import '../support/kev_coverage.dart';
@@ -33,6 +34,8 @@ Map<String, dynamic> _json({String? zeroBy}) => {
   'severityBands': [
     {'label': 'Critical', 'count': 1},
   ],
+  'cvesWithoutOwner': 1,
+  'cvesPastTarget': 0,
   'zeroByUtc': zeroBy,
   'zeroByNote': zeroBy == null ? 'Not enough history to estimate.' : 'Estimate only.',
   'rows': [
@@ -44,6 +47,18 @@ Map<String, dynamic> _json({String? zeroBy}) => {
       'dueUtc': null,
       'devices': 3,
       'firstSeenUtc': null,
+    },
+    {
+      'cveId': 'CVE-2026-2',
+      'cvssScore': null,
+      'severity': 'Unscored',
+      'listedUtc': null,
+      'dueUtc': null,
+      'devices': 1,
+      'firstSeenUtc': null,
+      'owner': 'Platform team',
+      'targetDate': '2026-12-31',
+      'interimControl': 'Blocked at the proxy',
     },
   ],
 };
@@ -67,8 +82,8 @@ void main() {
     expect(r.oldestFirstSeenUtc, isNull);
     expect(r.zeroByUtc, isNull);
     expect(r.ageBands.last.count, 4);
-    expect(r.rows.single.cvssScore, 9.8);
-    expect(r.rows.single.dueUtc, isNull);
+    expect(r.rows.first.cvssScore, 9.8);
+    expect(r.rows.first.dueUtc, isNull);
   });
 
   testWidgets('an unavailable report gives a reason without showing any counts or forecast', (tester) async {
@@ -157,5 +172,128 @@ void main() {
     expect(find.textContaining('Complete KEV coverage'), findsOneWidget);
     expect(find.textContaining('Estimate only.'), findsOneWidget);
     expect(find.textContaining('No date.'), findsNothing);
+  });
+
+  test('the mapper reads owner, target date, control and the two counts', () {
+    final r = exposureReportFromJson(_json());
+    expect(r.cvesWithoutOwner, 1);
+    expect(r.rows.first.owner, isNull);
+    expect(r.rows.last.owner, 'Platform team');
+    expect(r.rows.last.targetDate, DateTime.utc(2026, 12, 31));
+    expect(r.rows.last.interimControl, 'Blocked at the proxy');
+  });
+
+  testWidgets('each CVE says who owns it, or that nobody does, and Edit opens it', (tester) async {
+    final opened = <String>[];
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: ExposureReportBody(report: exposureReportFromJson(_json()), onEdit: (row) => opened.add(row.cveId))),
+    ));
+
+    expect(find.byKey(const Key('exposure-treatment-summary')), findsOneWidget);
+    expect(find.text('No owner named'), findsOneWidget);
+    expect(find.text('Owner: Platform team'), findsOneWidget);
+    expect(find.text('Until then: Blocked at the proxy'), findsOneWidget);
+    await tester.ensureVisible(find.byKey(const Key('edit-CVE-2026-2')));
+    await tester.tap(find.byKey(const Key('edit-CVE-2026-2')));
+    expect(opened, ['CVE-2026-2']);
+  });
+
+  testWidgets('the list shows the target date as the calendar day the server sent', (tester) async {
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: ExposureReportBody(report: exposureReportFromJson(_json())))));
+    expect(find.textContaining('Fix by 31 Dec 2026'), findsOneWidget);
+  });
+
+  testWidgets('without an Edit callback there are no Edit buttons', (tester) async {
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: ExposureReportBody(report: exposureReportFromJson(_json())))));
+    expect(find.text('Edit'), findsNothing);
+  });
+
+  group('the treatment form', () {
+    final row = exposureReportFromJson(_json()).rows.first;
+
+    Future<void> open(WidgetTester tester, {required Future<void> Function(CveTreatmentInput) onSave, Future<void> Function()? onClear, ExposureRow? with_}) async {
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => showDialog<bool>(
+                context: context,
+                builder: (_) => CveTreatmentDialog(row: with_ ?? row, onSave: onSave, onClear: onClear ?? () async {}),
+              ),
+              child: const Text('open'),
+            ),
+          ),
+        ),
+      ));
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('an empty owner is refused and nothing is sent', (tester) async {
+      var sent = 0;
+      await open(tester, onSave: (_) async => sent++);
+
+      await tester.tap(find.byKey(const Key('treatment-save')));
+      await tester.pump();
+
+      expect(find.text('Name who is accountable.'), findsOneWidget);
+      expect(sent, 0);
+    });
+
+    testWidgets('a filled form sends the trimmed owner and the control, with no date when none was picked', (tester) async {
+      CveTreatmentInput? got;
+      await open(tester, onSave: (input) async => got = input);
+
+      await tester.enterText(find.byKey(const Key('treatment-owner')), '  Desktop team ');
+      await tester.enterText(find.byKey(const Key('treatment-control')), 'EDR isolation rule');
+      await tester.tap(find.byKey(const Key('treatment-save')));
+      await tester.pumpAndSettle();
+
+      expect(got?.owner, 'Desktop team');
+      expect(got?.interimControl, 'EDR isolation rule');
+      expect(got?.targetDate, isNull);
+      expect(find.byKey(const Key('treatment-save')), findsNothing);   // closed
+    });
+
+    // The server sends the target as a plain date. Read as local midnight and converted to UTC it lost a day east of UTC, and an
+    // Edit that only changed the owner then saved the day before. Run this file with TZ=Australia/Sydney as well as in UTC.
+    testWidgets('a target date keeps its calendar day, shown and saved again unchanged', (tester) async {
+      final dated = exposureReportFromJson(_json()).rows.last;
+      CveTreatmentInput? got;
+      await open(tester, with_: dated, onSave: (input) async => got = input);
+
+      expect(find.text('Fix by 31 Dec 2026'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('treatment-save')));
+      await tester.pumpAndSettle();
+
+      expect((got!.targetDate!.year, got!.targetDate!.month, got!.targetDate!.day), (2026, 12, 31));
+    });
+
+    testWidgets('a failed save keeps the form open and says so', (tester) async {
+      await open(tester, onSave: (_) async => throw Exception('boom'));
+
+      await tester.enterText(find.byKey(const Key('treatment-owner')), 'Desktop team');
+      await tester.tap(find.byKey(const Key('treatment-save')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('treatment-error')), findsOneWidget);
+      expect(find.byKey(const Key('treatment-save')), findsOneWidget);
+    });
+
+    testWidgets('Remove is offered only when something is recorded', (tester) async {
+      await open(tester, onSave: (_) async {});
+      expect(find.byKey(const Key('treatment-clear')), findsNothing);
+    });
+
+    testWidgets('Remove clears it', (tester) async {
+      var cleared = 0;
+      final recorded = exposureReportFromJson(_json()).rows.last;
+      await open(tester, onSave: (_) async {}, onClear: () async => cleared++, with_: recorded);
+
+      await tester.tap(find.byKey(const Key('treatment-clear')));
+      await tester.pumpAndSettle();
+
+      expect(cleared, 1);
+    });
   });
 }

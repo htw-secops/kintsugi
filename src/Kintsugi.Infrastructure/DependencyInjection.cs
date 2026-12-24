@@ -57,6 +57,7 @@ public static class DependencyInjection
         services.AddSingleton<ISecurityAgentExpectations, SecurityAgentExpectations>();
         services.TryAddSingleton(TimeProvider.System);
         services.AddScoped<IKevExposureRepository, KevExposureRepository>();
+        services.AddScoped<ICveTreatmentRepository, CveTreatmentRepository>();
         services.AddScoped<IKevCoverageGapReader, KevCoverageGapReader>();
         services.AddSingleton<IKevRefreshPublisher, KevRefreshPublisher>();
         services.AddHttpClient(Kintsugi.Infrastructure.EndOfLife.EndOfLifeCatalog.ClientName, client => client.Timeout = TimeSpan.FromSeconds(20));

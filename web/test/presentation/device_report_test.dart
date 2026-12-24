@@ -308,8 +308,6 @@ class _AutonomyRepo implements AutonomyRepository {
   Future<MostExposedDevices> mostExposedDevices({int take = 5}) async => throw const ApiException('no device ranking');
 
   @override
-  Future<EndOfLifeReport> endOfLifeReport() async => throw const ApiException('no report');
-  @override
   Future<ExposureReport> exposureReport() async => throw const ApiException('no report');
 
   @override
@@ -317,6 +315,15 @@ class _AutonomyRepo implements AutonomyRepository {
 
   @override
   Future<SystemUpdateStatus> systemUpdates(String system) async => throw const ApiException('no system updates');
+
+  @override
+  Future<void> setCveTreatment(String cveId, {required String owner, DateTime? targetDate, String? interimControl}) async {}
+
+  @override
+  Future<void> clearCveTreatment(String cveId) async {}
+
+  @override
+  Future<EndOfLifeReport> endOfLifeReport() async => throw const ApiException('no report');
 
   @override
   Future<AutonomyPatchNowResult> patchNow(String key, {required int expectedConnected, required bool includeOffline}) =>
@@ -672,6 +679,7 @@ void main() {
                 ReportColumns() => '${b.title} ${b.ownLabel} ${b.adminLabel}',
                 ReportBars() => b.title,
                 ReportLine() => b.title,
+                ReportArea() => b.title,
               },
           ],
         ].join('\n');

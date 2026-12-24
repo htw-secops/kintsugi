@@ -6,10 +6,13 @@ import '../../core/platform/page_navigator.dart';
 import '../../domain/entities/autonomy.dart';
 import '../../domain/usecases/autonomy_usecases.dart';
 import '../vulnerabilities/kev_coverage_notice.dart';
+import 'cve_treatment_dialog.dart';
 
 /// Where the CSV of the same report is served. A plain GET with the session cookie, answered as an attachment.
 const exposureReportCsvUrl = '/api/admin/autonomy/v2/exposure-report.csv';
 
+/// A target date is a calendar day, so it is shown as stored: `toLocal` would show the day before west of UTC.
+String _calendarDay(DateTime d) => DateFormat('d MMM yyyy').format(d);
 String _day(DateTime? d) => d == null ? 'unknown' : DateFormat('d MMM yyyy').format(d.toLocal());
 
 /// Opens the exposure report: the exploited CVEs still open, how old they are and when they may reach zero.
@@ -24,7 +27,19 @@ class ExposureReportDialog extends StatefulWidget {
 }
 
 class _ExposureReportDialogState extends State<ExposureReportDialog> {
-  late final Future<ExposureReport> _report = locator<GetExposureReport>()();
+  late Future<ExposureReport> _report = locator<GetExposureReport>()();
+
+  Future<void> _edit(ExposureRow row) async {
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (_) => CveTreatmentDialog(
+        row: row,
+        onSave: (input) => locator<SetCveTreatment>()(row.cveId, owner: input.owner, targetDate: input.targetDate, interimControl: input.interimControl),
+        onClear: () => locator<ClearCveTreatment>()(row.cveId),
+      ),
+    );
+    if (saved == true && mounted) setState(() => _report = locator<GetExposureReport>()());
+  }
 
   @override
   Widget build(BuildContext context) => AlertDialog(
@@ -45,7 +60,7 @@ class _ExposureReportDialogState extends State<ExposureReportDialog> {
               child: Center(child: CircularProgressIndicator()),
             );
           }
-          return ExposureReportBody(report: report);
+          return ExposureReportBody(report: report, onEdit: _edit);
         },
       ),
     ),
@@ -61,9 +76,15 @@ class _ExposureReportDialogState extends State<ExposureReportDialog> {
 }
 
 class ExposureReportBody extends StatelessWidget {
-  const ExposureReportBody({super.key, required this.report});
+  const ExposureReportBody({super.key, required this.report, this.onEdit});
 
   final ExposureReport report;
+
+  /// Opens the form for one CVE. Null hides the Edit buttons.
+  final void Function(ExposureRow row)? onEdit;
+
+  /// The most CVEs listed here; the CSV holds all of them.
+  static const maxListed = 50;
 
   @override
   Widget build(BuildContext context) {
@@ -111,6 +132,18 @@ class ExposureReportBody extends StatelessWidget {
               Text('By severity (CVEs)', style: bold),
               for (final b in report.severityBands) Text('${b.label}: ${b.count}'),
             ],
+            const SizedBox(height: 12),
+            Text('Who answers for each CVE', style: bold),
+            Text(
+              'Without an owner: ${report.cvesWithoutOwner}. Past their target date: ${report.cvesPastTarget}.',
+              key: const Key('exposure-treatment-summary'),
+            ),
+            for (final row in report.rows.take(maxListed)) _CveRow(row: row, onEdit: onEdit),
+            if (report.rows.length > maxListed)
+              Text(
+                'Showing $maxListed of ${report.rows.length} CVEs, most devices first. The CSV lists all of them.',
+                key: const Key('exposure-more'),
+              ),
           ],
           if (report.coverage?.partial != false) ...[
             const SizedBox(height: 12),
@@ -127,6 +160,34 @@ class ExposureReportBody extends StatelessWidget {
           ],
         ],
       ),
+    );
+  }
+}
+
+class _CveRow extends StatelessWidget {
+  const _CveRow({required this.row, required this.onEdit});
+
+  final ExposureRow row;
+  final void Function(ExposureRow row)? onEdit;
+
+  @override
+  Widget build(BuildContext context) {
+    final late = row.targetDate != null && row.targetDate!.isBefore(DateTime.now().toUtc().subtract(const Duration(days: 1)));
+    return Padding(
+      key: Key('cve-${row.cveId}'),
+      padding: const EdgeInsets.only(top: 6),
+      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('${row.cveId} · ${row.severity} · ${row.devices} ${row.devices == 1 ? 'device' : 'devices'} · listed ${_day(row.listedUtc)}',
+                style: const TextStyle(fontWeight: FontWeight.w600)),
+            Text(row.owner == null ? 'No owner named' : 'Owner: ${row.owner}', key: Key('owner-${row.cveId}')),
+            if (row.targetDate != null) Text('Fix by ${_calendarDay(row.targetDate!)}${late ? ' (past)' : ''}'),
+            if (row.interimControl != null) Text('Until then: ${row.interimControl}'),
+          ]),
+        ),
+        if (onEdit != null) TextButton(key: Key('edit-${row.cveId}'), onPressed: () => onEdit!(row), child: const Text('Edit')),
+      ]),
     );
   }
 }

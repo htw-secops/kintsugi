@@ -42,6 +42,7 @@ class KintsugiTextField extends StatelessWidget {
     this.enabled = true,
     this.minLines,
     this.maxLines = 1,
+    this.maxLength,
   });
 
   final TextEditingController controller;
@@ -53,6 +54,9 @@ class KintsugiTextField extends StatelessWidget {
   /// on one line, which is what the default of 1 keeps.
   final int? minLines;
   final int? maxLines;
+
+  /// The most characters the box takes, typed or pasted; the box shows a count. Null is no limit.
+  final int? maxLength;
 
   /// A field-level validation failure, taken from the API's `ValidationProblemDetails`. The Razor
   /// forms could only render one flat list because `ModelState.AddModelError(string.Empty, …)`
@@ -85,6 +89,7 @@ class KintsugiTextField extends StatelessWidget {
         keyboardType: keyboardType,
         minLines: minLines,
         maxLines: maxLines,
+        maxLength: maxLength,
         enabled: enabled,
         onChanged: onChanged,
         onEditingComplete: onEditingComplete,

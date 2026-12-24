@@ -476,6 +476,95 @@ class KevBacklog extends Equatable {
   List<Object?> get props => [series, today, target, syncedAtUtc, validUntilUtc, topDevices, coverage];
 }
 
+/// A count under a label, for the exposure report's age and severity bands. Mirrors `ExposureBandDto`.
+class ExposureBand extends Equatable {
+  const ExposureBand({required this.label, required this.count});
+
+  final String label;
+  final int count;
+
+  @override
+  List<Object?> get props => [label, count];
+}
+
+/// One exploited CVE still open on a device. Mirrors `ExposureReportRowDto`.
+class ExposureRow extends Equatable {
+  const ExposureRow({
+    required this.cveId,
+    required this.cvssScore,
+    required this.severity,
+    required this.listedUtc,
+    required this.dueUtc,
+    required this.devices,
+    required this.firstSeenUtc,
+    this.owner,
+    this.targetDate,
+    this.interimControl,
+  });
+
+  final String cveId;
+  final double? cvssScore;
+  final String severity;
+  final DateTime? listedUtc;
+  final DateTime? dueUtc;
+  final int devices;
+  final DateTime? firstSeenUtc;
+
+  /// Who is accountable, the day it should be fixed by and what protects devices until then. Null when not set.
+  final String? owner;
+  final DateTime? targetDate;
+  final String? interimControl;
+
+  @override
+  List<Object?> get props => [cveId, cvssScore, severity, listedUtc, dueUtc, devices, firstSeenUtc, owner, targetDate, interimControl];
+}
+
+/// The outstanding exploited CVEs, how old they are and an estimate of when they reach zero. Mirrors `ExposureReportDto`.
+/// [zeroByUtc] is an estimate, and null when the trend gives no honest date: [zeroByNote] says which.
+class ExposureReport extends Equatable {
+  const ExposureReport({
+    required this.asOfUtc,
+    required this.devicesOpen,
+    required this.devicesPastTarget,
+    required this.cvesOpen,
+    required this.deviceCvePairs,
+    required this.oldestListedUtc,
+    required this.newestListedUtc,
+    required this.oldestFirstSeenUtc,
+    required this.newestFirstSeenUtc,
+    required this.ageBands,
+    required this.severityBands,
+    this.cvesWithoutOwner = 0,
+    this.cvesPastTarget = 0,
+    required this.zeroByUtc,
+    required this.zeroByNote,
+    required this.rows,
+    this.coverage,
+  });
+
+  final DateTime asOfUtc;
+  final int devicesOpen;
+  final int devicesPastTarget;
+  final int cvesOpen;
+  final int deviceCvePairs;
+  final DateTime? oldestListedUtc;
+  final DateTime? newestListedUtc;
+  final DateTime? oldestFirstSeenUtc;
+  final DateTime? newestFirstSeenUtc;
+  final List<ExposureBand> ageBands;
+  final List<ExposureBand> severityBands;
+  final int cvesWithoutOwner;
+  final int cvesPastTarget;
+  final DateTime? zeroByUtc;
+  final String zeroByNote;
+  final List<ExposureRow> rows;
+  final KevCoverage? coverage;
+
+  @override
+  List<Object?> get props => [asOfUtc, devicesOpen, devicesPastTarget, cvesOpen, deviceCvePairs, oldestListedUtc, newestListedUtc,
+        oldestFirstSeenUtc, newestFirstSeenUtc, ageBands, severityBands, cvesWithoutOwner, cvesPastTarget, zeroByUtc, zeroByNote, rows, coverage];
+}
+
 /// One operating system release in the end-of-life report. Mirrors `EndOfLifeRowDto`. [status] is `EndOfLife`, `EndsSoon`,
 /// `Supported` or `Unknown`; an unknown one is never shown as supported.
 class EndOfLifeRow extends Equatable {
@@ -515,98 +604,6 @@ class EndOfLifeReport extends Equatable {
 
   @override
   List<Object?> get props => [asOfUtc, sourceFetchedUtc, devicesChecked, devicesEndOfLife, devicesEndingSoon, devicesUnknown, rows, sourceNote];
-}
-
-/// A count under a label, for the exposure report's age and severity bands. Mirrors `ExposureBandDto`.
-class ExposureBand extends Equatable {
-  const ExposureBand({required this.label, required this.count});
-
-  final String label;
-  final int count;
-
-  @override
-  List<Object?> get props => [label, count];
-}
-
-/// One exploited CVE still open on a device. Mirrors `ExposureReportRowDto`.
-class ExposureRow extends Equatable {
-  const ExposureRow({
-    required this.cveId,
-    required this.cvssScore,
-    required this.severity,
-    required this.listedUtc,
-    required this.dueUtc,
-    required this.devices,
-    required this.firstSeenUtc,
-  });
-
-  final String cveId;
-  final double? cvssScore;
-  final String severity;
-  final DateTime? listedUtc;
-  final DateTime? dueUtc;
-  final int devices;
-  final DateTime? firstSeenUtc;
-
-  @override
-  List<Object?> get props => [cveId, cvssScore, severity, listedUtc, dueUtc, devices, firstSeenUtc];
-}
-
-/// The outstanding exploited CVEs, how old they are and an estimate of when they reach zero. Mirrors `ExposureReportDto`.
-/// [zeroByUtc] is an estimate, and null when the trend gives no honest date: [zeroByNote] says which.
-class ExposureReport extends Equatable {
-  const ExposureReport({
-    required this.asOfUtc,
-    required this.devicesOpen,
-    required this.devicesPastTarget,
-    required this.cvesOpen,
-    required this.deviceCvePairs,
-    required this.oldestListedUtc,
-    required this.newestListedUtc,
-    required this.oldestFirstSeenUtc,
-    required this.newestFirstSeenUtc,
-    required this.ageBands,
-    required this.severityBands,
-    required this.zeroByUtc,
-    required this.zeroByNote,
-    required this.rows,
-    this.coverage,
-  });
-
-  final DateTime asOfUtc;
-  final int devicesOpen;
-  final int devicesPastTarget;
-  final int cvesOpen;
-  final int deviceCvePairs;
-  final DateTime? oldestListedUtc;
-  final DateTime? newestListedUtc;
-  final DateTime? oldestFirstSeenUtc;
-  final DateTime? newestFirstSeenUtc;
-  final List<ExposureBand> ageBands;
-  final List<ExposureBand> severityBands;
-  final DateTime? zeroByUtc;
-  final String zeroByNote;
-  final List<ExposureRow> rows;
-  final KevCoverage? coverage;
-
-  @override
-  List<Object?> get props => [
-    asOfUtc,
-    devicesOpen,
-    devicesPastTarget,
-    cvesOpen,
-    deviceCvePairs,
-    oldestListedUtc,
-    newestListedUtc,
-    oldestFirstSeenUtc,
-    newestFirstSeenUtc,
-    ageBands,
-    severityBands,
-    zeroByUtc,
-    zeroByNote,
-    rows,
-    coverage,
-  ];
 }
 
 /// One Windows PC that does not have the newest monthly update. Mirrors `WindowsUpdateDeviceDto`.

@@ -1,0 +1,20 @@
+{
+  "changes": [
+    {
+      "kind": "new",
+      "text": "The Autonomy report has an Audience choice, Internal or Customer. A customer copy leaves out why patching is slow and how to be faster, and never names a device."
+    },
+    {
+      "kind": "new",
+      "text": "Under For a customer's questions, the report can now include the KEV backlog with its daily chart, the most exposed applications and devices, and a Security policy and procedures section. Add the questions a customer asks with the + buttons, group them under topics, write the answers, and the report numbers them 1, 1.1, 1.2. Choose whether the questions print at the top or at the end of the report."
+    },
+    {
+      "kind": "improved",
+      "text": "The Patches per month chart is bigger and drawn as 3D bars with a scale, on the Autonomy page and in the report. Patches over time says so in words when a period has none and adds a line comparing the last two months, and the trend lines have a filled area."
+    },
+    {
+      "kind": "fixed",
+      "text": "The outstanding exploited vulnerabilities section now says devices past the 48-hour target, the same target the rest of Kintsugi uses."
+    }
+  ]
+}

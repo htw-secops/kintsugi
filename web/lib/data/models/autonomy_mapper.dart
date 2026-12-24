@@ -222,6 +222,13 @@ KevBacklog kevBacklogFromJson(Map<String, dynamic> j) {
   );
 }
 
+/// A plain date such as `2026-12-31` (the server's `DateOnly`), kept as that calendar day at UTC midnight. Reading it as local
+/// midnight and calling `toUtc` moved it back a day east of UTC, and the edit form then saved the earlier day.
+DateTime? _optCalendarDate(Object? v) {
+  final d = v is String ? DateTime.tryParse(v) : null;
+  return d == null ? null : DateTime.utc(d.year, d.month, d.day);
+}
+
 DateTime? _eolDate(Object? v) => v is String ? DateTime.tryParse(v) : null;
 
 EndOfLifeReport endOfLifeReportFromJson(Map<String, dynamic> j) => EndOfLifeReport(
@@ -269,6 +276,8 @@ ExposureReport exposureReportFromJson(Map<String, dynamic> j) {
       newestFirstSeenUtc: _optDate(j['newestFirstSeenUtc']),
       ageBands: [for (final b in (j['ageBands'] as List<dynamic>? ?? const [])) _band(b as Map<String, dynamic>)],
       severityBands: [for (final b in (j['severityBands'] as List<dynamic>? ?? const [])) _band(b as Map<String, dynamic>)],
+      cvesWithoutOwner: _int(j['cvesWithoutOwner']),
+      cvesPastTarget: _int(j['cvesPastTarget']),
       zeroByUtc: _optDate(j['zeroByUtc']),
       zeroByNote: j['zeroByNote'] as String? ?? '',
       rows: [
@@ -281,6 +290,9 @@ ExposureReport exposureReportFromJson(Map<String, dynamic> j) {
             dueUtc: _optDate(r['dueUtc']),
             devices: _int(r['devices']),
             firstSeenUtc: _optDate(r['firstSeenUtc']),
+            owner: r['owner'] as String?,
+            targetDate: _optCalendarDate(r['targetDate']),
+            interimControl: r['interimControl'] as String?,
           ),
       ],
     );

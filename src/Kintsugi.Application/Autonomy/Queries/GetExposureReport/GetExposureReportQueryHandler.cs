@@ -7,7 +7,7 @@ namespace Kintsugi.Application.Autonomy.Queries.GetExposureReport;
 
 public sealed class GetExposureReportQueryHandler(
     IVulnerabilityRepository vulnerabilities, IKevBacklogSnapshotRepository snapshots,
-    IKevExposureRepository exposures, TimeProvider time)
+    IKevExposureRepository exposures, ICveTreatmentRepository treatmentRepository, TimeProvider time)
     : IRequestHandler<GetExposureReportQuery, ExposureReportDto>
 {
     public async Task<ExposureReportDto> Handle(GetExposureReportQuery request, CancellationToken cancellationToken)
@@ -31,6 +31,8 @@ public sealed class GetExposureReportQueryHandler(
         now = time.GetUtcNow();
         if (!reading.IsCurrent(now) || now.UtcDateTime.Date != today.UtcDateTime.Date)
             throw new ExternalServiceException("The KEV assessment expired while preparing the report.");
-        return ExposureReport.Build(now, reading, cves, history);
+
+        var treatments = (await treatmentRepository.GetAllReadOnlyAsync(cancellationToken)).ToDictionary(t => t.CveId, StringComparer.OrdinalIgnoreCase);
+        return ExposureReport.Build(now, reading, cves, history, treatments);
     }
 }

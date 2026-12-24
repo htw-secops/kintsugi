@@ -3285,6 +3285,19 @@ history before the first snapshot cannot be rebuilt. "Prior" is the snapshot a w
 lines need two days. This is also how Kintsugi is prepared, but not wired, to feed another report: the ids
 and the read are stable. There is deliberately no machine-to-machine token.
 
+**The exposure report answers "what is outstanding, how old, when zero" from the same data as the KEV chart.** `GET /api/admin/autonomy/exposure-report`
+(and `.csv`) is `GetExposureReportQuery`, built by the pure `ExposureReport.Build` from `HostCveExposure.LoadOpenExploitedAsync`, the CVE rows and `HostKevExposure`, so it cannot
+disagree with the chart. It carries two ages and says whose each is: `OldestListedUtc` is CISA's date added (the age that counts), and `OldestFirstSeenUtc` is only when Kintsugi
+first recorded the CVE on a device, so it is later than the real age for anything open before recording began. Its "zero by" date is a straight line through the last 30 recorded
+days of devices open (`ExposureReport.ZeroBy`): null with a stated reason when there are fewer than 7 points, the line is flat or rising, or zero is over a year away, because patching
+is not linear and new listings raise the count. It covers exploited CVEs matched through a confirmed CPE mapping, a Windows build with an update revision, and Linux packages; it does
+not cover network devices or anything unmapped, and the screen says so. **Who answers for each CVE is a record of its own, `CveTreatment`** (`cve_treatments`, one row per CVE, set from the report's Edit button through
+`PUT`/`DELETE /api/admin/vulnerabilities/cve-treatments/{cveId}`): an owner (required, a name or a role), a target date and an interim control (both optional), and who changed it
+and when, from the session and never the body. It is per CVE, not per device, because the owner and the control are decisions about the vulnerability and the devices it reaches change
+with every inventory report. It changes nothing about patching or the counts: a CVE stays open until its match goes away, whatever its owner or control says. The report carries each
+row's owner, target date and control, and counts the CVEs with no owner and the ones past their target date (a missing date is not late). Only a CVE Kintsugi holds a row for can be
+given one. **The CSV now holds text an administrator typed**, so `ExposureReport.Cell` quotes a cell that has a comma, quote or line break and puts an apostrophe in front of one that
+starts with `=`, `+`, `-`, `@`, a tab or a return, so a spreadsheet reads it as text and never as a formula.
 **The operating system support report says which devices run a system its vendor no longer fixes** (`GET /api/admin/autonomy/end-of-life-report`, and `.csv`; Autonomy's "OS support" button).
 Each device is matched from what its agent reports (`EndOfLifeReport.Resolve`: macOS by major version, Windows by family, release and edition, Linux by os-release `ID` and `VERSION_ID`) to a release on
 endoflife.date, whose `eolFrom` is the day fixes stop. **A device that cannot be matched, or whose dates could not be read, is `Unknown` and counted as such, never supported**: a gap must not read as a clean

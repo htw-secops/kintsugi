@@ -16,6 +16,15 @@ String monthShort(String month) {
   return date == null ? month : DateFormat('MMM').format(date);
 }
 
+/// What the last two months say together, or null with fewer than two: "December 2026: 0 patches (down 100%) against 30 in November 2026."
+String? monthsRead(List<AutonomyMonth> months) {
+  if (months.length < 2) return null;
+  final last = months[months.length - 1], prev = months[months.length - 2];
+  final pct = prev.total == 0 ? null : ((last.total - prev.total) * 100 / prev.total).round();
+  final change = pct == null || pct == 0 ? '' : ' (${pct > 0 ? 'up' : 'down'} ${pct.abs()}%)';
+  return '${monthLabel(last.month)}: ${last.total} patches$change against ${prev.total} in ${monthLabel(prev.month)}.';
+}
+
 /// The month the page opens on: the current one.
 String currentMonth(DateTime now) => DateFormat('yyyy-MM').format(now.toUtc());
 

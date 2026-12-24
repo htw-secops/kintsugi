@@ -1299,6 +1299,32 @@ and pinned by `test/data/host_asset_mapper_test.dart`; every field may be absent
   saved settings and then re-reads the status; a null answer means the pull is switched off here. Its errors are kept
   apart from the settings error so a failed pull does not read as a failed save.
 
+## The Autonomy report's sections for a customer
+
+The Report tab builds one `ReportDocument` that the preview draws and the PDF writes (`autonomy_report.dart`), so what is
+checked on screen is what is downloaded. Three optional sections answer a customer's questionnaire: outstanding exploited
+vulnerabilities, who answers for each CVE, and operating system support. They use the exposure and end-of-life reports
+(`GetExposureReport`, `GetEndOfLifeReport`), read when the page opens and passed to `buildAutonomyReport`.
+
+**Everything that names something starts off.** Each section is unticked, and inside it the detail (the CVE list, the owner
+names with target dates and controls, the operating system list) is a second box, shown only while its section is ticked and
+unticked at first. A detail box does nothing while its section is off. With the data unread, a ticked section says so rather
+than showing zeros. Lists stop at `reportDetailLimit` (100); the CSV downloads in the two dialogs stay complete and are for
+the administrator's own use. A new section that names people or devices follows the same rule.
+
+**Audience, KEV backlog, most exposed and the policy text.** `ReportOptions.audience` is Internal or Customer. A customer copy
+drops "Why patching is slow" and "How to be faster" and **never names a device**, whatever box is ticked: Most exposed shows
+"Device A", "Device B", and the "Name the devices" box is not offered. The KEV section draws only `KevBacklog.trendPoints`, the
+days assessed the same way, so a drop in coverage never draws as a drop in exposure; with partial coverage it leaves the chart
+out and says why. The security policy section prints `policyItems`: question and answer pairs the Report tab prefills from
+`defaultPolicyItems`, and the administrator edits, removes or adds to (the + button) for each customer before downloading.
+They are held in the page, not saved. The report numbers the items with a question, bold, with the answer under
+each, and leaves out an item with no question. **"+ Add topic" adds a heading with no answer**: a question after a topic is
+numbered under it (1, 1.1, 1.2, then 2, 2.1), a question before any topic is 1, 2, 3. `policyNumbers` works the numbers out for
+both the Report tab and the report, so what is typed and what is printed cannot disagree. `policyFirst` ("Place the questions: At the top / At the end") puts the section before the executive summary instead of after the rest, for a customer who wants the answers first; it moves nothing else. A question under a topic (5.1) and its answer are set in by `policyIndent` (`ReportText.indent`), so the topic stands out. The
+defaults say only what Kintsugi does (the 48-hour clock, the NVD and KEV sources, owner, target date and interim control); the
+policy itself is the administrator's, so do not add a claim about a certification or a process Kintsugi cannot show.
+
 ## CrowdStrike and Snipe-IT status, and the Coverage panel (IP-1320)
 
 The server's half (what the snapshots are, the matching, the severity order of the word, why servers count in two of the numbers)

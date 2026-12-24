@@ -141,6 +141,8 @@ class _Repo implements AutonomyRepository {
   int kevReads = 0;
   KevBacklog? reading;
   Map<String, dynamic> json;
+  ExposureReport? exposure;
+  EndOfLifeReport? endOfLife;
   final asked = <(AutonomyPeriod, String?)>[];
   final patched = <(String, int, bool)>[];
   ApiException? patchError;
@@ -171,9 +173,16 @@ class _Repo implements AutonomyRepository {
   Future<MostExposedDevices> mostExposedDevices({int take = 5}) async => throw const ApiException('no device ranking');
 
   @override
-  Future<EndOfLifeReport> endOfLifeReport() async => throw const ApiException('no report');
+  Future<ExposureReport> exposureReport() async => exposure ?? (throw const ApiException('no report'));
+
   @override
-  Future<ExposureReport> exposureReport() async => throw const ApiException('no report');
+  Future<void> setCveTreatment(String cveId, {required String owner, DateTime? targetDate, String? interimControl}) async {}
+
+  @override
+  Future<void> clearCveTreatment(String cveId) async {}
+
+  @override
+  Future<EndOfLifeReport> endOfLifeReport() async => endOfLife ?? (throw const ApiException('no report'));
 
   @override
   Future<WindowsUpdateStatus> windowsUpdates() async => throw const ApiException('no Windows updates');
@@ -243,6 +252,50 @@ class _Saver implements FileSaver {
       saved.add((bytes, fileName, mimeType));
 }
 
+final _exposure = ExposureReport(
+  asOfUtc: DateTime.utc(2026, 12, 17),
+  devicesOpen: 7,
+  devicesPastTarget: 3,
+  cvesOpen: 2,
+  deviceCvePairs: 9,
+  oldestListedUtc: DateTime.utc(2025, 3, 1),
+  newestListedUtc: DateTime.utc(2026, 12, 1),
+  oldestFirstSeenUtc: DateTime.utc(2025, 4, 1),
+  newestFirstSeenUtc: DateTime.utc(2026, 12, 2),
+  ageBands: const [ExposureBand(label: 'Over 1 year', count: 1)],
+  severityBands: const [ExposureBand(label: 'High', count: 2)],
+  cvesWithoutOwner: 1,
+  cvesPastTarget: 1,
+  zeroByUtc: null,
+  zeroByNote: 'The trend is flat.',
+  rows: [
+    ExposureRow(
+      cveId: 'CVE-2025-1111',
+      cvssScore: 8.8,
+      severity: 'High',
+      listedUtc: DateTime.utc(2025, 3, 1),
+      dueUtc: null,
+      devices: 4,
+      firstSeenUtc: null,
+      owner: 'Alex Owner',
+      targetDate: DateTime.utc(2026, 12, 31),
+      interimControl: 'Blocked at the gateway',
+    ),
+    const ExposureRow(cveId: 'CVE-2026-2222', cvssScore: null, severity: 'Unscored', listedUtc: null, dueUtc: null, devices: 3, firstSeenUtc: null),
+  ],
+);
+
+final _endOfLife = EndOfLifeReport(
+  asOfUtc: DateTime.utc(2026, 12, 17),
+  sourceFetchedUtc: null,
+  devicesChecked: 45,
+  devicesEndOfLife: 2,
+  devicesEndingSoon: 0,
+  devicesUnknown: 5,
+  rows: [EndOfLifeRow(operatingSystem: 'Windows 11 23H2 Home', devices: 2, status: 'EndOfLife', endOfLife: DateTime.utc(2025, 11, 11))],
+  sourceNote: 'Dates come from endoflife.date.',
+);
+
 String _words(ReportDocument d) => [
       for (final s in d.sections) ...[
         s.title,
@@ -255,6 +308,7 @@ String _words(ReportDocument d) => [
             ReportColumns() => b.title,
             ReportBars() => '${b.title} ${b.items.map((i) => '${i.$1} ${i.$2}').join(' ')}',
             ReportLine() => b.title,
+            ReportArea() => '${b.title} ${b.lowerLabel} ${b.upperLabel}',
           },
       ],
     ].join('\n');
@@ -448,6 +502,62 @@ void main() {
       expect(hostEventKindFromJson('UnexpectedShutdown'), HostEventKind.unexpectedShutdown);
       expect(HostEventKind.hardwareErrorFatal.group, HostEventGroup.health);
       expect(shutdown.summary, 'Shut down without being asked (Kernel-Power 41)');
+    });
+  });
+
+  group('the report sections for a customer', () {
+    ReportDocument build(ReportOptions o, {bool withData = true}) =>
+        buildAutonomyReport(data, o, DateTime(2026, 12, 17), exposure: withData ? _exposure : null, endOfLife: withData ? _endOfLife : null);
+
+    test('are left out unless ticked', () {
+      final titles = build(const ReportOptions()).sections.map((s) => s.title);
+
+      expect(titles, isNot(contains('Outstanding exploited vulnerabilities')));
+      expect(titles, isNot(contains('Who answers for each exploited CVE')));
+      expect(titles, isNot(contains('Operating system support')));
+    });
+
+    test('show only numbers until their detail is ticked', () {
+      final text = _words(build(const ReportOptions(exposure: true, ownership: true, osSupport: true)));
+
+      expect(text, contains('2 exploited CVEs open'));
+      expect(text, contains('1 without an owner'));
+      expect(text, contains('2 support ended'));
+      expect(text, isNot(contains('CVE-2025-1111')));
+      expect(text, isNot(contains('Alex Owner')));
+      expect(text, isNot(contains('Blocked at the gateway')));
+      expect(text, isNot(contains('Windows 11 23H2')));
+    });
+
+    test('add each detail only when that detail is ticked', () {
+      final cves = _words(build(const ReportOptions(exposure: true, exposureCves: true)));
+      expect(cves, contains('CVE-2025-1111'));
+      expect(cves, isNot(contains('Alex Owner')));
+
+      final owners = _words(build(const ReportOptions(ownership: true, ownershipDetail: true)));
+      expect(owners, contains('Alex Owner'));
+      expect(owners, contains('Blocked at the gateway'));
+      // A calendar day, so it reads 31 Dec in every time zone (run under TZ=America/Los_Angeles too).
+      expect(owners, contains('31 Dec 2026'));
+
+      final systems = _words(build(const ReportOptions(osSupport: true, osSupportRows: true)));
+      expect(systems, contains('Windows 11 23H2 Home'));
+    });
+
+    test('a detail box does nothing while its section is off', () {
+      final text = _words(build(const ReportOptions(exposureCves: true, ownershipDetail: true, osSupportRows: true)));
+
+      expect(text, isNot(contains('CVE-2025-1111')));
+      expect(text, isNot(contains('Alex Owner')));
+      expect(text, isNot(contains('Windows 11 23H2')));
+    });
+
+    test('say so when the data could not be read, instead of showing zeros', () {
+      final doc = build(const ReportOptions(exposure: true, ownership: true, osSupport: true), withData: false);
+
+      expect(doc.sections.where((s) => _words(ReportDocument(title: '', subtitle: '', sections: [s])).contains('could not be read')), hasLength(3));
+      expect(_words(doc), contains('could not be read'));
+      expect(_words(doc), isNot(contains('exploited CVEs open')));
     });
   });
 
@@ -969,6 +1079,107 @@ void main() {
       expect(saver.saved.single.$3, 'application/pdf');
       expect(ascii.decode(saver.saved.single.$1.sublist(0, 5)), '%PDF-');
       expect(find.textContaining('saved as a PDF'), findsOneWidget);
+    });
+
+    testWidgets('a customer section shows counts, and its detail box adds the names to the preview and the PDF', (tester) async {
+      repo.exposure = _exposure;
+      repo.endOfLife = _endOfLife;
+      locator
+        ..registerSingleton(GetExposureReport(repo))
+        ..registerSingleton(GetEndOfLifeReport(repo));
+      await pump(tester);
+      await tester.tap(find.text('REPORT'));
+      await tester.pumpAndSettle();
+      expect(find.text('Who answers for each exploited CVE'), findsNothing);
+
+      await tester.tap(find.byKey(const Key('report-ownership')));
+      await tester.pumpAndSettle();
+      expect(find.text('Who answers for each exploited CVE'), findsOneWidget);
+      expect(find.text('Alex Owner'), findsNothing);
+
+      await tester.tap(find.byKey(const Key('report-ownership-detail')));
+      await tester.pumpAndSettle();
+      expect(find.text('Alex Owner'), findsOneWidget);
+
+      await tester.tap(find.text('Download PDF'));
+      await tester.pumpAndSettle();
+      expect(saver.saved, hasLength(1));
+    });
+
+    testWidgets('the audience choice drops the internal sections and offers no device names for a customer', (tester) async {
+      await pump(tester);
+      await tester.tap(find.text('REPORT'));
+      await tester.pumpAndSettle();
+      expect(find.text('How to be faster'), findsNWidgets(2)); // the box and the section
+
+      await tester.tap(find.byKey(const Key('report-most-exposed')));
+      await tester.tap(find.byKey(const Key('report-ownership')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('report-most-exposed-names')), findsOneWidget);
+      expect(find.byKey(const Key('report-ownership-detail')), findsOneWidget);
+
+      await tester.tap(find.descendant(of: find.byKey(const Key('report-audience')), matching: find.text('Customer')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('How to be faster'), findsNothing);
+      expect(find.byKey(const Key('report-most-exposed-names')), findsNothing);
+      expect(find.byKey(const Key('report-ownership-detail')), findsNothing); // owner names never reach a customer
+      expect(find.textContaining('customer'), findsWidgets); // the preview's subtitle
+    });
+
+    testWidgets('questions can be edited, added and removed, and are numbered in the report', (tester) async {
+      await pump(tester);
+      await tester.tap(find.text('REPORT'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('report-policy-question-0')), findsNothing);
+
+      await tester.tap(find.byKey(const Key('report-policy')));
+      await tester.pumpAndSettle();
+      expect(find.text('Security policy and procedures'), findsNWidgets(2)); // the box and the section
+      expect(find.byKey(const Key('report-policy-question-3')), findsOneWidget);
+      expect(find.byKey(const Key('report-policy-question-4')), findsNothing);
+
+      // Placing the questions at the top moves the section above the executive summary in the preview.
+      await tester.ensureVisible(find.text('At the top'));
+      await tester.tap(find.text('At the top'));
+      await tester.pumpAndSettle();
+      final section = find.text('Security policy and procedures').last;
+      await tester.ensureVisible(section);
+      expect(tester.getTopLeft(section).dy, lessThan(tester.getTopLeft(find.text('Executive summary').last).dy));
+      await tester.ensureVisible(find.text('At the end'));
+      await tester.tap(find.text('At the end'));
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.byKey(const Key('report-policy-add')));
+      await tester.tap(find.byKey(const Key('report-policy-add')));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const Key('report-policy-question-4')), 'Do you test backups?');
+      await tester.enterText(find.byKey(const Key('report-policy-answer-4')), 'Every quarter.');
+      await tester.pumpAndSettle();
+
+      expect(find.text('5. Do you test backups?'), findsOneWidget);
+      expect(find.text('Every quarter.'), findsWidgets);
+
+      await tester.ensureVisible(find.byKey(const Key('report-policy-add-topic')));
+      await tester.tap(find.byKey(const Key('report-policy-add-topic')));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const Key('report-policy-question-5')), 'Recovery');
+      await tester.ensureVisible(find.byKey(const Key('report-policy-add')));
+      await tester.tap(find.byKey(const Key('report-policy-add')));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const Key('report-policy-question-6')), 'How fast do you restore?');
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('report-policy-answer-5')), findsNothing); // a topic has no answer
+      expect(find.text('6. Recovery'), findsOneWidget);
+      expect(find.text('6.1 How fast do you restore?'), findsOneWidget);
+
+      await tester.ensureVisible(find.byKey(const Key('report-policy-remove-0')));
+      await tester.tap(find.byKey(const Key('report-policy-remove-0')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('4. Do you test backups?'), findsOneWidget);
+      expect(find.text('5. Recovery'), findsOneWidget);
     });
 
     testWidgets('what is written as commentary appears in the report', (tester) async {
